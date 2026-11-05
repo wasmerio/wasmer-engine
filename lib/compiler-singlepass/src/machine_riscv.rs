@@ -1949,6 +1949,59 @@ impl Machine for MachineRiscv {
         Ok(())
     }
 
+    // Ignore X28 and X29 as we use them scratch registers
+    const STACK_SLOT_GPRS: &'static [GPR] = &[GPR::X5, GPR::X6, GPR::X7, GPR::X30, GPR::X31];
+
+    // Reserve a few registers for the first locals of a function!
+    // These registers below are also used for argument passing, so they must
+    // be saved/moved in the function prologue before being used as temps.
+    const TEMP_GPRS: &'static [GPR] = &[
+        GPR::X17,
+        GPR::X16,
+        GPR::X15,
+        GPR::X14,
+        GPR::X13,
+        GPR::X12,
+        GPR::X11,
+        GPR::X10,
+    ];
+
+    const LOCAL_GPRS: &'static [GPR] = &[
+        GPR::X9,
+        GPR::X18,
+        GPR::X19,
+        GPR::X20,
+        GPR::X21,
+        GPR::X22,
+        GPR::X23,
+        GPR::X24,
+        GPR::X25,
+        GPR::X26,
+    ];
+
+    const PARAM_GPRS: &'static [GPR] = &[
+        GPR::X10,
+        GPR::X11,
+        GPR::X12,
+        GPR::X13,
+        GPR::X14,
+        GPR::X15,
+        GPR::X16,
+        GPR::X17,
+    ];
+
+    const STACK_SLOT_SIMDS: &'static [FPR] = &[
+        FPR::F0,
+        FPR::F1,
+        FPR::F2,
+        FPR::F3,
+        FPR::F4,
+        FPR::F5,
+        FPR::F6,
+        FPR::F7,
+    ];
+    const TEMP_SIMDS: &'static [FPR] = &[FPR::F28, FPR::F29, FPR::F30, FPR::F31];
+
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
     }
@@ -1959,10 +2012,7 @@ impl Machine for MachineRiscv {
     }
 
     fn pick_gpr(&self) -> Option<Self::GPR> {
-        use GPR::*;
-        // X28 and X29 are reserved scratch registers.
-        static REGS: &[GPR] = &[X5, X6, X7, X30, X31];
-        for r in REGS {
+        for r in Self::STACK_SLOT_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -1971,12 +2021,7 @@ impl Machine for MachineRiscv {
     }
 
     fn pick_temp_gpr(&self) -> Option<GPR> {
-        use GPR::*;
-        // Reserve a few registers for the first locals of a function!
-        // These registers below are also used for argument passing, so they must
-        // be saved/moved in the function prologue before being used as temps.
-        static REGS: &[GPR] = &[X17, X16, X15, X14, X13, X12, X11, X10];
-        for r in REGS {
+        for r in Self::TEMP_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -2035,9 +2080,7 @@ impl Machine for MachineRiscv {
     }
 
     fn pick_simd(&self) -> Option<Self::SIMD> {
-        use FPR::*;
-        static REGS: &[FPR] = &[F0, F1, F2, F3, F4, F5, F6, F7];
-        for r in REGS {
+        for r in Self::STACK_SLOT_SIMDS {
             if !self.used_fp_contains(r) {
                 return Some(*r);
             }
@@ -2046,9 +2089,7 @@ impl Machine for MachineRiscv {
     }
 
     fn pick_temp_simd(&self) -> Option<FPR> {
-        use FPR::*;
-        static REGS: &[FPR] = &[F28, F29, F30, F31];
-        for r in REGS {
+        for r in Self::TEMP_SIMDS {
             if !self.used_fp_contains(r) {
                 return Some(*r);
             }
@@ -2221,25 +2262,16 @@ impl Machine for MachineRiscv {
         }
     }
 
-    fn is_local_on_stack(&self, idx: usize) -> bool {
-        idx > 9
-    }
-
     fn get_local_location(&self, idx: usize, callee_saved_regs_size: usize) -> Location {
-        // Use callee-saved registers for the first locals.
-        match idx {
-            0 => Location::GPR(GPR::X9),
-            1 => Location::GPR(GPR::X18),
-            2 => Location::GPR(GPR::X19),
-            3 => Location::GPR(GPR::X20),
-            4 => Location::GPR(GPR::X21),
-            5 => Location::GPR(GPR::X22),
-            6 => Location::GPR(GPR::X23),
-            7 => Location::GPR(GPR::X24),
-            8 => Location::GPR(GPR::X25),
-            9 => Location::GPR(GPR::X26),
-            _ => Location::Memory(GPR::Fp, -(((idx - 9) * 8 + callee_saved_regs_size) as i32)),
-        }
+        Self::LOCAL_GPRS.get(idx).map_or_else(
+            || {
+                Location::Memory(
+                    GPR::Fp,
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                )
+            },
+            |&reg| Location::GPR(reg),
+        )
     }
 
     fn move_local(&mut self, stack_offset: i32, location: Location) -> Result<(), CompileError> {
@@ -2263,19 +2295,6 @@ impl Machine for MachineRiscv {
         Ok(())
     }
 
-    fn get_param_registers(&self) -> &'static [Self::GPR] {
-        &[
-            GPR::X10,
-            GPR::X11,
-            GPR::X12,
-            GPR::X13,
-            GPR::X14,
-            GPR::X15,
-            GPR::X16,
-            GPR::X17,
-        ]
-    }
-
     fn get_param_location(
         &self,
         idx: usize,
@@ -2283,7 +2302,7 @@ impl Machine for MachineRiscv {
         stack_args: &mut usize,
         _calling_convention: CallingConvention,
     ) -> Location {
-        let register_params: &[GPR] = self.get_param_registers();
+        let register_params: &[GPR] = Self::PARAM_GPRS;
         if let Some(reg) = register_params.get(idx) {
             Location::GPR(*reg)
         } else {
@@ -2303,7 +2322,7 @@ impl Machine for MachineRiscv {
     ) -> Location {
         let return_values_memory_size =
             8 * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len()) as i32;
-        self.get_param_registers().get(idx).map_or_else(
+        Self::PARAM_GPRS.get(idx).map_or_else(
             || {
                 let loc =
                     Location::Memory(GPR::Fp, 16 + return_values_memory_size + *stack_args as i32);
@@ -2312,10 +2331,6 @@ impl Machine for MachineRiscv {
             },
             |reg| Location::GPR(*reg),
         )
-    }
-
-    fn get_simple_param_location(&self, idx: usize) -> Self::GPR {
-        self.get_param_registers()[idx]
     }
 
     fn adjust_gpr_param_location(

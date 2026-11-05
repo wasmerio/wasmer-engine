@@ -2054,6 +2054,23 @@ impl Machine for MachineX86_64 {
         Ok(())
     }
 
+    const STACK_SLOT_GPRS: &'static [GPR] = &[GPR::R8, GPR::R9, GPR::R10, GPR::R11];
+    const TEMP_GPRS: &'static [GPR] = &[GPR::RAX, GPR::RCX, GPR::RDX, GPR::RDI, GPR::RSI];
+    const LOCAL_GPRS: &'static [GPR] = &[GPR::R12, GPR::R13, GPR::R14, GPR::RBX];
+    const PARAM_GPRS: &'static [GPR] = &[GPR::RDI, GPR::RSI, GPR::RDX, GPR::RCX, GPR::R8, GPR::R9];
+
+    const STACK_SLOT_SIMDS: &'static [XMM] =
+        &[XMM::XMM3, XMM::XMM4, XMM::XMM5, XMM::XMM6, XMM::XMM7];
+    // XMM11–13 remain reserved for SSE emulation.
+    const TEMP_SIMDS: &'static [XMM] = &[
+        XMM::XMM0,
+        XMM::XMM1,
+        XMM::XMM2,
+        XMM::XMM8,
+        XMM::XMM9,
+        XMM::XMM10,
+    ];
+
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
     }
@@ -2077,9 +2094,7 @@ impl Machine for MachineX86_64 {
     }
 
     fn pick_gpr(&self) -> Option<GPR> {
-        use GPR::*;
-        static REGS: &[GPR] = &[R8, R9, R10, R11];
-        for r in REGS {
+        for r in Self::STACK_SLOT_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -2088,9 +2103,7 @@ impl Machine for MachineX86_64 {
     }
 
     fn pick_temp_gpr(&self) -> Option<GPR> {
-        use GPR::*;
-        static REGS: &[GPR] = &[RAX, RCX, RDX, RDI, RSI];
-        for r in REGS {
+        for r in Self::TEMP_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -2135,9 +2148,7 @@ impl Machine for MachineX86_64 {
     }
 
     fn pick_simd(&self) -> Option<XMM> {
-        use XMM::*;
-        static REGS: &[XMM] = &[XMM3, XMM4, XMM5, XMM6, XMM7];
-        for r in REGS {
+        for r in Self::STACK_SLOT_SIMDS {
             if !self.used_simd_contains(r) {
                 return Some(*r);
             }
@@ -2145,11 +2156,8 @@ impl Machine for MachineX86_64 {
         None
     }
 
-    // XMM11–13 remain reserved for SSE emulation.
     fn pick_temp_simd(&self) -> Option<XMM> {
-        use XMM::*;
-        static REGS: &[XMM] = &[XMM0, XMM1, XMM2, XMM8, XMM9, XMM10];
-        for r in REGS {
+        for r in Self::TEMP_SIMDS {
             if !self.used_simd_contains(r) {
                 return Some(*r);
             }
@@ -2310,19 +2318,16 @@ impl Machine for MachineX86_64 {
         GPR::RBP
     }
 
-    fn is_local_on_stack(&self, idx: usize) -> bool {
-        idx > 3
-    }
-
     fn get_local_location(&self, idx: usize, callee_saved_regs_size: usize) -> Location {
-        // Use callee-saved registers for the first locals.
-        match idx {
-            0 => Location::GPR(GPR::R12),
-            1 => Location::GPR(GPR::R13),
-            2 => Location::GPR(GPR::R14),
-            3 => Location::GPR(GPR::RBX),
-            _ => Location::Memory(GPR::RBP, -(((idx - 3) * 8 + callee_saved_regs_size) as i32)),
-        }
+        Self::LOCAL_GPRS.get(idx).map_or_else(
+            || {
+                Location::Memory(
+                    GPR::RBP,
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                )
+            },
+            |&reg| Location::GPR(reg),
+        )
     }
 
     fn move_local(&mut self, stack_offset: i32, location: Location) -> Result<(), CompileError> {
@@ -2344,10 +2349,6 @@ impl Machine for MachineX86_64 {
         }
     }
 
-    fn get_param_registers(&self) -> &'static [Self::GPR] {
-        &[GPR::RDI, GPR::RSI, GPR::RDX, GPR::RCX, GPR::R8, GPR::R9]
-    }
-
     fn get_param_location(
         &self,
         idx: usize,
@@ -2355,7 +2356,7 @@ impl Machine for MachineX86_64 {
         stack_location: &mut usize,
         _calling_convention: CallingConvention,
     ) -> Location {
-        self.get_param_registers().get(idx).map_or_else(
+        Self::PARAM_GPRS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::RSP, *stack_location as i32);
                 *stack_location += 8;
@@ -2373,7 +2374,7 @@ impl Machine for MachineX86_64 {
         _stack_location: &mut usize,
         _calling_convention: CallingConvention,
     ) -> Location {
-        let register_params = self.get_param_registers();
+        let register_params = Self::PARAM_GPRS;
         let return_values_memory_size =
             8 * return_slots.saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
         register_params.get(idx).map_or_else(
@@ -2385,10 +2386,6 @@ impl Machine for MachineX86_64 {
             },
             |reg| Location::GPR(*reg),
         )
-    }
-
-    fn get_simple_param_location(&self, idx: usize) -> Self::GPR {
-        self.get_param_registers()[idx]
     }
 
     fn adjust_gpr_param_location(
@@ -7897,7 +7894,7 @@ impl Machine for MachineX86_64 {
 
         // Calculate stack offset (+1 for the vmctx argument we are going to pass).
         let stack_params = (0..sig.params().len() + 1)
-            .filter(|&i| self.get_param_registers().get(i).is_none())
+            .filter(|&i| Self::PARAM_GPRS.get(i).is_none())
             .count();
         let stack_return_slots = sig
             .results()
@@ -7923,12 +7920,12 @@ impl Machine for MachineX86_64 {
         // Arguments
         a.emit_mov(
             Size::S64,
-            Location::GPR(self.get_simple_param_location(1)),
+            Location::GPR(Self::PARAM_GPRS[1]),
             Location::GPR(GPR::R15),
         )?; // func_ptr
         a.emit_mov(
             Size::S64,
-            Location::GPR(self.get_simple_param_location(2)),
+            Location::GPR(Self::PARAM_GPRS[2]),
             Location::GPR(GPR::R14),
         )?; // args_rets
 
@@ -7938,7 +7935,7 @@ impl Machine for MachineX86_64 {
             let mut n_stack_args = 0u32;
             for (i, _param) in sig.params().iter().enumerate() {
                 let src_loc = Location::Memory(GPR::R14, (i * 16) as _); // args_rets[i]
-                let dst_loc = self.get_param_registers().get(1 + i);
+                let dst_loc = Self::PARAM_GPRS.get(1 + i);
 
                 match dst_loc {
                     Some(&gpr) => {

@@ -495,9 +495,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         calling_convention: CallingConvention,
     ) -> Result<Vec<Location<M::GPR, M::SIMD>>, CompileError> {
         // How many machine stack slots will all the locals use?
-        let num_mem_slots = (0..n)
-            .filter(|&x| self.machine.is_local_on_stack(x))
-            .count();
+        let num_mem_slots = (0..n).filter(|&x| x >= M::LOCAL_GPRS.len()).count();
 
         // Total size (in bytes) of the pre-allocated "static area" for this function's
         // locals and callee-saved registers.
@@ -507,7 +505,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Keep this consistent with the "Save callee-saved registers" code below.
         for i in 0..n {
             // If a local is not stored on stack, then it is allocated to a callee-saved register.
-            if !self.machine.is_local_on_stack(i) {
+            if i < M::LOCAL_GPRS.len() {
                 static_area_size += 8;
             }
         }
@@ -581,7 +579,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Load vmctx into it's GPR.
         self.machine.move_location(
             Size::S64,
-            Location::GPR(self.machine.get_simple_param_location(0)),
+            Location::GPR(M::PARAM_GPRS[0]),
             Location::GPR(self.machine.get_vmctx_reg()),
         )?;
 
@@ -881,7 +879,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             self.machine.move_location(
                 Size::S64,
                 Location::GPR(self.machine.get_vmctx_reg()),
-                Location::GPR(self.machine.get_simple_param_location(0)),
+                Location::GPR(M::PARAM_GPRS[0]),
             )?; // vmctx
         }
 
@@ -2641,7 +2639,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         this.machine.move_location(
                             Size::S64,
                             Location::Memory(gpr_for_call, vmcaller_checked_anyfunc_vmctx),
-                            Location::GPR(this.machine.get_simple_param_location(0)),
+                            Location::GPR(M::PARAM_GPRS[0]),
                         )?;
 
                         this.machine.emit_call_location(Location::Memory(

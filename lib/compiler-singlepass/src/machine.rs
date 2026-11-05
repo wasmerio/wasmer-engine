@@ -70,8 +70,8 @@ pub enum UnsignedCondition {
 
 #[allow(unused)]
 pub trait Machine {
-    type GPR: Copy + Eq + Debug + Reg;
-    type SIMD: Copy + Eq + Debug + Reg;
+    type GPR: Copy + Eq + Debug + Reg + 'static;
+    type SIMD: Copy + Eq + Debug + Reg + 'static;
 
     /// A stack alignment in bytes that fulfills the ABI requirement.
     const STACK_ALIGNMENT: usize;
@@ -80,11 +80,25 @@ pub trait Machine {
     /// this backend needs to generate code.
     fn requires_features(target: &Target) -> Result<(), CompileError>;
 
+    /// General purpose registers available for local/stack/argument use.
+    const STACK_SLOT_GPRS: &'static [Self::GPR];
+    /// General purpose registers available for internal temporary use.
+    const TEMP_GPRS: &'static [Self::GPR];
+    /// Callee-saved registers used to store WebAssembly locals and parameters.
+    const LOCAL_GPRS: &'static [Self::GPR];
+    /// General purpose registers used to pass incoming arguments.
+    const PARAM_GPRS: &'static [Self::GPR];
+
+    /// SIMD registers available for WebAssembly stack values.
+    const STACK_SLOT_SIMDS: &'static [Self::SIMD];
+    /// SIMD registers available for internal temporary use.
+    const TEMP_SIMDS: &'static [Self::SIMD];
+
     /// Get current assembler offset
     fn assembler_get_offset(&self) -> Offset;
     /// Get the GPR that hold vmctx
     fn get_vmctx_reg(&self) -> Self::GPR;
-    /// Picks an unused general purpose register for local/stack/argument use.
+    /// Picks an unused general purpose register for WebAssembly stack values.
     ///
     /// This method does not mark the register as used
     fn pick_gpr(&self) -> Option<Self::GPR>;
@@ -165,8 +179,6 @@ pub trait Machine {
         loc: Location<Self::GPR, Self::SIMD>,
         dest: Location<Self::GPR, Self::SIMD>,
     ) -> Result<(), CompileError>;
-    /// Determine whether a local should be allocated on the stack.
-    fn is_local_on_stack(&self, idx: usize) -> bool;
     /// Determine a local's location.
     fn get_local_location(
         &self,
@@ -180,8 +192,6 @@ pub trait Machine {
         stack_offset: i32,
         location: Location<Self::GPR, Self::SIMD>,
     ) -> Result<(), CompileError>;
-    /// Get registers for first N function call parameters.
-    fn get_param_registers(&self) -> &'static [Self::GPR];
     /// Get param location (to build a call, using SP for stack args)
     fn get_param_location(
         &self,
@@ -199,8 +209,6 @@ pub trait Machine {
         stack_offset: &mut usize,
         calling_convention: CallingConvention,
     ) -> Location<Self::GPR, Self::SIMD>;
-    /// Get param location (idx must point to an argument that is passed in a GPR).
-    fn get_simple_param_location(&self, idx: usize) -> Self::GPR;
     /// Adjust GPR param for calling convention ABI purpose.
     fn adjust_gpr_param_location(
         &mut self,
