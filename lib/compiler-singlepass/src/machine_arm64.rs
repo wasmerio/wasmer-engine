@@ -1354,18 +1354,6 @@ impl Machine for MachineARM64 {
         GPR::X14,
         GPR::X15,
     ];
-
-    const TEMP_GPRS: &'static [GPR] = &[
-        GPR::X8,
-        GPR::X7,
-        GPR::X6,
-        GPR::X5,
-        GPR::X4,
-        GPR::X3,
-        GPR::X2,
-        GPR::X1,
-    ];
-
     const LOCAL_GPRS: &'static [GPR] = &[
         GPR::X19,
         GPR::X20,
@@ -1376,7 +1364,6 @@ impl Machine for MachineARM64 {
         GPR::X25,
         GPR::X26,
     ];
-
     const PARAM_GPRS: &'static [GPR] = &[
         GPR::X0,
         GPR::X1,
@@ -1386,6 +1373,16 @@ impl Machine for MachineARM64 {
         GPR::X5,
         GPR::X6,
         GPR::X7,
+    ];
+    const TEMP_GPRS: &'static [GPR] = &[
+        GPR::X8,
+        GPR::X7,
+        GPR::X6,
+        GPR::X5,
+        GPR::X4,
+        GPR::X3,
+        GPR::X2,
+        GPR::X1,
     ];
 
     const STACK_SLOT_SIMDS: &'static [NEON] =
