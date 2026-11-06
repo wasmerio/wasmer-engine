@@ -16,7 +16,7 @@ use wasmer_compiler::{
 };
 use wasmer_types::{
     CompilationProgressCallback, CompileError, FunctionType, SourceLoc, TrapCode, TrapInformation,
-    VMOffsets,
+    Type, VMOffsets,
     target::{CallingConvention, Target},
 };
 
@@ -26,7 +26,7 @@ use crate::{
     emitter_riscv::*,
     location::{Location as AbstractLocation, Reg},
     machine::*,
-    riscv_decl::{FPR, GPR},
+    riscv_decl::{ArgumentRegisterAllocator, FPR, GPR, RiscvRegister},
     unwind::{UnwindInstructions, UnwindOps, UnwindRegister},
 };
 
@@ -1997,8 +1997,17 @@ impl Machine for MachineRiscv {
         FPR::F6,
         FPR::F7,
     ];
-    const PARAM_SIMDS: &'static [FPR] = &[FPR::F28, FPR::F29, FPR::F30, FPR::F31];
-    const TEMP_SIMDS: &'static [FPR] = Self::PARAM_SIMDS;
+    const PARAM_SIMDS: &'static [FPR] = &[
+        FPR::F10,
+        FPR::F11,
+        FPR::F12,
+        FPR::F13,
+        FPR::F14,
+        FPR::F15,
+        FPR::F16,
+        FPR::F17,
+    ];
+    const TEMP_SIMDS: &'static [FPR] = &[FPR::F28, FPR::F29, FPR::F30, FPR::F31];
 
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
@@ -2244,19 +2253,25 @@ impl Machine for MachineRiscv {
 
     fn move_location_for_native(
         &mut self,
-        _size: Size,
+        size: Size,
         loc: Location,
         dest: Location,
     ) -> Result<(), CompileError> {
+        // A 32-bit move into an FPR NaN-boxes f32 arguments and results.
+        let size = if matches!(dest, Location::SIMD(_)) {
+            size
+        } else {
+            Size::S64
+        };
         match loc {
             Location::Imm64(_)
             | Location::Imm32(_)
             | Location::Imm8(_)
             | Location::Memory(_, _) => {
                 self.move_location(Size::S64, loc, Location::GPR(SCRATCH_REG))?;
-                self.move_location(Size::S64, Location::GPR(SCRATCH_REG), dest)
+                self.move_location(size, Location::GPR(SCRATCH_REG), dest)
             }
-            _ => self.move_location(Size::S64, loc, dest),
+            _ => self.move_location(size, loc, dest),
         }
     }
 
@@ -2329,6 +2344,44 @@ impl Machine for MachineRiscv {
             },
             |reg| Location::GPR(*reg),
         )
+    }
+
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        _calling_convention: CallingConvention,
+    ) -> Result<Vec<Location>, CompileError> {
+        let mut allocator = ArgumentRegisterAllocator::default();
+        params
+            .iter()
+            .map(|ty| {
+                Ok(match allocator.next(*ty)? {
+                    Some(RiscvRegister::GPR(reg)) => Location::GPR(reg),
+                    Some(RiscvRegister::FPR(reg)) => Location::SIMD(reg),
+                    None => {
+                        let offset = *stack_offset;
+                        *stack_offset += 8;
+                        if incoming {
+                            let return_area =
+                                8 * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len());
+                            Location::Memory(GPR::Fp, (16 + return_area + offset) as i32)
+                        } else {
+                            Location::Memory(GPR::Sp, offset as i32)
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn get_scalar_return_location(&self, ty: Type) -> Location {
+        match ty {
+            Type::F32 | Type::F64 => Location::SIMD(FPR::F10),
+            _ => Location::GPR(GPR::X10),
+        }
     }
 
     fn adjust_gpr_param_location(
@@ -2457,8 +2510,20 @@ impl Machine for MachineRiscv {
         if size_op != Size::S64 {
             codegen_error!("singlepass move_location_extend unreachable");
         }
-        let mut temps = vec![];
-        let dst = self.location_to_reg(size_op, dest, &mut temps, ImmType::None, false, None)?;
+        if matches!(source, Location::SIMD(_)) {
+            let scratch = Location::GPR(SCRATCH_REG);
+            self.assembler.emit_mov(size_val, source, scratch)?;
+            if size_val != Size::S64 {
+                self.assembler
+                    .emit_extend(size_val, signed, scratch, scratch)?;
+            }
+            return self.move_location(size_op, scratch, dest);
+        }
+        // Argument registers may still contain later parameters in the prologue.
+        let dst = match dest {
+            Location::GPR(_) => dest,
+            _ => Location::GPR(SCRATCH_REG),
+        };
         let src = match (size_val, signed, source) {
             (Size::S64, _, _) => source,
             (_, _, Location::GPR(_)) => {
@@ -2483,9 +2548,6 @@ impl Machine for MachineRiscv {
         }
         if dst != dest {
             self.move_location(size_op, dst, dest)?;
-        }
-        for r in temps {
-            self.release_gpr(r);
         }
         Ok(())
     }
@@ -2650,8 +2712,8 @@ impl Machine for MachineRiscv {
     }
 
     fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        self.assembler
-            .emit_mov(Size::S64, Location::GPR(GPR::X10), Location::SIMD(FPR::F10))
+        // Scalar float results are already in fa0.
+        Ok(())
     }
 
     fn canonicalize_nan(
@@ -6576,7 +6638,7 @@ impl Machine for MachineRiscv {
         calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError> {
-        gen_std_trampoline_riscv(sig, calling_convention, progress_callback)
+        gen_std_trampoline_riscv(self, sig, calling_convention, progress_callback)
     }
 
     fn gen_std_dynamic_import_trampoline(
