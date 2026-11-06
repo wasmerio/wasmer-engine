@@ -17,8 +17,8 @@ use wasmer_compiler::{
     wasmparser::MemArg,
 };
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, TrapCode,
-    TrapInformation, Type, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, TrapCode, TrapInformation, Type,
+    VMOffsets,
     target::{Architecture, CallingConvention, Target},
 };
 pub type Label = DynamicLabel;
@@ -2347,15 +2347,6 @@ pub trait Machine {
         calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError>;
-    /// Singlepass calls import functions through a trampoline.
-    fn gen_import_call_trampoline(
-        &self,
-        vmoffsets: &VMOffsets,
-        index: FunctionIndex,
-        sig: &FunctionType,
-        calling_convention: CallingConvention,
-        progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Vec<u8>, CompileError>;
     /// generate eh_frame instruction (or None if not possible / supported)
     fn gen_dwarf_unwind_info(&mut self, code_len: usize) -> Option<UnwindInstructions>;
 }
@@ -2437,60 +2428,6 @@ pub fn gen_std_dynamic_import_trampoline(
         maximum_stack_usage: None,
     })
 }
-/// Singlepass calls import functions through a trampoline.
-pub fn gen_import_call_trampoline(
-    vmoffsets: &VMOffsets,
-    index: FunctionIndex,
-    sig: &FunctionType,
-    target: &Target,
-    calling_convention: CallingConvention,
-    progress_callback: Option<&CompilationProgressCallback>,
-) -> Result<CompileOutput, CompileError> {
-    let section = match target.triple().architecture {
-        Architecture::X86_64 => {
-            let machine = MachineX86_64::new(target.clone());
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        Architecture::Aarch64(_) => {
-            let machine = MachineARM64::new(Some(target.clone()));
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        Architecture::Riscv64(_) => {
-            let machine = MachineRiscv::new(Some(target.clone()), false)?;
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        _ => Err(CompileError::UnsupportedTarget(
-            "singlepass unimplemented arch for gen_import_call_trampoline".to_owned(),
-        )),
-    }?;
-    Ok(CompileOutput {
-        object: elf::emit_import_trampoline(
-            target,
-            &CompiledKind::ImportFunctionTrampoline(index, sig.to_owned()),
-            &section,
-        )?,
-        maximum_stack_usage: None,
-    })
-}
-
 // Constants for the bounds of truncation operations. These are the least or
 // greatest exact floats in either f32 or f64 representation less-than (for
 // least) or greater-than (for greatest) the i32 or i64 or u32 or u64

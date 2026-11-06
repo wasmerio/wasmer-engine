@@ -2419,28 +2419,47 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                 }
 
-                let call_target = if function_index < self.module.num_imported_functions {
-                    CompiledKind::ImportFunctionTrampoline(
-                        FunctionIndex::new(function_index),
-                        FunctionType::default(),
-                    )
-                } else {
-                    CompiledKind::Local(
-                        LocalFunctionIndex::new(
-                            function_index - self.module.num_imported_functions,
-                        ),
-                        String::new(),
-                    )
-                };
-                let symbol = self.object.symbol_for_target(call_target);
                 self.emit_call_native(
                     |this| {
                         let offset = this
                             .machine
                             .mark_instruction_with_trap_code(TrapCode::StackOverflow);
-                        let relocations = this.machine.emit_call_with_reloc(symbol)?;
+                        if function_index < this.module.num_imported_functions {
+                            let index = FunctionIndex::new(function_index);
+                            let vmctx = this.machine.get_vmctx_reg();
+                            let target = this.machine.get_gpr_for_call();
+                            this.machine.move_location(
+                                Size::S64,
+                                Location::Memory(
+                                    vmctx,
+                                    vmctx_offset(
+                                        this.vmoffsets.vmctx_vmfunction_import_body(index),
+                                    )?,
+                                ),
+                                Location::GPR(target),
+                            )?;
+                            this.machine.move_location(
+                                Size::S64,
+                                Location::Memory(
+                                    vmctx,
+                                    vmctx_offset(
+                                        this.vmoffsets.vmctx_vmfunction_import_vmctx(index),
+                                    )?,
+                                ),
+                                Location::GPR(M::PARAM_GPRS[0]),
+                            )?;
+                            this.machine.emit_call_register(target)?;
+                        } else {
+                            let symbol = this.object.symbol_for_target(CompiledKind::Local(
+                                LocalFunctionIndex::new(
+                                    function_index - this.module.num_imported_functions,
+                                ),
+                                String::new(),
+                            ));
+                            let relocations = this.machine.emit_call_with_reloc(symbol)?;
+                            this.object.relocations.extend(relocations);
+                        }
                         this.machine.mark_instruction_address_end(offset);
-                        this.object.relocations.extend(relocations);
                         Ok(())
                     },
                     params.iter().copied(),

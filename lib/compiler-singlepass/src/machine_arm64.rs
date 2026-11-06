@@ -12,8 +12,8 @@ use wasmer_compiler::{
     wasmparser::MemArg,
 };
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, SourceLoc, TrapCode,
-    TrapInformation, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, SourceLoc, TrapCode, TrapInformation,
+    VMOffsets,
     target::{CallingConvention, CpuFeature, Target},
 };
 
@@ -8246,24 +8246,6 @@ impl Machine for MachineARM64 {
     ) -> Result<Compilation, CompileError> {
         gen_std_dynamic_import_trampoline_arm64(
             vmoffsets,
-            sig,
-            calling_convention,
-            progress_callback,
-        )
-    }
-    // Singlepass calls import functions through a trampoline.
-
-    fn gen_import_call_trampoline(
-        &self,
-        vmoffsets: &VMOffsets,
-        index: FunctionIndex,
-        sig: &FunctionType,
-        calling_convention: CallingConvention,
-        progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Vec<u8>, CompileError> {
-        gen_import_call_trampoline_arm64(
-            vmoffsets,
-            index,
             sig,
             calling_convention,
             progress_callback,

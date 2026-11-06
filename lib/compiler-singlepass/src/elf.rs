@@ -22,9 +22,7 @@ use wasmer_compiler::{
 };
 use wasmer_types::{CompileError, LocalFunctionIndex, TrapInformation, target::Target};
 
-pub(crate) use wasmer_compiler::elf::{
-    CompileOutput, emit_function_body, emit_import_trampoline, link_module,
-};
+pub(crate) use wasmer_compiler::elf::{CompileOutput, emit_function_body, link_module};
 
 pub(crate) struct FunctionObject {
     object: Object<'static>,

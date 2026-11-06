@@ -22,10 +22,9 @@ use wasmer_compiler::{
     wasmparser::MemArg,
 };
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, SourceLoc, TrapCode,
-    TrapInformation, Type, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, SourceLoc, TrapCode, TrapInformation,
+    Type, VMOffsets,
     target::{CallingConvention, CpuFeature, Target},
-    vmctx_offset,
 };
 
 type Assembler = VecAssembler<X64Relocation>;
@@ -8152,44 +8151,6 @@ impl Machine for MachineX86_64 {
         body.shrink_to_fit();
         output_reporter.finish(body.len())?;
         Ok(body)
-    }
-    // Singlepass calls import functions through a trampoline.
-
-    fn gen_import_call_trampoline(
-        &self,
-        vmoffsets: &VMOffsets,
-        index: FunctionIndex,
-        _sig: &FunctionType,
-        _calling_convention: CallingConvention,
-        progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Vec<u8>, CompileError> {
-        let mut a = AssemblerX64::new(0, self.assembler.target.clone());
-        let output_reporter = ChunkedOutputReporter::new(progress_callback);
-
-        // Emits a tail call trampoline that loads the address of the target import function
-        // from Ctx and jumps to it.
-
-        let offset = vmoffsets.vmctx_vmfunction_import(index);
-        let ptr_arg_offset = vmctx_offset(offset)?;
-        let vmctx_arg_offset = vmctx_offset(offset.saturating_add(8))?;
-
-        a.emit_mov(
-            Size::S64,
-            Location::Memory(GPR::RDI, ptr_arg_offset), // function pointer
-            Location::GPR(GPR::RAX),
-        )?;
-        a.emit_mov(
-            Size::S64,
-            Location::Memory(GPR::RDI, vmctx_arg_offset), // target vmctx
-            Location::GPR(GPR::RDI),
-        )?;
-        a.emit_host_redirection(GPR::RAX)?;
-
-        let mut contents = a.finalize().unwrap();
-        contents.shrink_to_fit();
-        output_reporter.finish(contents.len())?;
-
-        Ok(contents)
     }
 
     #[cfg(feature = "unwind")]
