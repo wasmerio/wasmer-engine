@@ -1951,21 +1951,6 @@ impl Machine for MachineRiscv {
 
     // Ignore X28 and X29 as we use them scratch registers
     const STACK_SLOT_GPRS: &'static [GPR] = &[GPR::X5, GPR::X6, GPR::X7, GPR::X30, GPR::X31];
-
-    // Reserve a few registers for the first locals of a function!
-    // These registers below are also used for argument passing, so they must
-    // be saved/moved in the function prologue before being used as temps.
-    const TEMP_GPRS: &'static [GPR] = &[
-        GPR::X17,
-        GPR::X16,
-        GPR::X15,
-        GPR::X14,
-        GPR::X13,
-        GPR::X12,
-        GPR::X11,
-        GPR::X10,
-    ];
-
     const LOCAL_GPRS: &'static [GPR] = &[
         GPR::X9,
         GPR::X18,
@@ -1978,7 +1963,6 @@ impl Machine for MachineRiscv {
         GPR::X25,
         GPR::X26,
     ];
-
     const PARAM_GPRS: &'static [GPR] = &[
         GPR::X10,
         GPR::X11,
@@ -1988,6 +1972,19 @@ impl Machine for MachineRiscv {
         GPR::X15,
         GPR::X16,
         GPR::X17,
+    ];
+    // Reserve a few registers for the first locals of a function!
+    // These registers below are also used for argument passing, so they must
+    // be saved/moved in the function prologue before being used as temps.
+    const TEMP_GPRS: &'static [GPR] = &[
+        GPR::X17,
+        GPR::X16,
+        GPR::X15,
+        GPR::X14,
+        GPR::X13,
+        GPR::X12,
+        GPR::X11,
+        GPR::X10,
     ];
 
     const STACK_SLOT_SIMDS: &'static [FPR] = &[
