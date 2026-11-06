@@ -13,12 +13,12 @@ use wasmer_compiler::{
 };
 use wasmer_types::{
     CompilationProgressCallback, CompileError, FunctionType, SourceLoc, TrapCode, TrapInformation,
-    VMOffsets,
+    Type, VMOffsets,
     target::{CallingConvention, CpuFeature, Target},
 };
 
 use crate::{
-    arm64_decl::{GPR, NEON},
+    arm64_decl::{ARM64Register, ArgumentRegisterAllocator, GPR, NEON},
     codegen_error,
     common_decl::*,
     emitter_arm64::*,
@@ -1800,6 +1800,42 @@ impl Machine for MachineARM64 {
         }
     }
 
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        calling_convention: CallingConvention,
+    ) -> Result<Vec<Location>, CompileError> {
+        let mut allocator = ArgumentRegisterAllocator::default();
+        params
+            .iter()
+            .map(|ty| {
+                Ok(match allocator.next(*ty, calling_convention)? {
+                    Some(ARM64Register::GPR(reg)) => Location::GPR(reg),
+                    Some(ARM64Register::NEON(reg)) => Location::SIMD(reg),
+                    None => {
+                        let size = match (calling_convention, ty) {
+                            (CallingConvention::AppleAarch64, Type::I32 | Type::F32) => 4,
+                            _ => 8,
+                        };
+                        *stack_offset = (*stack_offset).next_multiple_of(size);
+                        let offset = *stack_offset;
+                        *stack_offset += size;
+                        if incoming {
+                            let return_area =
+                                8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+                            Location::Memory(GPR::X29, (32 + return_area + offset) as i32)
+                        } else {
+                            Location::Memory(GPR::XzrSp, offset as i32)
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
+
     fn adjust_gpr_param_location(
         &mut self,
         _register: Self::GPR,
@@ -1997,6 +2033,10 @@ impl Machine for MachineARM64 {
             (Size::S64, _, _) => source,
             (Size::S32, false, Location::GPR(_)) => {
                 self.assembler.emit_mov(size_val, source, dst)?;
+                dst
+            }
+            (Size::S32, false, Location::SIMD(_)) => {
+                self.assembler.emit_fmov(size_val, source, size_val, dst)?;
                 dst
             }
             (Size::S8, false, Location::GPR(_)) => {
@@ -8230,7 +8270,7 @@ impl Machine for MachineARM64 {
         calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError> {
-        gen_std_trampoline_arm64(sig, calling_convention, progress_callback)
+        gen_std_trampoline_arm64(self, sig, calling_convention, progress_callback)
     }
     // Generates dynamic import function call trampoline for a function type.
 
