@@ -1,6 +1,6 @@
 //! RISC-V structures.
 
-use crate::location::{CombinedRegister, Reg as AbstractReg};
+use crate::location::Reg as AbstractReg;
 use std::slice::Iter;
 use wasmer_types::{CompileError, Type};
 
@@ -362,15 +362,6 @@ pub enum RiscvRegister {
     GPR(GPR),
     /// Floating-point register.
     FPR(FPR),
-}
-
-impl CombinedRegister for RiscvRegister {
-    fn from_gpr(x: u16) -> Self {
-        RiscvRegister::GPR(GPR::from_index(x as usize).unwrap())
-    }
-    fn from_simd(x: u16) -> Self {
-        RiscvRegister::FPR(FPR::from_index(x as usize).unwrap())
-    }
 }
 
 /// Allocator for function argument registers according to the RISC-V ABI.

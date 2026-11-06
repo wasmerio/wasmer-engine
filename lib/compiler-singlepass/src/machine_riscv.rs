@@ -2000,7 +2000,8 @@ impl Machine for MachineRiscv {
         FPR::F6,
         FPR::F7,
     ];
-    const TEMP_SIMDS: &'static [FPR] = &[FPR::F28, FPR::F29, FPR::F30, FPR::F31];
+    const PARAM_SIMDS: &'static [FPR] = &[FPR::F28, FPR::F29, FPR::F30, FPR::F31];
+    const TEMP_SIMDS: &'static [FPR] = Self::PARAM_SIMDS;
 
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()

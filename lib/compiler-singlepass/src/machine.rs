@@ -18,7 +18,7 @@ use wasmer_compiler::{
 };
 use wasmer_types::{
     CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, TrapCode,
-    TrapInformation, VMOffsets,
+    TrapInformation, Type, VMOffsets,
     target::{Architecture, CallingConvention, Target},
 };
 pub type Label = DynamicLabel;
@@ -82,17 +82,19 @@ pub trait Machine {
 
     /// General purpose registers available for local/stack/argument use.
     const STACK_SLOT_GPRS: &'static [Self::GPR];
-    /// General purpose registers available for internal temporary use.
-    const TEMP_GPRS: &'static [Self::GPR];
     /// Callee-saved registers used to store WebAssembly locals and parameters.
     const LOCAL_GPRS: &'static [Self::GPR];
     /// General purpose registers used to pass incoming arguments.
     const PARAM_GPRS: &'static [Self::GPR];
+    /// General purpose registers available for internal temporary use.
+    const TEMP_GPRS: &'static [Self::GPR];
 
     /// SIMD registers available for WebAssembly stack values.
     const STACK_SLOT_SIMDS: &'static [Self::SIMD];
     /// SIMD registers available for internal temporary use.
     const TEMP_SIMDS: &'static [Self::SIMD];
+    /// SIMD registers used to pass incoming arguments.
+    const PARAM_SIMDS: &'static [Self::SIMD];
 
     /// Get current assembler offset
     fn assembler_get_offset(&self) -> Offset;
@@ -209,6 +211,42 @@ pub trait Machine {
         stack_offset: &mut usize,
         calling_convention: CallingConvention,
     ) -> Location<Self::GPR, Self::SIMD>;
+    /// Allocate typed arguments, including VMContext when present.
+    #[allow(clippy::type_complexity)]
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        calling_convention: CallingConvention,
+    ) -> Result<Vec<Location<Self::GPR, Self::SIMD>>, CompileError> {
+        Ok(params
+            .iter()
+            .enumerate()
+            .map(|(idx, ty)| {
+                let size = match ty {
+                    Type::I32 | Type::F32 => Size::S32,
+                    _ => Size::S64,
+                };
+                if incoming {
+                    self.get_call_param_location(
+                        return_slots,
+                        idx,
+                        size,
+                        stack_offset,
+                        calling_convention,
+                    )
+                } else {
+                    self.get_param_location(idx, size, stack_offset, calling_convention)
+                }
+            })
+            .collect())
+    }
+    /// Native register holding a scalar result.
+    fn get_scalar_return_location(&self, _ty: Type) -> Location<Self::GPR, Self::SIMD> {
+        self.get_return_value_location(0, &mut 0)
+    }
     /// Adjust GPR param for calling convention ABI purpose.
     fn adjust_gpr_param_location(
         &mut self,

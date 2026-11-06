@@ -2054,22 +2054,37 @@ impl Machine for MachineX86_64 {
         Ok(())
     }
 
-    const STACK_SLOT_GPRS: &'static [GPR] = &[GPR::R8, GPR::R9, GPR::R10, GPR::R11];
-    const TEMP_GPRS: &'static [GPR] = &[GPR::RAX, GPR::RCX, GPR::RDX, GPR::RDI, GPR::RSI];
+    const STACK_SLOT_GPRS: &'static [GPR] = &[GPR::R10, GPR::R11];
+    // RAX might be added if needed.
     const LOCAL_GPRS: &'static [GPR] = &[GPR::R12, GPR::R13, GPR::R14, GPR::RBX];
     const PARAM_GPRS: &'static [GPR] = &[GPR::RDI, GPR::RSI, GPR::RDX, GPR::RCX, GPR::R8, GPR::R9];
+    // NOTE: an extra non-PARAM register is needed as a scratch register when we pack into the argument slots!
+    const TEMP_GPRS: &'static [GPR] = &[
+        GPR::RAX,
+        GPR::RDI,
+        GPR::RSI,
+        GPR::RDX,
+        GPR::RCX,
+        GPR::R8,
+        GPR::R9,
+    ];
 
     const STACK_SLOT_SIMDS: &'static [XMM] =
-        &[XMM::XMM3, XMM::XMM4, XMM::XMM5, XMM::XMM6, XMM::XMM7];
+        &[XMM::XMM8, XMM::XMM9, XMM::XMM10, XMM::XMM14, XMM::XMM15];
     // XMM11–13 remain reserved for SSE emulation.
-    const TEMP_SIMDS: &'static [XMM] = &[
+    const PARAM_SIMDS: &'static [XMM] = &[
         XMM::XMM0,
         XMM::XMM1,
         XMM::XMM2,
-        XMM::XMM8,
-        XMM::XMM9,
-        XMM::XMM10,
+        XMM::XMM3,
+        XMM::XMM4,
+        XMM::XMM5,
+        XMM::XMM6,
+        XMM::XMM7,
     ];
+    const TEMP_SIMDS: &'static [XMM] = Self::PARAM_SIMDS;
+
+    // TODO: add assert that PARAM_GPRS do not overlap with others register sets.
 
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
@@ -2287,10 +2302,22 @@ impl Machine for MachineX86_64 {
 
     fn move_location_for_native(
         &mut self,
-        _size: Size,
+        size: Size,
         loc: Location,
         dest: Location,
     ) -> Result<(), CompileError> {
+        if matches!(dest, Location::SIMD(_)) {
+            if loc.is_imm() {
+                let tmp = self.pick_temp_gpr().ok_or_else(|| {
+                    CompileError::Codegen("singlepass can't pick a temp gpr".to_owned())
+                })?;
+                self.assembler.emit_mov(size, loc, Location::GPR(tmp))?;
+                return self.assembler.emit_mov(size, Location::GPR(tmp), dest);
+            } else {
+                return self.assembler.emit_mov(size, loc, dest);
+            }
+        }
+
         match loc {
             Location::Imm64(_) | Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
                 let tmp = self.pick_temp_gpr();
@@ -2306,6 +2333,7 @@ impl Machine for MachineX86_64 {
                         .emit_xchg(Size::S64, Location::GPR(GPR::RAX), dest)
                 }
             }
+            Location::SIMD(_) => self.assembler.emit_mov(size, loc, dest),
             _ => self.assembler.emit_mov(Size::S64, loc, dest),
         }
     }
@@ -2386,6 +2414,44 @@ impl Machine for MachineX86_64 {
             },
             |reg| Location::GPR(*reg),
         )
+    }
+
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        _calling_convention: CallingConvention,
+    ) -> Result<Vec<Location>, CompileError> {
+        let mut allocator = ArgumentRegisterAllocator::default();
+        params
+            .iter()
+            .map(|ty| {
+                Ok(match allocator.next(*ty)? {
+                    Some(X64Register::GPR(reg)) => Location::GPR(reg),
+                    Some(X64Register::XMM(reg)) => Location::SIMD(reg),
+                    None => {
+                        let offset = *stack_offset;
+                        *stack_offset += 8;
+                        if incoming {
+                            let return_area = 8 * return_slots
+                                .saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
+                            Location::Memory(GPR::RBP, (16 + return_area + offset) as i32)
+                        } else {
+                            Location::Memory(GPR::RSP, offset as i32)
+                        }
+                    }
+                })
+            })
+            .collect()
+    }
+
+    fn get_scalar_return_location(&self, ty: Type) -> Location {
+        match ty {
+            Type::F32 | Type::F64 => Location::SIMD(XMM::XMM0),
+            _ => Location::GPR(GPR::RAX),
+        }
     }
 
     fn adjust_gpr_param_location(
@@ -2483,6 +2549,7 @@ impl Machine for MachineX86_64 {
             _ => codegen_error!("singlepass move_location_extend unreachable"),
         };
         match source {
+            Location::SIMD(_) => self.assembler.emit_mov(size_val, source, dst),
             Location::GPR(_)
             | Location::Memory(_, _)
             | Location::Memory2(_, _, _, _)
@@ -2569,11 +2636,9 @@ impl Machine for MachineX86_64 {
     }
 
     fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        self.move_location(
-            Size::S64,
-            Location::GPR(GPR::RAX),
-            Location::SIMD(XMM::XMM0),
-        )
+        // TODO: drop the function later
+        // Scalar float results are already in XMM0.
+        Ok(())
     }
 
     fn canonicalize_nan(
@@ -7892,17 +7957,22 @@ impl Machine for MachineX86_64 {
         let mut a = AssemblerX64::new(0, self.assembler.target.clone());
         let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
 
-        // Calculate stack offset (+1 for the vmctx argument we are going to pass).
-        let stack_params = (0..sig.params().len() + 1)
-            .filter(|&i| Self::PARAM_GPRS.get(i).is_none())
-            .count();
         let stack_return_slots = sig
             .results()
             .len()
             .saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
-
-        // Stack slots are not shared in between function params and return values.
-        let mut stack_offset = u32::try_from(8 * (stack_params + stack_return_slots))
+        let mut stack_offset = 8 * stack_return_slots;
+        let param_types: Vec<_> = std::iter::once(Type::I64)
+            .chain(sig.params().iter().copied())
+            .collect();
+        let param_locations = self.get_typed_param_locations(
+            &param_types,
+            sig.results().len(),
+            false,
+            &mut stack_offset,
+            CallingConvention::SystemV,
+        )?;
+        let mut stack_offset = u32::try_from(stack_offset)
             .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
 
         // Align to 16 bytes. We push two 8-byte registers below, so here we need to ensure stack_offset % 16 == 8.
@@ -7931,33 +8001,15 @@ impl Machine for MachineX86_64 {
 
         // Move arguments to their locations.
         // `callee_vmctx` is already in the first argument register, so no need to move.
-        {
-            let mut n_stack_args = 0u32;
-            for (i, _param) in sig.params().iter().enumerate() {
-                let src_loc = Location::Memory(GPR::R14, (i * 16) as _); // args_rets[i]
-                let dst_loc = Self::PARAM_GPRS.get(1 + i);
-
-                match dst_loc {
-                    Some(&gpr) => {
-                        a.emit_mov(Size::S64, src_loc, Location::GPR(gpr))?;
-                    }
-                    None => {
-                        // This location is for reading arguments but we are writing arguments here.
-                        // So recalculate it.
-                        a.emit_mov(Size::S64, src_loc, Location::GPR(GPR::RAX))?;
-                        a.emit_mov(
-                            Size::S64,
-                            Location::GPR(GPR::RAX),
-                            Location::Memory(
-                                GPR::RSP,
-                                ((n_stack_args + stack_return_slots as u32) * 8) as _,
-                            ),
-                        )?;
-                        n_stack_args += 1;
-                    }
-                }
-                output_reporter.check(a.get_offset().0)?;
+        for (i, dst_loc) in param_locations.iter().copied().skip(1).enumerate() {
+            let src_loc = Location::Memory(GPR::R14, (i * 16) as _); // args_rets[i]
+            if matches!(dst_loc, Location::Memory(_, _)) {
+                a.emit_mov(Size::S64, src_loc, Location::GPR(GPR::RAX))?;
+                a.emit_mov(Size::S64, Location::GPR(GPR::RAX), dst_loc)?;
+            } else {
+                a.emit_mov(Size::S64, src_loc, dst_loc)?;
             }
+            output_reporter.check(a.get_offset().0)?;
         }
 
         // Call.
@@ -7966,7 +8018,9 @@ impl Machine for MachineX86_64 {
         // Write return values.
         let mut n_stack_return_slots: usize = 0;
         for i in 0..sig.results().len() {
-            let src = if let Some(&reg) = X86_64_RETURN_VALUE_REGISTERS.get(i) {
+            let src = if sig.results().len() == 1 {
+                self.get_scalar_return_location(sig.results()[i])
+            } else if let Some(&reg) = X86_64_RETURN_VALUE_REGISTERS.get(i) {
                 Location::GPR(reg)
             } else {
                 let loc = Location::GPR(GPR::R15);
@@ -8007,7 +8061,7 @@ impl Machine for MachineX86_64 {
         &self,
         vmoffsets: &VMOffsets,
         sig: &FunctionType,
-        calling_convention: CallingConvention,
+        _calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError> {
         let mut a = AssemblerX64::new(0, self.assembler.target.clone());
@@ -8022,12 +8076,12 @@ impl Machine for MachineX86_64 {
         // Copy arguments.
         if !sig.params().is_empty() {
             let mut argalloc = ArgumentRegisterAllocator::default();
-            argalloc.next(Type::I64, calling_convention).unwrap(); // skip VMContext
+            argalloc.next(Type::I64)?.unwrap(); // skip VMContext
 
             let mut stack_param_count: u32 = 0;
 
             for (i, ty) in sig.params().iter().enumerate() {
-                let source_loc = match argalloc.next(*ty, calling_convention)? {
+                let source_loc = match argalloc.next(*ty)? {
                     Some(X64Register::GPR(gpr)) => Location::GPR(gpr),
                     Some(X64Register::XMM(xmm)) => Location::SIMD(xmm),
                     None => {
@@ -8080,7 +8134,7 @@ impl Machine for MachineX86_64 {
             a.emit_mov(
                 Size::S64,
                 Location::Memory(GPR::RSP, 0),
-                Location::GPR(GPR::RAX),
+                self.get_scalar_return_location(sig.results()[0]),
             )?;
         }
 
@@ -8105,98 +8159,12 @@ impl Machine for MachineX86_64 {
         &self,
         vmoffsets: &VMOffsets,
         index: FunctionIndex,
-        sig: &FunctionType,
-        calling_convention: CallingConvention,
+        _sig: &FunctionType,
+        _calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Vec<u8>, CompileError> {
         let mut a = AssemblerX64::new(0, self.assembler.target.clone());
-        let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
-
-        // TODO: ARM entry trampoline is not emitted.
-
-        // Singlepass internally treats all arguments as integers
-        // For the standard Windows calling convention requires
-        //  floating point arguments to be passed in XMM registers for the 4 first arguments only
-        //  That's the only change to do, other arguments are not to be changed
-        // For the standard System V calling convention requires
-        //  floating point arguments to be passed in XMM registers.
-        //  Translation is expensive, so only do it if needed.
-        if sig
-            .params()
-            .iter()
-            .any(|&x| x == Type::F32 || x == Type::F64)
-        {
-            let mut param_locations = vec![];
-
-            // Allocate stack space for arguments.
-            let stack_offset: i32 = if sig.params().len() > 5 {
-                5 * 8
-            } else {
-                (sig.params().len() as i32) * 8
-            };
-            if stack_offset > 0 {
-                a.emit_sub(
-                    Size::S64,
-                    Location::Imm32(stack_offset as u32),
-                    Location::GPR(GPR::RSP),
-                )?;
-            }
-
-            // Store all arguments to the stack to prevent overwrite.
-            static PARAM_REGS: &[GPR] = &[GPR::RSI, GPR::RDX, GPR::RCX, GPR::R8, GPR::R9];
-            #[allow(clippy::needless_range_loop)]
-            for i in 0..sig.params().len() {
-                let loc = match i {
-                    0..=4 => {
-                        let loc = Location::Memory(GPR::RSP, (i * 8) as i32);
-                        a.emit_mov(Size::S64, Location::GPR(PARAM_REGS[i]), loc)?;
-                        loc
-                    }
-                    _ => Location::Memory(GPR::RSP, stack_offset + 8 + ((i - 5) * 8) as i32),
-                };
-                param_locations.push(loc);
-                output_reporter.check(a.get_offset().0)?;
-            }
-
-            // Copy arguments.
-            let mut argalloc = ArgumentRegisterAllocator::default();
-            argalloc.next(Type::I64, calling_convention)?.unwrap(); // skip VMContext
-            let mut caller_stack_offset: i32 = 0;
-            for (i, ty) in sig.params().iter().enumerate() {
-                let prev_loc = param_locations[i];
-                let targ = match argalloc.next(*ty, calling_convention)? {
-                    Some(X64Register::GPR(gpr)) => Location::GPR(gpr),
-                    Some(X64Register::XMM(xmm)) => Location::SIMD(xmm),
-                    None => {
-                        // No register can be allocated. Put this argument on the stack.
-                        //
-                        // Since here we never use fewer registers than by the original call, on the caller's frame
-                        // we always have enough space to store the rearranged arguments, and the copy "backward" between different
-                        // slots in the caller argument region will always work.
-                        a.emit_mov(Size::S64, prev_loc, Location::GPR(GPR::RAX))?;
-                        a.emit_mov(
-                            Size::S64,
-                            Location::GPR(GPR::RAX),
-                            Location::Memory(GPR::RSP, stack_offset + 8 + caller_stack_offset),
-                        )?;
-                        caller_stack_offset += 8;
-                        output_reporter.check(a.get_offset().0)?;
-                        continue;
-                    }
-                };
-                a.emit_mov(Size::S64, prev_loc, targ)?;
-                output_reporter.check(a.get_offset().0)?;
-            }
-
-            // Restore stack pointer.
-            if stack_offset > 0 {
-                a.emit_add(
-                    Size::S64,
-                    Location::Imm32(stack_offset as u32),
-                    Location::GPR(GPR::RSP),
-                )?;
-            }
-        }
+        let output_reporter = ChunkedOutputReporter::new(progress_callback);
 
         // Emits a tail call trampoline that loads the address of the target import function
         // from Ctx and jumps to it.

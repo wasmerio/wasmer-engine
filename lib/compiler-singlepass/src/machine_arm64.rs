@@ -1390,7 +1390,7 @@ impl Machine for MachineARM64 {
 
     const STACK_SLOT_SIMDS: &'static [NEON] =
         &[NEON::V8, NEON::V9, NEON::V10, NEON::V11, NEON::V12];
-    const TEMP_SIMDS: &'static [NEON] = &[
+    const PARAM_SIMDS: &'static [NEON] = &[
         NEON::V0,
         NEON::V1,
         NEON::V2,
@@ -1400,6 +1400,7 @@ impl Machine for MachineARM64 {
         NEON::V6,
         NEON::V7,
     ];
+    const TEMP_SIMDS: &'static [NEON] = Self::PARAM_SIMDS;
 
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()

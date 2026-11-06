@@ -1,6 +1,6 @@
 //! ARM64 structures.
 
-use crate::location::{CombinedRegister, Reg as AbstractReg};
+use crate::location::Reg as AbstractReg;
 use std::slice::Iter;
 use wasmer_types::target::CallingConvention;
 use wasmer_types::{CompileError, Type};
@@ -322,17 +322,6 @@ pub enum ARM64Register {
     GPR(GPR),
     /// NEON (floating point/SIMD) registers.
     NEON(NEON),
-}
-
-impl CombinedRegister for ARM64Register {
-    /// Convert from a GPR register
-    fn from_gpr(x: u16) -> Self {
-        ARM64Register::GPR(GPR::from_index(x as usize).unwrap())
-    }
-    /// Convert from an SIMD register
-    fn from_simd(x: u16) -> Self {
-        ARM64Register::NEON(NEON::from_index(x as usize).unwrap())
-    }
 }
 
 /// An allocator that allocates registers for function arguments according to the System V ABI.
