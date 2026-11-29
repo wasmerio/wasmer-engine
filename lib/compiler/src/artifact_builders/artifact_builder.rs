@@ -8,7 +8,7 @@ use crate::{
     types::{function::Compilation, module::CompileModuleInfo},
 };
 #[cfg(feature = "compiler")]
-use crate::{EngineInner, ModuleEnvironment, ModuleMiddlewareChain};
+use crate::{EngineInner, ModuleEnvironment, ModuleMiddlewareChain, engine::EngineCompiler};
 #[cfg(feature = "compiler")]
 use wasmer_types::{CompilationProgressCallback, target::Target};
 
@@ -44,10 +44,31 @@ impl ArtifactBuild {
         table_styles: PrimaryMap<TableIndex, TableStyle>,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Self, CompileError> {
+        Self::compile(
+            inner_engine.engine_compiler(),
+            data,
+            target,
+            memory_styles,
+            table_styles,
+            progress_callback,
+        )
+    }
+
+    /// Like [`Self::new`], but does not need the lock of the engine.
+    #[cfg(feature = "compiler")]
+    pub(crate) fn compile(
+        engine_compiler: &EngineCompiler,
+        data: &[u8],
+        target: &Target,
+        memory_styles: PrimaryMap<MemoryIndex, MemoryStyle>,
+        table_styles: PrimaryMap<TableIndex, TableStyle>,
+        progress_callback: Option<&CompilationProgressCallback>,
+    ) -> Result<Self, CompileError> {
         let environ = ModuleEnvironment::new();
-        let features = inner_engine.features().clone();
+        let features = engine_compiler.features().clone();
         let translation = environ.translate(data).map_err(CompileError::Wasm)?;
-        let compiler = inner_engine.compiler()?;
+        let compiler = engine_compiler.compiler()?;
+        let _middlewares_guard = engine_compiler.lock_middlewares();
 
         // We try to apply the middleware first
         let mut module = translation.module;

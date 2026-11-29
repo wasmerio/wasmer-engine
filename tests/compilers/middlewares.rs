@@ -1,6 +1,7 @@
 use anyhow::Result;
 
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 use wasmer::FunctionEnv;
 use wasmer::wasmparser::{Operator, ValType};
 use wasmer::{sys::*, *};
@@ -360,5 +361,96 @@ fn deterministic_id_covers_middlewares(mut config: crate::Config) -> Result<()> 
     let many = config.engine().deterministic_id();
     assert_ne!(with_middleware, many);
     assert_eq!(many.len(), with_middleware.len());
+    Ok(())
+}
+
+/// Middleware that replaces each `i32.const` of a module with the number of
+/// its exports, which it keeps from `transform_module_info` until it is asked
+/// for the middleware of a function, like `Metering` keeps its globals.
+#[derive(Debug, Default)]
+struct ExportCountGen {
+    state: Mutex<ExportCountState>,
+    transformed: Condvar,
+}
+
+#[derive(Debug, Default)]
+struct ExportCountState {
+    modules: usize,
+    exports: i32,
+}
+
+#[derive(Debug)]
+struct ExportCount {
+    exports: i32,
+}
+
+impl ModuleMiddleware for ExportCountGen {
+    fn transform_module_info(&self, info: &mut ModuleInfo) -> Result<(), MiddlewareError> {
+        let mut state = self.state.lock().unwrap();
+        state.modules += 1;
+        state.exports = info.exports.len() as i32;
+        self.transformed.notify_all();
+        // Gives a second module the time to replace what is kept of the first
+        // one. It must not be able to, so this normally times out.
+        let _state = self
+            .transformed
+            .wait_timeout_while(state, Duration::from_secs(1), |state| state.modules == 1)
+            .unwrap();
+        Ok(())
+    }
+
+    fn generate_function_middleware<'a>(
+        &self,
+        _: LocalFunctionIndex,
+    ) -> Box<dyn FunctionMiddleware<'a> + 'a> {
+        Box::new(ExportCount {
+            exports: self.state.lock().unwrap().exports,
+        })
+    }
+}
+
+impl<'a> FunctionMiddleware<'a> for ExportCount {
+    fn feed(
+        &mut self,
+        operator: Operator<'a>,
+        state: &mut MiddlewareReaderState<'a>,
+    ) -> Result<(), MiddlewareError> {
+        state.push_operator(match operator {
+            Operator::I32Const { .. } => Operator::I32Const {
+                value: self.exports,
+            },
+            operator => operator,
+        });
+        Ok(())
+    }
+}
+
+#[compiler_test(middlewares)]
+fn middleware_sees_one_module_at_a_time(mut config: crate::Config) -> Result<()> {
+    config.set_middlewares(vec![
+        Arc::new(ExportCountGen::default()) as Arc<dyn ModuleMiddleware>
+    ]);
+    let engine = config.engine();
+    let compile_and_run = |wat: &str| -> Result<i32> {
+        let mut store = Store::new(engine.clone());
+        let module = Module::new(&store, wat)?;
+        let instance = Instance::new(&mut store, &module, &imports! {})?;
+        let run: TypedFunction<(), i32> = instance.exports.get_typed_function(&store, "run")?;
+        Ok(run.call(&mut store)?)
+    };
+
+    let (one, two) = std::thread::scope(|scope| {
+        let one = scope.spawn(|| {
+            compile_and_run(r#"(module (func (export "run") (result i32) i32.const 0))"#)
+        });
+        let two = scope.spawn(|| {
+            compile_and_run(
+                r#"(module (func (export "run") (export "other") (result i32) i32.const 0))"#,
+            )
+        });
+        (one.join().unwrap(), two.join().unwrap())
+    });
+    assert_eq!(one?, 1);
+    assert_eq!(two?, 2);
     Ok(())
 }
