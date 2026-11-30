@@ -83,8 +83,6 @@ enum ImmType {
     OffsetDWord,
 }
 
-const SCRATCH_REG: GPR = GPR::X17;
-
 #[allow(dead_code)]
 impl MachineARM64 {
     pub fn new(target: Option<Target>) -> Self {
@@ -1431,7 +1429,7 @@ impl Machine for MachineARM64 {
     }
 
     fn push_used_gpr(&mut self, used_gprs: &[GPR]) -> Result<usize, CompileError> {
-        if used_gprs.len() % 2 == 1 {
+        if !used_gprs.len().is_multiple_of(2) {
             self.emit_push(Size::S64, Location::GPR(GPR::XzrSp))?;
         }
         for r in used_gprs.iter() {
@@ -1444,7 +1442,7 @@ impl Machine for MachineARM64 {
         for r in used_gprs.iter().rev() {
             self.emit_pop(Size::S64, Location::GPR(*r))?;
         }
-        if used_gprs.len() % 2 == 1 {
+        if !used_gprs.len().is_multiple_of(2) {
             self.emit_pop(Size::S64, Location::GPR(GPR::XzrSp))?;
         }
         Ok(())
