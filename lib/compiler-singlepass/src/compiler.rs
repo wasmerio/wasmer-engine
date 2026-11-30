@@ -399,7 +399,9 @@ impl Compiler for SinglepassCompiler {
             | CpuFeature::SSE42
             | CpuFeature::LZCNT
             | CpuFeature::BMI1
-            | CpuFeature::POPCNT;
+            | CpuFeature::POPCNT
+            // AArch64
+            | CpuFeature::NEON;
         cpu_features.intersection(used)
     }
 }
