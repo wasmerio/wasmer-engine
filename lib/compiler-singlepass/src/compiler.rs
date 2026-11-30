@@ -466,11 +466,6 @@ mod tests {
         let cases = [
             (x86_64.clone(), CpuFeature::AVX.into(), "without POPCNT"),
             (x86_64, CpuFeature::POPCNT.into(), "without AVX or SSE 4.2"),
-            (
-                triple!("aarch64-unknown-linux-gnu"),
-                EnumSet::empty(),
-                "without NEON",
-            ),
         ];
 
         for (triple, features, reason) in cases {

@@ -72,6 +72,7 @@ pub struct Config {
     pub allow_unaligned_memory_accesses: bool,
     pub dynamic_memory: bool,
     pub sse42: bool,
+    pub non_neon: bool,
 }
 
 impl Config {
@@ -83,6 +84,7 @@ impl Config {
             allow_unaligned_memory_accesses: false,
             dynamic_memory: false,
             sse42: false,
+            non_neon: false,
             middlewares: vec![],
         }
     }
@@ -94,6 +96,11 @@ impl Config {
 
     pub fn with_sse42(mut self) -> Self {
         self.sse42 = true;
+        self
+    }
+
+    pub fn with_non_neon(mut self) -> Self {
+        self.non_neon = true;
         self
     }
 
@@ -141,6 +148,14 @@ impl Config {
                         | CpuFeature::SSE41
                         | CpuFeature::SSE42
                         | CpuFeature::POPCNT;
+                    engine =
+                        engine.set_target(Some(Target::new(target.triple().clone(), cpu_features)));
+                } else if self.non_neon {
+                    use wasmer::sys::{CpuFeature, Target};
+
+                    let target = Target::default();
+                    let mut cpu_features = *target.cpu_features();
+                    cpu_features.remove(CpuFeature::NEON);
                     engine =
                         engine.set_target(Some(Target::new(target.triple().clone(), cpu_features)));
                 }
