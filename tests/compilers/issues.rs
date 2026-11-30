@@ -2036,7 +2036,7 @@ fn llvm_static_memory_with_m0() -> Result<()> {
 #[compiler_test(issues)]
 fn i32_clz_ctz_after_i64_wrap(config: crate::Config) -> Result<()> {
     let mut store = if config.compiler == crate::Compiler::Singlepass {
-        use wasmer::sys::{CpuFeature, EngineBuilder, Target};
+        use wasmer_engine::sys::{CpuFeature, EngineBuilder, Target};
 
         let target = Target::default();
         let mut cpu_features = *target.cpu_features();
