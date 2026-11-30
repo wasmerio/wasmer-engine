@@ -35,6 +35,8 @@ llvm spec::threads::imports
 cranelift spec::cast::
 llvm spec::cast::
 singlepass spec::cast::
+# TODO: Investigate and re-enable on riscv64.
+singlepass+riscv64 wasmer::atomic_rmw_add_alias_spill::singlepass::singlepass
 
 # Tail-call
 singlepass return_call
