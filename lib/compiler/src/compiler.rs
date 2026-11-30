@@ -178,7 +178,11 @@ where
 }
 
 /// An implementation of a Compiler from parsed WebAssembly module to Compiled native code.
-pub trait Compiler: Send + std::fmt::Debug {
+///
+/// An engine can compile several modules at once, on different threads, with
+/// the same compiler. It only compiles one at a time if the compiler has
+/// middlewares.
+pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// Returns a descriptive name for this compiler.
     ///
     /// Note that this is an API breaking change since 3.0

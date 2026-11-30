@@ -154,7 +154,6 @@ impl Artifact {
         tunables: &dyn Tunables,
         progress_callback: Option<CompilationProgressCallback>,
     ) -> Result<Self, CompileError> {
-        let mut inner_engine = engine.inner_mut();
         let environ = ModuleEnvironment::new();
         let translation = environ.translate(data).map_err(CompileError::Wasm)?;
         let module = translation.module;
@@ -169,8 +168,10 @@ impl Artifact {
             .map(|table_type| tunables.table_style(table_type))
             .collect();
 
-        let artifact = ArtifactBuild::new(
-            &mut inner_engine,
+        // The engine is only locked to publish the result, so that it can be
+        // used, for example to instantiate other modules, during the compile.
+        let artifact = ArtifactBuild::compile(
+            &engine.compiler(),
             data,
             engine.target(),
             memory_styles,
@@ -178,6 +179,7 @@ impl Artifact {
             progress_callback.as_ref(),
         )?;
 
+        let mut inner_engine = engine.inner_mut();
         Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), None)
             .map_err(|e| match e {
                 DeserializeError::Compiler(c) => c,
