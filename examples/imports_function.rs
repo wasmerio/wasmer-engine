@@ -17,7 +17,7 @@
 //!
 //! Ready?
 
-use wasmer::{
+use wasmer_engine::{
     Function, FunctionEnv, FunctionEnvMut, FunctionType, Instance, Module, Store, Type,
     TypedFunction, Value, imports, wat2wasm,
 };

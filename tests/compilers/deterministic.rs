@@ -1,5 +1,5 @@
 use anyhow::Result;
-use wasmer::{CompileError, Module, wat2wasm};
+use wasmer_engine::{CompileError, Module, wat2wasm};
 
 fn compile_and_compare(config: crate::Config, wasm: &[u8]) -> Result<()> {
     let store = config.store();

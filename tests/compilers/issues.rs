@@ -6,8 +6,8 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result};
 use bytesize::ByteSize;
 use itertools::Itertools;
-use wasmer::FunctionEnv;
-use wasmer::*;
+use wasmer_engine::FunctionEnv;
+use wasmer_engine::*;
 
 /// Corruption of WasmerEnv when using call indirect.
 ///
@@ -1136,7 +1136,7 @@ fn issue_return_call_import(mut config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
 
@@ -1179,7 +1179,7 @@ fn issue_return_call_import_without_m0(mut config: crate::Config) -> Result<()> 
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
     let mut store = config.store();
@@ -1237,7 +1237,7 @@ fn issue_return_call_indirect_mixed_local_import(mut config: crate::Config) -> R
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
 
@@ -1294,7 +1294,7 @@ fn issue_return_call_sret_multivalue(mut config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
 
@@ -1335,7 +1335,7 @@ fn issue_return_call_indirect_import(mut config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
 
@@ -2083,7 +2083,7 @@ fn indirect_call_runtime_m0_abi(mut config: crate::Config) -> Result<()> {
     if config.compiler != crate::Compiler::LLVM {
         return Ok(());
     }
-    let mut features = wasmer::sys::Features::new();
+    let mut features = wasmer_engine::sys::Features::new();
     features.tail_call(true);
     config.set_features(features);
     let mut store = config.store();

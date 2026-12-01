@@ -22,7 +22,7 @@ use std::{
 };
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use wasmer::{
+use wasmer_engine::{
     Function, FunctionEnv, FunctionEnvMut, FunctionType, Instance, Module, Store, Type,
     TypedFunction, Value, imports,
 };

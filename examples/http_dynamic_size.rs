@@ -1,5 +1,5 @@
 use anyhow::Result;
-use wasmer::{
+use wasmer_engine::{
     AsStoreRef, Function, FunctionEnv, FunctionEnvMut, Instance, Memory, MemoryView, Module, Store,
     WasmPtr, imports, wat2wasm,
 };
@@ -44,7 +44,7 @@ fn http_get(mut ctx: FunctionEnvMut<ExampleEnv>, url: u32, url_len: u32) -> u32 
 
     // If the response is too big, grow memory
     if 1114112 + response.len() > memory_size {
-        let delta = (1114112 + response.len() - memory_size) / wasmer::WASM_PAGE_SIZE + 1;
+        let delta = (1114112 + response.len() - memory_size) / wasmer_engine::WASM_PAGE_SIZE + 1;
         let memory = ctx.data().get_memory().clone();
         memory.grow(&mut ctx, delta as u32).unwrap();
     }

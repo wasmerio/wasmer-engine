@@ -105,7 +105,7 @@ pub const CAPI_BASE_TESTS: &[&str] = &[
 
 // Tests that only work against the sys backend. The V8 backend's module
 // parser rejects modules exporting externref-typed items ("ExternRef is not
-// supported by this backend yet", lib/api/src/utils/polyfill.rs), and its
+// supported by this backend yet", lib/engine/src/utils/polyfill.rs), and its
 // `ExternRef` bindings are unimplemented.
 #[cfg(test)]
 pub const CAPI_SYS_ONLY_TESTS: &[&str] = &["wasm-c-api/example/hostref"];

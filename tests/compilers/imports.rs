@@ -8,9 +8,9 @@ use std::sync::{
     Arc,
     atomic::{AtomicUsize, Ordering::SeqCst},
 };
-use wasmer::FunctionEnv;
-use wasmer::Type as ValueType;
-use wasmer::*;
+use wasmer_engine::FunctionEnv;
+use wasmer_engine::Type as ValueType;
+use wasmer_engine::*;
 
 fn get_module(store: &Store) -> Result<Module> {
     // Note: this module is also used to test indirect calls to imported

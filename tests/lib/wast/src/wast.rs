@@ -4,7 +4,7 @@ use anyhow::{Result, anyhow, bail};
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::str;
-use wasmer::*;
+use wasmer_engine::*;
 use wast::core::{AbstractHeapType, HeapType, WastArgCore, WastRetCore};
 use wast::token::{F32, F64};
 use wast::{QuoteWat, Wast as WWast, WastArg};

@@ -1,6 +1,6 @@
 # Async calls
 
-This is the design of the async API in `lib/api`, behind the
+This is the design of the async API in `lib/engine`, behind the
 `async` feature: the contract it offers, why that contract is
 sound, how each backend implements it, and what it does not support yet. It
 is implemented for `sys`, JavaScript and V8. WASIX and NAPI live on `next` and
@@ -198,7 +198,7 @@ had in the sync API too: safe code could get two `&mut T` at one address.
 
 The misuses the types reject are compile-fail doctests on
 `COMPILE_FAIL_CONTRACT` in
-[`async_call.rs`](../lib/api/src/entities/function/async_call.rs).
+[`async_call.rs`](../lib/engine/src/entities/function/async_call.rs).
 
 ## Invariants
 
@@ -310,7 +310,7 @@ view, and V8's C API cannot switch stacks.
 
 Each `call_async` runs its guest on a Wasm stack of its own, which a
 `wasmer_vm::SuspendedCall` keeps while the guest waits
-([`async_runtime.rs`](../lib/api/src/backend/sys/async_runtime.rs)). An async
+([`async_runtime.rs`](../lib/engine/src/backend/sys/async_runtime.rs)). An async
 import polls its host future once where it is called, on the stack of whoever
 polls the call. If the future is pending, the import suspends the guest, with
 only engine and guest frames on its stack, and the call future polls the host
@@ -362,7 +362,7 @@ which cannot stop at the coroutine a call's guest runs on.
 A call runs the `WebAssembly.promising` form of a function, and an async host
 function is a `WebAssembly.Suspending` import whose promise runs the host
 future on the microtask queue
-([`jspi.rs`](../lib/api/src/backend/js/jspi.rs)). JavaScript runs one thing at
+([`jspi.rs`](../lib/engine/src/backend/js/jspi.rs)). JavaScript runs one thing at
 a time, and a microtask only on an empty stack, so a resumed guest overlaps
 nothing else that uses its store. A guest holds nothing, and only host code
 takes the store, one synchronous slice at a time.
@@ -370,7 +370,7 @@ takes the store, one synchronous slice at a time.
 **The borrow alone is not enough, because the engine resumes a guest from a
 microtask with no `poll` on the stack.** A forgotten call ends its borrow while
 its guest can still run. The guest guard
-([`guard.rs`](../lib/api/src/backend/js/guard.rs)) keeps that safe with one
+([`guard.rs`](../lib/engine/src/backend/js/guard.rs)) keeps that safe with one
 counter per store:
 
 1. A call that is neither finished nor dropped co-owns the store's allocation,
@@ -391,7 +391,7 @@ it is ready.
 ### V8
 
 A guest stays on the calling OS stack, and `poll` runs the whole call
-([`async_call.rs`](../lib/api/src/backend/v8/async_call.rs)). An exclusive call
+([`async_call.rs`](../lib/engine/src/backend/v8/async_call.rs)). An exclusive call
 blocks its thread while an import's future is driven, so another thread, or the
 future itself, must wake it. Anything else that would have to suspend fails at
 once: a synchronous entry, and a `SharedStore` task, which could be waiting
@@ -415,7 +415,7 @@ sync host function. A nested call made in the first poll of an import's future
 is refused, as that poll runs with its call on the thread
 (`an_async_call_nested_after_an_interrupt_is_interrupted`).
 `an_async_call_nested_after_waiting_is_interrupted` in
-[`interrupt_async.rs`](../lib/api/tests/interrupt_async.rs) and a unit test in
+[`interrupt_async.rs`](../lib/engine/tests/interrupt_async.rs) and a unit test in
 [`interrupt_registry/unix.rs`](../lib/vm/src/interrupt_registry/unix.rs) record
 the gap, and are ignored until it is fixed.
 
@@ -449,7 +449,7 @@ The exception is a typed host function set to run on the Wasm stack with
 `Function::set_calls_on_native_stack`, which bindings that need the thread's
 own stack must not be.
 
-[`async_owning_thread.rs`](../lib/api/tests/async_owning_thread.rs) runs all
+[`async_owning_thread.rs`](../lib/engine/tests/async_owning_thread.rs) runs all
 of it on an embedder thread, and the documentation of `SharedStore` tells an
 embedder how.
 

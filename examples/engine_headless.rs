@@ -45,8 +45,8 @@
 //! Ready?
 
 use tempfile::NamedTempFile;
-use wasmer::{Instance, Module, Store, Value, imports, sys::EngineBuilder, wat2wasm};
 use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::{Instance, Module, Store, Value, imports, sys::EngineBuilder, wat2wasm};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // First step, let's compile the Wasm module and serialize it.
@@ -102,7 +102,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         //
         // Deserialize the compiled Wasm module. This code is unsafe
         // because Wasmer can't assert the bytes are valid (see the
-        // `wasmer::Module::deserialize`'s documentation to learn
+        // `wasmer_engine::Module::deserialize`'s documentation to learn
         // more).
         let module = unsafe { Module::deserialize_from_file(&store, serialized_module_file) }?;
 

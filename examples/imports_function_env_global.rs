@@ -21,7 +21,7 @@
 //! Ready?
 
 use std::sync::{Arc, Mutex};
-use wasmer::{
+use wasmer_engine::{
     Function, FunctionEnv, FunctionEnvMut, Global, Instance, Module, Store, TypedFunction, Value,
     imports, wat2wasm,
 };

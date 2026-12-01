@@ -2,7 +2,7 @@ use std::{fs, path::PathBuf};
 
 use anyhow::Result;
 
-use wasmer::Module;
+use wasmer_engine::Module;
 use wasmer_types::Features;
 
 const ARTIFACT_FILES: [&str; 3] = ["bash.wasm", "cowsay.wasm", "python-3.11.3.wasm"];
@@ -32,7 +32,7 @@ fn artifact_serialization_roundtrip(config: crate::Config) -> Result<()> {
 #[ignore = "Please enable it when tests fail, so we can generate new versions of the .wasmu files"]
 fn artifact_serialization_build() {
     use std::str::FromStr;
-    use wasmer::{
+    use wasmer_engine::{
         Engine, Module,
         sys::{
             CpuFeature, Target, Triple,
@@ -72,7 +72,7 @@ fn artifact_deserialization_roundtrip() {
             .join("wasmer-test-files/compilers/linux")
             .join(format!("{file_name}u"));
         let wasm_module_bytes = fs::read(path).unwrap();
-        let engine = wasmer::Engine::default();
+        let engine = wasmer_engine::Engine::default();
         let module = unsafe { Module::deserialize(&engine, wasm_module_bytes.clone()) }.unwrap();
         let reserialized_bytes = module.serialize().unwrap();
         // Do not use `assert_eq!`; it produces excessively long console output.

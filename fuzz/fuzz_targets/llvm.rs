@@ -3,9 +3,9 @@
 use libfuzzer_sys::{arbitrary::Arbitrary, fuzz_target};
 mod misc;
 use misc::{ignore_compilation_error, ignore_runtime_error, save_wasm_file};
-use wasmer::{Instance, Module, Store, imports};
 use wasmer_compiler::{CompilerConfig, EngineBuilder};
 use wasmer_compiler_llvm::LLVM;
+use wasmer_engine::{Instance, Module, Store, imports};
 
 struct LLVMPassFuzzModule(wasm_smith::Module);
 

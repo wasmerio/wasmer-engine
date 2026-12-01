@@ -5,7 +5,7 @@ provides instances, memories, tables, trap handling, signature registration,
 `VMContext`, and runtime libcalls.
 
 Most users should embed the runtime through the higher-level
-[`wasmer` crate](../api/README.md) rather than depending on `wasmer-vm` directly.
+[`wasmer-engine` crate](../engine/README.md) rather than depending on `wasmer-vm` directly.
 
 ## Acknowledgments
 

@@ -1,8 +1,8 @@
 # Wasmer Runtime documentation
 
 Start with the [repository README](../README.md). To embed WebAssembly in Rust,
-see the [`wasmer` crate README](../lib/api/README.md), the
-[Rust API reference](https://docs.rs/wasmer/), and the
+see the [`wasmer-engine` crate README](../lib/engine/README.md), the
+[Rust API reference](https://docs.rs/wasmer-engine/), and the
 [runnable examples](../examples/README.md). To embed it from C, see the
 [C API README](../lib/c-api/README.md).
 

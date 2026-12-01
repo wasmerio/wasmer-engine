@@ -18,8 +18,8 @@
 //!
 //! Ready?
 
-use wasmer::{Instance, Module, Store, Value, imports, sys::EngineBuilder, wat2wasm};
 use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::{Instance, Module, Store, Value, imports, sys::EngineBuilder, wat2wasm};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Let's declare the Wasm module with the text representation.
