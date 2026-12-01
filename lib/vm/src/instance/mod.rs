@@ -1126,7 +1126,7 @@ impl VMInstance {
     /// Extreme care must be taken when working with `VMInstance` and it's
     /// recommended to have relatively intimate knowledge of how it works
     /// internally if you'd like to do so. If possible it's recommended to use
-    /// the `wasmer` crate API rather than this type since that is vetted for
+    /// the `wasmer-engine` crate API rather than this type since that is vetted for
     /// safety.
     ///
     /// However the following must be taken care of before calling this function:

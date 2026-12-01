@@ -79,6 +79,15 @@ gen_tests! {
                         crate::Compiler::Singlepass
                     ).with_sse42())
                 }
+                #[test_log::test]
+                #[cold]
+                #[cfg(feature = "singlepass")]
+                #[cfg(target_arch = "aarch64")]
+                fn singlepass_non_neon() {
+                    foo(crate::Config::new(
+                        crate::Compiler::Singlepass
+                    ).with_non_neon())
+                }
             }
 
             #[cfg(feature = "cranelift")]

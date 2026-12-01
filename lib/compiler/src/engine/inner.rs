@@ -255,7 +255,7 @@ impl Engine {
 
     #[cfg(not(target_arch = "wasm32"))]
     /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer::Module::serialize`].
+    /// [`wasmer_engine::Module::serialize`].
     ///
     /// # Safety
     ///
@@ -268,7 +268,7 @@ impl Engine {
     }
 
     /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer::Module::serialize`].
+    /// [`wasmer_engine::Module::serialize`].
     ///
     /// # Safety
     ///

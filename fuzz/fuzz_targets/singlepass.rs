@@ -3,9 +3,9 @@
 use libfuzzer_sys::fuzz_target;
 mod misc;
 use misc::{SinglePassFuzzModule, ignore_compilation_error, ignore_runtime_error, save_wasm_file};
-use wasmer::{Instance, Module, Store, imports};
 use wasmer_compiler::EngineBuilder;
 use wasmer_compiler_singlepass::Singlepass;
+use wasmer_engine::{Instance, Module, Store, imports};
 
 fuzz_target!(|module: SinglePassFuzzModule| {
     let wasm_bytes = module.0.to_bytes();

@@ -5,7 +5,7 @@
 macro_rules! mvr_test {
     ($test_name:ident, $( $result_type:ty ),* ) => {
         mod $test_name {
-            use wasmer::*;
+            use wasmer_engine::*;
             use crate::multi_value_imports::ExpectedExpr;
 
             fn get_module(store: &Store) -> anyhow::Result<Module> {
@@ -79,7 +79,7 @@ macro_rules! mvr_test {
     }
 }
 
-use wasmer::{Type, Value};
+use wasmer_engine::{Type, Value};
 
 trait ExpectedExpr {
     fn expected_value(n: i32) -> Self;

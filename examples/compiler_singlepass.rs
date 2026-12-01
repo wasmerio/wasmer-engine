@@ -10,8 +10,8 @@
 //!
 //! Ready?
 
-use wasmer::{Instance, Module, Store, Value, imports, wat2wasm};
 use wasmer_compiler_singlepass::Singlepass;
+use wasmer_engine::{Instance, Module, Store, Value, imports, wat2wasm};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Let's declare the Wasm module with the text representation.

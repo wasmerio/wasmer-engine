@@ -19,12 +19,12 @@
 //! Ready?
 
 use std::str::FromStr;
-use wasmer::{
+use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::{
     Module, RuntimeError, Store,
     sys::{CpuFeature, EngineBuilder},
     wat2wasm,
 };
-use wasmer_compiler_cranelift::Cranelift;
 use wasmer_types::target::{Target, Triple};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {

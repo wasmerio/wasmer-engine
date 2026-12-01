@@ -2,9 +2,9 @@ use anyhow::Result;
 
 use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
-use wasmer::FunctionEnv;
-use wasmer::wasmparser::{Operator, ValType};
-use wasmer::{sys::*, *};
+use wasmer_engine::FunctionEnv;
+use wasmer_engine::wasmparser::{Operator, ValType};
+use wasmer_engine::{sys::*, *};
 
 #[derive(Debug)]
 struct Add2MulGen {

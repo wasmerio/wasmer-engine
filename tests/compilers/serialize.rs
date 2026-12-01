@@ -1,5 +1,5 @@
 use anyhow::Result;
-use wasmer::{sys::engine::NativeEngineExt, *};
+use wasmer_engine::{sys::engine::NativeEngineExt, *};
 
 #[test]
 fn sanity_test_artifact_deserialize() {

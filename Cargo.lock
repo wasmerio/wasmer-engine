@@ -4648,66 +4648,17 @@ dependencies = [
 ]
 
 [[package]]
-name = "wasmer"
-version = "7.5.0"
-dependencies = [
- "anyhow",
- "bindgen",
- "bytes",
- "crossbeam-channel",
- "crossbeam-skiplist",
- "dashmap",
- "derive_more",
- "futures",
- "indexmap",
- "itertools 0.15.0",
- "js-sys",
- "loupe",
- "macro-wasmer-engine-test",
- "more-asserts",
- "paste",
- "rkyv",
- "serde",
- "serde-wasm-bindgen",
- "shared-buffer",
- "smallvec",
- "symbolic-demangle",
- "tar",
- "target-lexicon 0.13.6",
- "tempfile",
- "thiserror 2.0.21",
- "tokio",
- "tracing",
- "ureq",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasm-bindgen-test",
- "wasmer-compiler",
- "wasmer-compiler-cranelift",
- "wasmer-compiler-llvm",
- "wasmer-compiler-singlepass",
- "wasmer-derive",
- "wasmer-types",
- "wasmer-vm",
- "wasmparser 0.263.0",
- "wat",
- "which",
- "windows-sys 0.61.2",
- "xz",
-]
-
-[[package]]
 name = "wasmer-bin-fuzz"
 version = "0.0.0"
 dependencies = [
  "anyhow",
  "libfuzzer-sys",
  "wasm-smith",
- "wasmer",
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
  "wasmer-compiler-llvm",
  "wasmer-compiler-singlepass",
+ "wasmer-engine",
  "wasmer-middlewares",
  "wasmprinter 0.263.0",
 ]
@@ -4727,12 +4678,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "typetag",
- "wasmer",
  "wasmer-c-api-imports",
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
  "wasmer-compiler-llvm",
  "wasmer-compiler-singlepass",
+ "wasmer-engine",
  "wasmer-middlewares",
  "wasmer-types",
  "wat",
@@ -4743,7 +4694,7 @@ name = "wasmer-c-api-imports"
 version = "7.5.0"
 dependencies = [
  "anyhow",
- "wasmer",
+ "wasmer-engine",
  "wat",
 ]
 
@@ -4767,8 +4718,8 @@ dependencies = [
  "rand",
  "tempfile",
  "thiserror 2.0.21",
- "wasmer",
  "wasmer-compiler-singlepass",
+ "wasmer-engine",
 ]
 
 [[package]]
@@ -4904,10 +4855,59 @@ dependencies = [
 ]
 
 [[package]]
+name = "wasmer-engine"
+version = "7.5.0"
+dependencies = [
+ "anyhow",
+ "bindgen",
+ "bytes",
+ "crossbeam-channel",
+ "crossbeam-skiplist",
+ "dashmap",
+ "derive_more",
+ "futures",
+ "indexmap",
+ "itertools 0.15.0",
+ "js-sys",
+ "loupe",
+ "macro-wasmer-engine-test",
+ "more-asserts",
+ "paste",
+ "rkyv",
+ "serde",
+ "serde-wasm-bindgen",
+ "shared-buffer",
+ "smallvec",
+ "symbolic-demangle",
+ "tar",
+ "target-lexicon 0.13.6",
+ "tempfile",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "ureq",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "wasmer-compiler",
+ "wasmer-compiler-cranelift",
+ "wasmer-compiler-llvm",
+ "wasmer-compiler-singlepass",
+ "wasmer-derive",
+ "wasmer-types",
+ "wasmer-vm",
+ "wasmparser 0.263.0",
+ "wat",
+ "which",
+ "windows-sys 0.61.2",
+ "xz",
+]
+
+[[package]]
 name = "wasmer-middlewares"
 version = "7.5.0"
 dependencies = [
- "wasmer",
+ "wasmer-engine",
  "wasmer-types",
  "wasmer-vm",
 ]
@@ -4974,7 +4974,7 @@ dependencies = [
  "anyhow",
  "serde",
  "thiserror 2.0.21",
- "wasmer",
+ "wasmer-engine",
  "wast",
 ]
 
@@ -4998,12 +4998,12 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "ureq",
- "wasmer",
  "wasmer-cache",
  "wasmer-compiler",
  "wasmer-compiler-cranelift",
  "wasmer-compiler-llvm",
  "wasmer-compiler-singlepass",
+ "wasmer-engine",
  "wasmer-middlewares",
  "wasmer-types",
  "wasmer-wast",

@@ -1,8 +1,8 @@
 //! Tracks cooperative host interrupts for running and suspended Wasm calls.
 //!
-//! This module is meant to be used from within the wasmer crate. Embedders
+//! This module is meant to be used from within the wasmer-engine crate. Embedders
 //! should not call any of the functions here; instead, they should go
-//! through `wasmer::Store::interrupter`.
+//! through `wasmer_engine::Store::interrupter`.
 
 // TODO: Windows support
 

@@ -15,7 +15,9 @@
 //!
 //! Ready?
 
-use wasmer::{Instance, Module, Mutability, Store, Type, TypedFunction, Value, imports, wat2wasm};
+use wasmer_engine::{
+    Instance, Module, Mutability, Store, Type, TypedFunction, Value, imports, wat2wasm,
+};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     // Let's declare the Wasm module with the text representation.

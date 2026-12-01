@@ -3,7 +3,7 @@ use std::hint::black_box;
 use criterion::{
     BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime,
 };
-use wasmer::{Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, imports};
+use wasmer_engine::{Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, imports};
 
 const HOST_CALLS_PER_INVOCATION: u32 = 10_000;
 
@@ -31,7 +31,9 @@ fn module_wasm() -> Vec<u8> {
             (func (export "hello")
                 (call $hello_loop)))"#
     );
-    wasmer::wat2wasm(wat.as_bytes()).unwrap().into_owned()
+    wasmer_engine::wat2wasm(wat.as_bytes())
+        .unwrap()
+        .into_owned()
 }
 
 fn bench_wasmer(store: &mut Store, wasm: &[u8], group: &mut BenchmarkGroup<'_, WallTime>) {
@@ -185,7 +187,7 @@ fn bench_wasmtime_without_env(wasm: &[u8], group: &mut BenchmarkGroup<'_, WallTi
 }
 
 fn identity_module_wasm() -> Vec<u8> {
-    wasmer::wat2wasm(
+    wasmer_engine::wat2wasm(
         br#"(module
             (import "wasmbench" "identity"
                 (func $identity (param i32) (result i32)))

@@ -2,7 +2,7 @@ use anyhow::Result;
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use wasmer::{Engine, Instance, Module, Store, imports, sys::NativeEngineExt, wat2wasm};
+use wasmer_engine::{Engine, Instance, Module, Store, imports, sys::NativeEngineExt, wat2wasm};
 use wasmer_types::{CompilationProgressCallback, CompileError, UserAbort};
 
 const SIMPLE_WAT: &str = r#"(module

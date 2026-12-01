@@ -1,12 +1,12 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use wasmer::{Module, Store};
 use wasmer_compiler::Engine;
 use wasmer_compiler::{CompilerConfig, EngineBuilder};
 use wasmer_compiler_cranelift::Cranelift;
 use wasmer_compiler_llvm::LLVM;
 use wasmer_compiler_singlepass::Singlepass;
+use wasmer_engine::{Module, Store};
 mod misc;
 use misc::{SinglePassFuzzModule, ignore_compilation_error, save_wasm_file};
 

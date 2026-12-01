@@ -10,8 +10,8 @@
 use std::convert::TryInto;
 use std::fmt;
 use std::sync::{Arc, Mutex};
-use wasmer::wasmparser::{BlockType as WpTypeOrFuncType, Operator};
-use wasmer::{
+use wasmer_engine::wasmparser::{BlockType as WpTypeOrFuncType, Operator};
+use wasmer_engine::{
     AsStoreMut, ExportIndex, GlobalInit, GlobalType, Instance, LocalFunctionIndex, Mutability,
     Type,
     sys::{FunctionMiddleware, MiddlewareError, MiddlewareReaderState, ModuleMiddleware},
@@ -64,7 +64,7 @@ impl fmt::Debug for MeteringGlobalIndexes {
 ///
 /// ```rust
 /// use std::sync::Arc;
-/// use wasmer::{wasmparser::Operator, sys::CompilerConfig};
+/// use wasmer_engine::{wasmparser::Operator, sys::CompilerConfig};
 /// use wasmer_middlewares::Metering;
 ///
 /// fn create_metering_middleware(compiler_config: &mut dyn CompilerConfig) {
@@ -344,8 +344,8 @@ impl<'a, F: Fn(&Operator) -> u64 + Send + Sync> FunctionMiddleware<'a> for Funct
 /// # Example
 ///
 /// ```rust
-/// use wasmer::Instance;
-/// use wasmer::AsStoreMut;
+/// use wasmer_engine::Instance;
+/// use wasmer_engine::AsStoreMut;
 /// use wasmer_middlewares::metering::{get_remaining_points, MeteringPoints};
 ///
 /// /// Check whether the instance can continue to run based on the
@@ -392,7 +392,7 @@ pub fn get_remaining_points(ctx: &mut impl AsStoreMut, instance: &Instance) -> M
 /// # Example
 ///
 /// ```rust
-/// use wasmer::{AsStoreMut, Instance};
+/// use wasmer_engine::{AsStoreMut, Instance};
 /// use wasmer_middlewares::metering::set_remaining_points;
 ///
 /// fn update_remaining_points(store: &mut impl AsStoreMut, instance: &Instance) {
@@ -426,8 +426,8 @@ mod tests {
     use super::*;
 
     use std::sync::Arc;
-    use wasmer::sys::EngineBuilder;
-    use wasmer::{
+    use wasmer_engine::sys::EngineBuilder;
+    use wasmer_engine::{
         Module, Store, TypedFunction, imports,
         sys::{CompilerConfig, Cranelift},
         wat2wasm,

@@ -12,7 +12,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false }
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false }
 wasmer-cache = { version = "=7.5.0", path = "lib/cache", optional = true }
 wasmer-compiler = { version = "=7.5.0", path = "lib/compiler", features = [
   "compiler",
@@ -30,8 +30,8 @@ crossbeam-queue.workspace = true
 [workspace]
 members = [
   "fuzz",
-  "lib/api",
-  "lib/api/macro-wasmer-engine-test",
+  "lib/engine",
+  "lib/engine/macro-wasmer-engine-test",
   "lib/c-api",
   "lib/c-api-imports",
   "lib/c-api/examples/wasmer-capi-examples-runner",
@@ -208,14 +208,14 @@ itertools.workspace = true
 wasmtime.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, features = [
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false, features = [
   "compiler",
   "singlepass",
   "sys",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, features = [
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false, features = [
   "compiler",
   "sys",
   "v8",
@@ -224,29 +224,33 @@ wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, featu
 [features]
 # Select compiler features explicitly for examples and integration tests.
 default = ["wat", "wast", "cache", "middlewares", "async"]
-# backend means that the `wasmer` crate will be compiled with the `wasmer-compiler`.
+# backend means that the `wasmer-engine` crate will be compiled with the `wasmer-compiler`.
 # That means: that is able to execute modules
 backend = []
 
 # Enable the V8 backend (using it as default only if it is the only backend enabled)
-v8 = ["wasmer/v8"]
+v8 = ["wasmer-engine/v8"]
 # Enable V8 and explicitly select it as the default backend.
-v8-default = ["v8", "wasmer/v8-default"]
+v8-default = ["v8", "wasmer-engine/v8-default"]
 
 engine = []
 cache = ["wasmer-cache"]
 wast = ["wasmer-wast"]
-wat = ["wasmer/wat"]
-compiler = ["wasmer/compiler", "backend", "wasmer-compiler/translator"]
-singlepass = ["compiler", "wasmer-compiler-singlepass", "wasmer/singlepass"]
-cranelift = ["compiler", "wasmer-compiler-cranelift", "wasmer/cranelift"]
-llvm = ["compiler", "wasmer-compiler-llvm", "wasmer/llvm"]
+wat = ["wasmer-engine/wat"]
+compiler = ["wasmer-engine/compiler", "backend", "wasmer-compiler/translator"]
+singlepass = [
+  "compiler",
+  "wasmer-compiler-singlepass",
+  "wasmer-engine/singlepass",
+]
+cranelift = ["compiler", "wasmer-compiler-cranelift", "wasmer-engine/cranelift"]
+llvm = ["compiler", "wasmer-compiler-llvm", "wasmer-engine/llvm"]
 middlewares = ["wasmer-middlewares"]
 wasmer-artifact-load = ["wasmer-compiler/wasmer-artifact-load"]
 wasmer-artifact-create = ["wasmer-compiler/wasmer-artifact-create"]
 static-artifact-load = ["wasmer-compiler/static-artifact-load"]
 static-artifact-create = ["wasmer-compiler/static-artifact-create"]
-async = ["wasmer/async"]
+async = ["wasmer-engine/async"]
 
 # Testing features
 test-singlepass = ["singlepass"]

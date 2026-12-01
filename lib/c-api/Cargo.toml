@@ -16,16 +16,15 @@ exclude = ["examples/assets/**"]
 
 [lib]
 # The library name is `wasmer` so that we generate dylib like
-# `libwasmer.so`, `libwasmer.dylib`, `wasmer.dll` etc. But it creates
-# a conflict with the existing `wasmer` crate, see below.
+# `libwasmer.so`, `libwasmer.dylib`, `wasmer.dll` etc.
 name = "wasmer" # ##lib.name##
 # ^ DO NOT REMOVE, it's used the `Makefile`, see `build-docs-capi`.
 crate-type = ["staticlib", "cdylib", "rlib"]
 
 [dependencies]
-# We rename `wasmer` to `wasmer-api` to avoid the conflict with this
-# library name (see `[lib]`).
-wasmer-api = { version = "=7.5.0", path = "../api", default-features = false, package = "wasmer" }
+# `wasmer-api` is the alias of `wasmer-engine` from when that crate was named
+# `wasmer`, like this library (see `[lib]`).
+wasmer-api = { version = "=7.5.0", path = "../engine", default-features = false, package = "wasmer-engine" }
 wasmer-c-api-imports = { version = "=7.5.0", path = "../c-api-imports", default-features = false }
 wasmer-compiler = { version = "=7.5.0", path = "../compiler", optional = true }
 wasmer-compiler-cranelift = { version = "=7.5.0", path = "../compiler-cranelift", optional = true }

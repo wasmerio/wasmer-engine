@@ -65,7 +65,7 @@ impl Default for wasmer_backend_t {
 // We can let the API decide which engine is default with the given set of
 // features.
 //
-// See the impl of `Default` for `BackendEngine` in the `wasmer` (API) crate.
+// See the impl of `Default` for `BackendEngine` in the `wasmer-engine` crate.
 #[derive(Default)]
 pub struct wasm_engine_t {
     pub(crate) inner: Engine,
