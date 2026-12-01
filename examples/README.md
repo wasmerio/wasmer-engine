@@ -13,14 +13,14 @@ current layout.
 
 1. **Module compilation**, illustrates how WebAssembly bytes are
    validated, parsed, and compiled, with the help of the
-   `wasmer::Module`, `wasmer::Engine`, and
+   `wasmer_engine::Module`, `wasmer_engine::Engine`, and
    `wasmer_compiler::Compiler` API.
 
    ![Module compilation](../assets/diagrams/Diagram_module_compilation.png)
 
 2. **Module serialization**, illustrates how a module can be
    serialized and deserialized, with the help of
-   `wasmer::Module::serialize` and `wasmer::Module::deserialize`. The
+   `wasmer_engine::Module::serialize` and `wasmer_engine::Module::deserialize`. The
    important part is that the engine can change between those two
    steps, and thus how a headless engine can be used for the
    deserialization.
@@ -28,7 +28,7 @@ current layout.
    ![Module serialization](../assets/diagrams/Diagram_module_serialization.png)
 
 3. **Module instantiation**, illustrates what happens when
-   `wasmer::Instance::new` is called.
+   `wasmer_engine::Instance::new` is called.
 
    ![Module instantiation](../assets/diagrams/Diagram_module_instantiation.png)
 

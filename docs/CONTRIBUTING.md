@@ -19,7 +19,7 @@ rather than restating the code.
 
 ```sh
 cargo fmt --all -- --check
-cargo clippy --locked -p wasmer -- -D clippy::all
+cargo clippy --locked -p wasmer-engine -- -D clippy::all
 ```
 
 Adjust the package and features to cover what you changed, and run the relevant

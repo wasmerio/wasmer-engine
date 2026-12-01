@@ -1,4 +1,4 @@
-use ::wasmer::sys::Features;
+use ::wasmer_engine::sys::Features;
 use std::path::Path;
 use wasmer_wast::Wast;
 

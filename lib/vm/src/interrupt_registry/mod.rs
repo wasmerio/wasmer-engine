@@ -1,9 +1,9 @@
 //! Implements the necessary infrastructure for interrupting running WASM code
 //! via OS signals.
 //!
-//! This module is meant to be used from within the wasmer crate. Embedders
+//! This module is meant to be used from within the wasmer-engine crate. Embedders
 //! should not call any of the functions here; instead, they should go
-//! through [`wasmer::Store::get_interrupter`].
+//! through [`wasmer_engine::Store::get_interrupter`].
 
 // TODO: Windows support
 

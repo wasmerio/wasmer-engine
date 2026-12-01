@@ -1,6 +1,6 @@
-extern crate wasmer;
+extern crate wasmer_engine;
 
-use wasmer::{LazyInit, Memory, WasmerEnv};
+use wasmer_engine::{LazyInit, Memory, WasmerEnv};
 
 #[derive(WasmerEnv)]
 struct BadAttribute {

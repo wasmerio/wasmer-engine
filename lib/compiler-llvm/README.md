@@ -10,7 +10,7 @@ your workload when selecting a compiler.
 ## Usage
 
 ```rust
-use wasmer::Store;
+use wasmer_engine::Store;
 use wasmer_compiler_llvm::LLVM;
 
 let mut store = Store::new(LLVM::default());

@@ -6,7 +6,7 @@ benchmarks, and compiler integration tests.
 
 | Path | Purpose |
 | --- | --- |
-| [`lib/api`](../lib/api) | Public `wasmer` Rust API: modules, instances, stores, and imports and exports. Includes the native (`sys`), V8, and JavaScript host backends. |
+| [`lib/engine`](../lib/engine) | Public `wasmer-engine` Rust API: modules, instances, stores, and imports and exports. Includes the native (`sys`), V8, and JavaScript host backends. |
 | [`lib/c-api`](../lib/c-api), [`lib/c-api-imports`](../lib/c-api-imports) | C API (`libwasmer` and `wasmer.h`) without WASI, and host imports for guests that use the Wasm C API. |
 | [`lib/compiler`](../lib/compiler) | Native engine, shared compiler traits, Wasm translation, and compilation artifacts. |
 | [`lib/compiler-cranelift`](../lib/compiler-cranelift), [`lib/compiler-singlepass`](../lib/compiler-singlepass), [`lib/compiler-llvm`](../lib/compiler-llvm) | Native compiler implementations. |

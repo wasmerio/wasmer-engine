@@ -14,8 +14,8 @@
 #![allow(unused)]
 use std::path::Path;
 use std::str::FromStr;
-use wasmer::{Module, RuntimeError, Store, sys::CpuFeature, wat2wasm};
 use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::{Module, RuntimeError, Store, sys::CpuFeature, wat2wasm};
 use wasmer_types::target::{Target, Triple};
 /*
 use wasmer_engine_dylib::Dylib;

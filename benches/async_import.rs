@@ -25,7 +25,7 @@ use std::{
 use criterion::{
     BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime,
 };
-use wasmer::{
+use wasmer_engine::{
     AsyncEnv, Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, TypedFunction,
     imports,
 };

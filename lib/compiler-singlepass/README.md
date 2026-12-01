@@ -14,7 +14,7 @@ is experimental.
 ## Usage
 
 ```rust
-use wasmer::Store;
+use wasmer_engine::Store;
 use wasmer_compiler_singlepass::Singlepass;
 
 let mut store = Store::new(Singlepass::default());

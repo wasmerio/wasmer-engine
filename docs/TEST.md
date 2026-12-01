@@ -8,7 +8,7 @@ and Wasmer-specific tests against the backends enabled with Cargo features.
 ## Local checks
 
 ```sh
-cargo test --locked -p wasmer
+cargo test --locked -p wasmer-engine
 cargo test --locked -p wasmer-workspace --features cranelift --test compilers
 cargo test --locked -p wasmer-workspace --features cranelift --examples
 ```

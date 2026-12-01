@@ -2,7 +2,7 @@ use std::ptr::NonNull;
 use wasmer_compiler_cranelift::Cranelift;
 
 // This is to be able to set the tunables
-use wasmer::{
+use wasmer_engine::{
     Engine, Instance, Memory, MemoryError, MemoryStyle, MemoryType, Module, Pages, Store,
     TableStyle, TableType, imports,
     sys::{

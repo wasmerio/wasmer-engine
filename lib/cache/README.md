@@ -8,7 +8,7 @@ artifacts from trusted sources.
 ## Usage
 
 ```rust
-use wasmer::Module;
+use wasmer_engine::Module;
 use wasmer_cache::{Cache, FileSystemCache, Hash};
 
 fn store_module(module: &Module, wasm_bytes: &[u8]) -> Result<(), Box<dyn std::error::Error>> {

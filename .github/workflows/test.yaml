@@ -91,12 +91,12 @@ jobs:
         run: |
           cargo fmt --all -- --check
           native_features="cranelift,singlepass,llvm,$ARTIFACT_FEATURES"
-          cargo clippy --workspace --examples --features "$native_features,async,wasmer/experimental-host-interrupt" --locked -- -D clippy::all
+          cargo clippy --workspace --examples --features "$native_features,async,wasmer-engine/experimental-host-interrupt" --locked -- -D clippy::all
           cargo clippy -p wasmer-bin-fuzz --features "$native_features" --locked -- -D clippy::all
       - name: Lint JavaScript backend
         run: |
-          cargo clippy --target wasm32-unknown-unknown -p wasmer --no-default-features --features js-default --locked -- -D clippy::all
-          cargo clippy --target wasm32-unknown-unknown -p wasmer --no-default-features --features js-default,async --locked -- -D clippy::all
+          cargo clippy --target wasm32-unknown-unknown -p wasmer-engine --no-default-features --features js-default --locked -- -D clippy::all
+          cargo clippy --target wasm32-unknown-unknown -p wasmer-engine --no-default-features --features js-default,async --locked -- -D clippy::all
       - name: Assert no files have changed
         shell: bash
         run: |
@@ -138,7 +138,7 @@ jobs:
           path: *cargo-cache-paths
           key: cache-v${{ env.S3_CACHE_VERSION }}-${{ github.repository }}-${{ runner.os }}-wasmer-test-js-${{ hashFiles('Cargo.lock') }}
       - name: Test JavaScript backend
-        working-directory: lib/api
+        working-directory: lib/engine
         run: |
           wasm-pack test --node -- --no-default-features --features js-default,wat
           # With js-serializable-module, modules keep their binary instead of copying it.
@@ -148,7 +148,7 @@ jobs:
       # forever, so fail_on_hang.cjs makes that a failure. The second run covers
       # hosts that forbid making JavaScript from strings.
       - name: Test JSPI on NodeJS 26
-        working-directory: lib/api
+        working-directory: lib/engine
         run: &test-js-jspi |
           has_jspi='process.exit(typeof WebAssembly.promising === "function" ? 0 : 1)'
           node_args=--require=./tests/fail_on_hang.cjs
@@ -166,7 +166,7 @@ jobs:
         with:
           node-version: 24
       - name: Test JSPI on NodeJS 24
-        working-directory: lib/api
+        working-directory: lib/engine
         run: *test-js-jspi
   test_interpreter_api:
     name: API (V8) - ${{ matrix.metadata.build }}
@@ -219,11 +219,11 @@ jobs:
           path: *cargo-cache-paths
           key: cache-v${{ env.S3_CACHE_VERSION }}-${{ github.repository }}-${{ runner.os }}-wasmer-test-v8-api-${{ matrix.metadata.build }}-${{ hashFiles('Cargo.lock') }}
       - name: Lint V8 API
-        run: cargo clippy -p wasmer --no-default-features --features v8-default --locked -- -D clippy::all
+        run: cargo clippy -p wasmer-engine --no-default-features --features v8-default --locked -- -D clippy::all
       - name: Test V8 API
-        run: cargo nextest run -p wasmer --release --no-default-features --features v8-default --locked
+        run: cargo nextest run -p wasmer-engine --release --no-default-features --features v8-default --locked
       - name: Test async V8 API
-        run: cargo nextest run -p wasmer --release --no-default-features --features v8-default,async --test async_v8 --locked
+        run: cargo nextest run -p wasmer-engine --release --no-default-features --features v8-default,async --test async_v8 --locked
   test_store_context_miri:
     name: Store context under Miri
     runs-on: ubuntu-22.04
@@ -246,7 +246,7 @@ jobs:
       # any Wasm, so Miri can check that a store re-acquired within a nested
       # call does not invalidate the borrow its caller still holds.
       - name: Borrow provenance of the store context
-        run: cargo +nightly miri test -p wasmer --features sys --lib borrow_provenance
+        run: cargo +nightly miri test -p wasmer-engine --features sys --lib borrow_provenance
   build_linux_riscv64:
     name: WAST tests - linux-riscv64
     runs-on: ${{ github.event_name == 'pull_request' && 'aux-pub-16cpu-amd64' || 'aux-pub-trusted-16cpu-amd64' }}
@@ -427,7 +427,7 @@ jobs:
           # them with its own feature sets.
           args=(--workspace --release --locked --exclude wasmer-c-api --exclude wasmer-c-api-imports
             --exclude wasmer-c-api-test-runner --exclude wasmer-capi-examples-runner)
-          features="$ARTIFACT_FEATURES,async,wasmer/experimental-host-interrupt"
+          features="$ARTIFACT_FEATURES,async,wasmer-engine/experimental-host-interrupt"
           if [[ "$TEST_PLATFORM" == windows-x64 ]]; then
             # Use V8 as the default backend on Windows, as the Makefile did.
             features+=,v8-default
@@ -462,7 +462,7 @@ jobs:
           cargo test -p wasmer-workspace --examples --features "$features" --locked
       - name: Check sys API features
         if: matrix.stage.key == 'check-api-features'
-        run: cargo check -p wasmer --features "$COMPILERS,$ARTIFACT_FEATURES,artifact-size,core,enable-serde" --locked
+        run: cargo check -p wasmer-engine --features "$COMPILERS,$ARTIFACT_FEATURES,artifact-size,core,enable-serde" --locked
       - name: Check C API feature sets
         if: matrix.stage.key == 'test-capi'
         shell: bash

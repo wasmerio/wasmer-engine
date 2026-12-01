@@ -1,4 +1,4 @@
-use wasmer::{
+use wasmer_engine::{
     Function, Instance, Module, Store, TableType, Type, TypedFunction, Value, imports, wat2wasm,
 };
 

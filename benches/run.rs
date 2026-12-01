@@ -1,5 +1,5 @@
 use criterion::{Criterion, criterion_group, criterion_main};
-use wasmer::*;
+use wasmer_engine::*;
 
 static BENCHMARKS_ARTIFACTS_BASE_URL: &str = "https://pub-083d1a0568d446d1aa5b2e07bd16983b.r2.dev";
 

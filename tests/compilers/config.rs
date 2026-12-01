@@ -1,9 +1,9 @@
 use std::path::PathBuf;
 use std::ptr::NonNull;
 use std::sync::Arc;
-use wasmer::WASM_PAGE_SIZE;
-use wasmer::sys::Features;
-use wasmer::{
+use wasmer_engine::WASM_PAGE_SIZE;
+use wasmer_engine::sys::Features;
+use wasmer_engine::{
     MemoryError, MemoryStyle, MemoryType, Store, TableStyle, TableType,
     sys::{
         BaseTunables, CompilerConfig, ModuleMiddleware, Tunables,
@@ -123,16 +123,16 @@ impl Config {
         Store::new(engine)
     }
 
-    pub fn engine(&self) -> wasmer::Engine {
+    pub fn engine(&self) -> wasmer_engine::Engine {
         match self.compiler {
             #[cfg(feature = "v8")]
-            Compiler::V8 => wasmer::v8::V8::new().into(),
+            Compiler::V8 => wasmer_engine::v8::V8::new().into(),
             _ => {
                 let compiler_config = self
                     .compiler_config(self.canonicalize_nans, self.allow_unaligned_memory_accesses);
-                let mut engine = wasmer::sys::EngineBuilder::new(compiler_config);
+                let mut engine = wasmer_engine::sys::EngineBuilder::new(compiler_config);
                 if self.sse42 {
-                    use wasmer::sys::{CpuFeature, Target};
+                    use wasmer_engine::sys::{CpuFeature, Target};
 
                     let target = Target::default();
                     let cpu_features = CpuFeature::SSE2
@@ -155,8 +155,10 @@ impl Config {
         }
     }
 
-    pub fn engine_headless(&self) -> wasmer::Engine {
-        wasmer::sys::EngineBuilder::headless().engine().into()
+    pub fn engine_headless(&self) -> wasmer_engine::Engine {
+        wasmer_engine::sys::EngineBuilder::headless()
+            .engine()
+            .into()
     }
 
     pub fn compiler_config(

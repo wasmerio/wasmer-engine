@@ -19,12 +19,12 @@ cd wasmer-runtime
 In an existing clone, run `git submodule update --init --recursive` to fetch
 the test fixtures.
 
-Build the `wasmer` API with its default native backend (Cranelift), or use
+Build the `wasmer-engine` API with its default native backend (Cranelift), or use
 `cargo check` for faster iteration:
 
 ```sh
-cargo build --locked -p wasmer
-cargo check --locked -p wasmer
+cargo build --locked -p wasmer-engine
+cargo check --locked -p wasmer-engine
 ```
 
 ## Selecting a backend
@@ -32,12 +32,12 @@ cargo check --locked -p wasmer
 Use Cargo features to select the backend explicitly. Backend availability
 depends on the target. The root `wasmer-workspace` package has its own feature
 list for examples and compiler tests; the library options are in
-[`lib/api/Cargo.toml`](../lib/api/Cargo.toml).
+[`lib/engine/Cargo.toml`](../lib/engine/Cargo.toml).
 
 ### Singlepass compiler
 
 ```sh
-cargo build --locked -p wasmer --no-default-features --features singlepass,wat
+cargo build --locked -p wasmer-engine --no-default-features --features singlepass,wat
 ```
 
 See the [Singlepass README](../lib/compiler-singlepass/README.md) for target
@@ -51,7 +51,7 @@ Cargo cannot find a compatible installation, set `LLVM_SYS_231_PREFIX` to its
 prefix and ensure `llvm-config` is available there.
 
 ```sh
-cargo build --locked -p wasmer --no-default-features --features llvm,wat
+cargo build --locked -p wasmer-engine --no-default-features --features llvm,wat
 ```
 
 ### V8
@@ -62,7 +62,7 @@ toolchain. CI uses this backend for Windows tests. The archives cover x86_64
 Linux with glibc, aarch64 macOS, x86_64 Windows, and aarch64 Android.
 
 ```sh
-cargo build --locked -p wasmer --no-default-features --features v8-default
+cargo build --locked -p wasmer-engine --no-default-features --features v8-default
 ```
 
 To build without network access, set `WASMER_V8_ARTIFACT_DIR` to the absolute
@@ -77,7 +77,7 @@ the `js` backend of the Rust API, not the separately maintained sandbox SDK.
 
 ```sh
 rustup target add wasm32-unknown-unknown
-cargo build --locked -p wasmer --target wasm32-unknown-unknown --no-default-features --features js-default
+cargo build --locked -p wasmer-engine --target wasm32-unknown-unknown --no-default-features --features js-default
 ```
 
 See [the runtime examples](../examples/README.md) and [testing guide](./TEST.md)

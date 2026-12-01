@@ -1,6 +1,6 @@
 use anyhow::Result;
 use std::panic::{self, AssertUnwindSafe};
-use wasmer::*;
+use wasmer_engine::*;
 
 use crate::Compiler;
 
