@@ -2,7 +2,7 @@
 // Attributions: https://github.com/wasmerio/wasmer/blob/main/docs/ATTRIBUTIONS.md
 
 //! Data structure for representing WebAssembly modules in a
-//! `wasmer::Module`.
+//! `wasmer_engine::Module`.
 
 use crate::entity::{EntityRef, PrimaryMap};
 use crate::indexes::SignatureHash;

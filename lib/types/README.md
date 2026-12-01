@@ -7,7 +7,7 @@ This crate provides the shared WebAssembly types used across Wasmer Runtime:
 - Module metadata, indexes, and table and data initializers.
 - Feature flags for WebAssembly proposals.
 
-The [`wasmer` crate](../api/README.md) exposes the higher-level embedding API.
+The [`wasmer-engine` crate](../engine/README.md) exposes the higher-level embedding API.
 
 ## Acknowledgments
 

@@ -10,7 +10,7 @@ If execution speed matters more than compilation time, compare it with the
 ## Usage
 
 ```rust
-use wasmer::Store;
+use wasmer_engine::Store;
 use wasmer_compiler_cranelift::Cranelift;
 
 let mut store = Store::new(Cranelift::default());

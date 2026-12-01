@@ -6,8 +6,8 @@ use std::{fs, path::Path};
 use anyhow::{Context, Result};
 use bytesize::ByteSize;
 use itertools::Itertools;
-use wasmer::FunctionEnv;
-use wasmer::*;
+use wasmer_engine::FunctionEnv;
+use wasmer_engine::*;
 
 /// Corruption of WasmerEnv when using call indirect.
 ///
@@ -990,7 +990,7 @@ fn issue_7036_exception_payload(mut config: crate::Config) -> Result<()> {
         assert_eq!(exception.payload(&mut store), expected, "payload: {types}");
 
         let tag: &Tag = instance.exports.get::<Tag>("tag")?;
-        let host_exception = Exception::new(&mut store, tag, &expected);
+        let host_exception = Exception::new(&mut store, tag, &expected)?;
         let catch = instance.exports.get_function("catch")?;
         for exception in [exception, host_exception] {
             let result = catch.call(&mut store, &[Value::ExceptionRef(Some(exception))])?;
@@ -1180,7 +1180,7 @@ fn issue_return_call_with_extra_stack_args(mut config: crate::Config) -> Result<
         return Ok(());
     }
 
-    let mut features = wasmer::sys::Features::default();
+    let mut features = wasmer_engine::sys::Features::default();
     features.tail_call(true).exceptions(true);
     config.set_features(features);
     let mut store = config.store();

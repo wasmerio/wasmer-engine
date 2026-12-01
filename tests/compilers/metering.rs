@@ -2,9 +2,9 @@ use anyhow::Result;
 use wasmer_middlewares::Metering;
 
 use std::sync::Arc;
-use wasmer::FunctionEnv;
-use wasmer::wasmparser::Operator;
-use wasmer::*;
+use wasmer_engine::FunctionEnv;
+use wasmer_engine::wasmparser::Operator;
+use wasmer_engine::*;
 
 fn cost_always_one(_: &Operator) -> u64 {
     1

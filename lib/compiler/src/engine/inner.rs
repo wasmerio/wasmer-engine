@@ -1,3 +1,5 @@
+#[cfg(feature = "compiler")]
+use std::sync::MutexGuard;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use std::sync::{Arc, Mutex};
 
@@ -65,8 +67,7 @@ impl Engine {
         let name = format!("engine-{}", compiler.name());
         Self {
             inner: Arc::new(Mutex::new(EngineInner {
-                compiler: Some(compiler),
-                features,
+                compiler: Arc::new(EngineCompiler::new(Some(compiler), features)),
                 #[cfg(not(target_arch = "wasm32"))]
                 elf_mapped_binary: vec![],
                 #[cfg(not(target_arch = "wasm32"))]
@@ -101,7 +102,7 @@ impl Engine {
         #[cfg(feature = "compiler")]
         {
             let i = self.inner();
-            if let Some(ref c) = i.compiler {
+            if let Ok(c) = i.compiler() {
                 let mut id = c.deterministic_id();
                 let middlewares: Vec<_> = c
                     .get_middlewares()
@@ -144,9 +145,7 @@ impl Engine {
         Self {
             inner: Arc::new(Mutex::new(EngineInner {
                 #[cfg(feature = "compiler")]
-                compiler: None,
-                #[cfg(feature = "compiler")]
-                features: Features::default(),
+                compiler: Arc::new(EngineCompiler::new(None, Features::default())),
                 #[cfg(not(target_arch = "wasm32"))]
                 elf_mapped_binary: vec![],
                 #[cfg(not(target_arch = "wasm32"))]
@@ -168,6 +167,12 @@ impl Engine {
     /// Get mutable reference to `EngineInner`.
     pub fn inner_mut(&self) -> std::sync::MutexGuard<'_, EngineInner> {
         self.inner.lock().unwrap()
+    }
+
+    /// What this engine compiles with, to use without the lock of the engine.
+    #[cfg(feature = "compiler")]
+    pub(crate) fn compiler(&self) -> Arc<EngineCompiler> {
+        self.inner().compiler.clone()
     }
 
     /// Gets the target
@@ -194,7 +199,7 @@ impl Engine {
     /// Validates a WebAssembly module
     #[cfg(feature = "compiler")]
     pub fn validate(&self, binary: &[u8]) -> Result<(), CompileError> {
-        self.inner().validate(binary)
+        self.compiler().validate(binary)
     }
 
     /// Compile a WebAssembly binary
@@ -250,7 +255,7 @@ impl Engine {
 
     #[cfg(not(target_arch = "wasm32"))]
     /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer::Module::serialize`].
+    /// [`wasmer_engine::Module::serialize`].
     ///
     /// # Safety
     ///
@@ -263,7 +268,7 @@ impl Engine {
     }
 
     /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer::Module::serialize`].
+    /// [`wasmer_engine::Module::serialize`].
     ///
     /// # Safety
     ///
@@ -345,15 +350,6 @@ impl Engine {
     pub fn tunables(&self) -> &dyn Tunables {
         self.tunables.as_ref()
     }
-
-    /// Add suggested optimizations to this engine.
-    #[deprecated(note = "User compilation options are currently unused")]
-    pub fn with_opts(
-        &mut self,
-        _suggested_opts: &wasmer_types::target::UserCompilerOptimizations,
-    ) -> Result<(), CompileError> {
-        Ok(())
-    }
 }
 
 impl std::fmt::Debug for Engine {
@@ -364,7 +360,7 @@ impl std::fmt::Debug for Engine {
         {
             let i = self.inner();
             let middlewares: Vec<_> = i
-                .compiler
+                .compiler()
                 .iter()
                 .flat_map(|c| c.get_middlewares())
                 .map(|middleware| middleware.deterministic_id())
@@ -402,14 +398,59 @@ fn hash(items: &[impl AsRef<str>]) -> String {
         .collect()
 }
 
+/// What an engine validates and compiles modules with.
+///
+/// It does not change once the engine is built, so it is shared rather than
+/// only reachable under the lock of the engine: the engine can be used for
+/// anything else while it compiles a module.
+#[cfg(feature = "compiler")]
+pub(crate) struct EngineCompiler {
+    compiler: Option<Box<dyn Compiler>>,
+    features: Features,
+    middlewares_lock: Mutex<()>,
+}
+
+#[cfg(feature = "compiler")]
+impl EngineCompiler {
+    fn new(compiler: Option<Box<dyn Compiler>>, features: Features) -> Self {
+        Self {
+            compiler,
+            features,
+            middlewares_lock: Mutex::new(()),
+        }
+    }
+
+    pub(crate) fn compiler(&self) -> Result<&dyn Compiler, CompileError> {
+        self.compiler.as_deref().ok_or_else(|| {
+            CompileError::Codegen("No compiler compiled into executable".to_string())
+        })
+    }
+
+    pub(crate) fn features(&self) -> &Features {
+        &self.features
+    }
+
+    fn validate(&self, data: &[u8]) -> Result<(), CompileError> {
+        self.compiler()?.validate_module(&self.features, data)
+    }
+
+    /// Waits until no other module goes through the middlewares of the
+    /// compiler, if it has any. To be held for a whole compile.
+    ///
+    /// A middleware sees a module in several calls, and can keep state from
+    /// one to the next: `Metering` adds globals to the module, and then uses
+    /// their indexes in each function. Another module in between would
+    /// replace that state.
+    pub(crate) fn lock_middlewares(&self) -> Option<MutexGuard<'_, ()>> {
+        let compiler = self.compiler.as_ref()?;
+        (!compiler.get_middlewares().is_empty()).then(|| self.middlewares_lock.lock().unwrap())
+    }
+}
+
 /// The inner contents of `Engine`
 pub struct EngineInner {
     #[cfg(feature = "compiler")]
-    /// The compiler and cpu features
-    compiler: Option<Box<dyn Compiler>>,
-    #[cfg(feature = "compiler")]
-    /// The compiler and cpu features
-    features: Features,
+    compiler: Arc<EngineCompiler>,
     /// Memory-mapped Artifact image.
     #[cfg(not(target_arch = "wasm32"))]
     elf_mapped_binary: Vec<MemoryMappedBinary>,
@@ -424,8 +465,8 @@ impl std::fmt::Debug for EngineInner {
         let mut formatter = f.debug_struct("EngineInner");
         #[cfg(feature = "compiler")]
         {
-            formatter.field("compiler", &self.compiler);
-            formatter.field("features", &self.features);
+            formatter.field("compiler", &self.compiler.compiler);
+            formatter.field("features", &self.compiler.features);
         }
 
         #[cfg(not(target_arch = "wasm32"))]
@@ -441,25 +482,25 @@ impl EngineInner {
     /// Gets the compiler associated to this engine.
     #[cfg(feature = "compiler")]
     pub fn compiler(&self) -> Result<&dyn Compiler, CompileError> {
-        match self.compiler.as_ref() {
-            None => Err(CompileError::Codegen(
-                "No compiler compiled into executable".to_string(),
-            )),
-            Some(compiler) => Ok(&**compiler),
-        }
+        self.compiler.compiler()
     }
 
     /// Validate the module
     #[cfg(feature = "compiler")]
     pub fn validate(&self, data: &[u8]) -> Result<(), CompileError> {
-        let compiler = self.compiler()?;
-        compiler.validate_module(&self.features, data)
+        self.compiler.validate(data)
     }
 
     /// The Wasm features
     #[cfg(feature = "compiler")]
     pub fn features(&self) -> &Features {
-        &self.features
+        self.compiler.features()
+    }
+
+    /// What the engine compiles with, to use without its lock.
+    #[cfg(feature = "compiler")]
+    pub(crate) fn engine_compiler(&self) -> &EngineCompiler {
+        &self.compiler
     }
 
     /// Memory-map a compiled ELF artifact image, keeping the mapping alive
@@ -494,8 +535,8 @@ impl EngineInner {
 
     #[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
     pub(crate) fn debugger(&self) -> Option<Debugger> {
-        self.compiler
-            .as_ref()
+        self.compiler()
+            .ok()
             .and_then(|compiler| compiler.get_debugger())
     }
 
@@ -583,9 +624,8 @@ impl EngineInner {
         module_info: &ModuleInfo,
     ) -> Result<(), CompileError> {
         if self
-            .compiler
-            .as_ref()
-            .is_some_and(|v| v.get_perfmap_enabled())
+            .compiler()
+            .is_ok_and(|compiler| compiler.get_perfmap_enabled())
         {
             use std::fs::OpenOptions;
 
@@ -704,5 +744,104 @@ mod tests {
     fn the_hash_has_one_length() {
         let long = "m".repeat(10_000);
         assert_eq!(hash(&[&long, &long]).len(), 16);
+    }
+
+    #[cfg(feature = "compiler")]
+    mod validation {
+        use std::sync::{Arc, Mutex, mpsc};
+        use std::time::Duration;
+
+        use wasmer_types::{
+            CompilationProgressCallback, CompileError, Features, FunctionType, LocalFunctionIndex,
+            entity::PrimaryMap, target::Target,
+        };
+
+        use crate::types::{function::Compilation, module::CompileModuleInfo};
+        use crate::{
+            Compiler, CompilerConfig, Engine, FunctionBodyData, ModuleMiddleware,
+            ModuleTranslationState,
+        };
+
+        /// How long the test waits for another thread before it fails.
+        const TIMEOUT: Duration = Duration::from_secs(30);
+
+        /// A compiler that says when it validates a module, and then waits.
+        #[derive(Debug)]
+        struct PausedValidation {
+            started: mpsc::Sender<()>,
+            resume: Mutex<mpsc::Receiver<()>>,
+        }
+
+        impl CompilerConfig for PausedValidation {
+            fn compiler(self: Box<Self>) -> Box<dyn Compiler> {
+                self
+            }
+
+            fn push_middleware(&mut self, _: Arc<dyn ModuleMiddleware>) {}
+        }
+
+        impl Compiler for PausedValidation {
+            fn name(&self) -> &str {
+                "paused-validation"
+            }
+
+            fn deterministic_id(&self) -> String {
+                self.name().to_string()
+            }
+
+            fn validate_module(&self, _: &Features, _: &[u8]) -> Result<(), CompileError> {
+                self.started.send(()).unwrap();
+                // A test that fails drops the sender, which ends this too.
+                let _ = self.resume.lock().unwrap().recv();
+                Ok(())
+            }
+
+            fn compile_module(
+                &self,
+                _: &Target,
+                _: &mut CompileModuleInfo,
+                _: &ModuleTranslationState,
+                _: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
+                _: Option<&CompilationProgressCallback>,
+            ) -> Result<Compilation, CompileError> {
+                unreachable!("the test only validates")
+            }
+
+            fn get_middlewares(&self) -> &[Arc<dyn ModuleMiddleware>] {
+                &[]
+            }
+        }
+
+        #[test]
+        fn the_engine_is_not_locked_during_a_validation() {
+            let (started, wait_for_start) = mpsc::channel();
+            let (resume, wait_for_resume) = mpsc::channel();
+            let engine = Engine::new(
+                Box::new(PausedValidation {
+                    started,
+                    resume: Mutex::new(wait_for_resume),
+                }),
+                Target::default(),
+                Features::default(),
+            );
+
+            let validation = std::thread::spawn({
+                let engine = engine.clone();
+                move || engine.validate(&[])
+            });
+            wait_for_start.recv_timeout(TIMEOUT).unwrap();
+
+            let (registered, wait_for_registration) = mpsc::channel();
+            std::thread::spawn(move || {
+                engine.register_signature(&FunctionType::new([], []));
+                let _ = registered.send(());
+            });
+            wait_for_registration
+                .recv_timeout(TIMEOUT)
+                .expect("the validation blocks the engine");
+
+            resume.send(()).unwrap();
+            validation.join().unwrap().unwrap();
+        }
     }
 }

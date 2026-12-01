@@ -16,7 +16,7 @@ Describe the runtime bug. CLI, WASI/WASIX, packaging, and C API issues belong
 at https://github.com/wasmerio/wasmer/issues. For security issues, follow
 https://github.com/wasmerio/wasmer-runtime/blob/main/docs/SECURITY.md.
 
-Include the `wasmer` crate version or commit, Cargo features, backend, and
+Include the `wasmer-engine` crate version or commit, Cargo features, backend, and
 host platform. Include the Rust toolchain information below.
 -->
 

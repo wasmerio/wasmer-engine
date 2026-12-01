@@ -13,7 +13,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer = { path = "../api", version = "=7.5.0", default-features = false, features = [
+wasmer-engine = { path = "../engine", version = "=7.5.0", default-features = false, features = [
   "compiler",
   "wasmparser",
   "headless",
@@ -22,14 +22,14 @@ wasmer-types = { path = "../types", version = "=7.5.0" }
 wasmer-vm = { path = "../vm", version = "=7.5.0" }
 
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
-wasmer = { path = "../api", version = "=7.5.0", default-features = false, features = [
+wasmer-engine = { path = "../engine", version = "=7.5.0", default-features = false, features = [
   "compiler",
   "cranelift",
   "wat",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-wasmer = { path = "../api", version = "=7.5.0", default-features = false, features = [
+wasmer-engine = { path = "../engine", version = "=7.5.0", default-features = false, features = [
   "compiler",
   "v8",
   "wasmparser",
@@ -40,4 +40,4 @@ maintenance = { status = "actively-developed" }
 
 [package.metadata.docs.rs]
 rustc-args = ["--cfg", "docsrs"]
-features = ["wasmer/cranelift"]
+features = ["wasmer-engine/cranelift"]

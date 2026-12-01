@@ -44,8 +44,8 @@ SETTINGS = {
     # Extra features to enable when publishing runtime workspace crates.
     "publish_features": {
         "wasmer-compiler": "compiler",
-        "wasmer-wast": "wasmer/sys-default",
-        "wasmer-cache": "wasmer/sys-default",
+        "wasmer-wast": "wasmer-engine/sys-default",
+        "wasmer-cache": "wasmer-engine/sys-default",
     },
     # workspace members we want to publish but whose path doesn't start by
     # "./lib/"

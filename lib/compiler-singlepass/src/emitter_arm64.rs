@@ -1051,23 +1051,24 @@ impl EmitterARM64 for Assembler {
             (Size::S32, Location::GPR(src), Location::GPR(dst)) => {
                 dynasm!(self ; mov W(dst), W(src));
             }
+            // Use scalar FP encodings so these moves do not require NEON.
             (Size::S64, Location::SIMD(src), Location::SIMD(dst)) => {
-                dynasm!(self ; mov V(dst).D[0], V(src).D[0]);
+                dynasm!(self ; fmov D(dst), D(src));
             }
             (Size::S32, Location::SIMD(src), Location::SIMD(dst)) => {
-                dynasm!(self ; mov V(dst).S[0], V(src).S[0]);
+                dynasm!(self ; fmov S(dst), S(src));
             }
             (Size::S64, Location::GPR(src), Location::SIMD(dst)) => {
-                dynasm!(self ; mov V(dst).D[0], X(src));
+                dynasm!(self ; fmov D(dst), X(src));
             }
             (Size::S32, Location::GPR(src), Location::SIMD(dst)) => {
-                dynasm!(self ; mov V(dst).S[0], W(src));
+                dynasm!(self ; fmov S(dst), W(src));
             }
             (Size::S64, Location::SIMD(src), Location::GPR(dst)) => {
-                dynasm!(self ; mov X(dst), V(src).D[0]);
+                dynasm!(self ; fmov X(dst), D(src));
             }
             (Size::S32, Location::SIMD(src), Location::GPR(dst)) => {
-                dynasm!(self ; mov W(dst), V(src).S[0]);
+                dynasm!(self ; fmov W(dst), S(src));
             }
             (Size::S32, Location::Imm32(val), Location::GPR(dst)) => {
                 if val < 0x1000 || encode_logical_immediate_32bit(val as _).is_some() {

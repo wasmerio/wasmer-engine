@@ -8,8 +8,8 @@ compile_error!(
 
 use anyhow::Result;
 use libfuzzer_sys::fuzz_target;
-use wasmer::{Instance, Module, Store, Value, imports};
 use wasmer_compiler::{CompilerConfig, EngineBuilder};
+use wasmer_engine::{Instance, Module, Store, Value, imports};
 
 #[cfg(feature = "cranelift")]
 use wasmer_compiler_cranelift::Cranelift;

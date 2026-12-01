@@ -238,10 +238,10 @@ mod tests {
             .with(filter)
             .with(recorder.clone());
         tracing::subscriber::with_default(subscriber, || {
-            emit_at_every_level!("wasmer::engine", "embedder_wasi::fs", "unlisted");
+            emit_at_every_level!("wasmer_engine::engine", "embedder_wasi::fs", "unlisted");
         });
         Logged {
-            engine: recorder.most_verbose("wasmer::engine"),
+            engine: recorder.most_verbose("wasmer_engine::engine"),
             embedder: recorder.most_verbose("embedder_wasi::fs"),
             unlisted: recorder.most_verbose("unlisted"),
         }

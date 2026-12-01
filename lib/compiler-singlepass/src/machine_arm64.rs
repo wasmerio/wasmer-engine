@@ -1360,6 +1360,10 @@ impl Machine for MachineARM64 {
 
     const STACK_ALIGNMENT: usize = 16;
 
+    fn requires_features(_target: &Target) -> Result<(), CompileError> {
+        Ok(())
+    }
+
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
     }

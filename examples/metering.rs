@@ -16,13 +16,13 @@
 
 use anyhow::bail;
 use std::sync::Arc;
-use wasmer::wasmparser::Operator;
-use wasmer::{
+use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::wasmparser::Operator;
+use wasmer_engine::{
     Instance, Module, Store, TypedFunction, imports,
     sys::{CompilerConfig, EngineBuilder},
     wat2wasm,
 };
-use wasmer_compiler_cranelift::Cranelift;
 use wasmer_middlewares::{
     Metering,
     metering::{MeteringPoints, get_remaining_points, set_remaining_points},

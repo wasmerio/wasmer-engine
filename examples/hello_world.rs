@@ -6,11 +6,11 @@
 //! cargo run --example hello-world --release --features "cranelift"
 //! ```
 
-use wasmer::{Function, Instance, Module, Store, TypedFunction, imports, wat2wasm};
+use wasmer_engine::{Function, Instance, Module, Store, TypedFunction, imports, wat2wasm};
 
 fn main() -> anyhow::Result<()> {
     // First we create a simple Wasm program to use with Wasmer.
-    // We use the WebAssembly text format and use `wasmer::wat2wasm` to compile
+    // We use the WebAssembly text format and use `wasmer_engine::wat2wasm` to compile
     // it into a WebAssembly binary.
     //
     // Most WebAssembly programs come from compiling source code in a high level

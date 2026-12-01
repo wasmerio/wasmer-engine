@@ -12,7 +12,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false }
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false }
 wasmer-cache = { version = "=7.5.0", path = "lib/cache", optional = true }
 wasmer-compiler = { version = "=7.5.0", path = "lib/compiler", features = [
   "compiler",
@@ -30,8 +30,8 @@ crossbeam-queue.workspace = true
 [workspace]
 members = [
   "fuzz",
-  "lib/api",
-  "lib/api/macro-wasmer-engine-test",
+  "lib/engine",
+  "lib/engine/macro-wasmer-engine-test",
   "lib/c-api",
   "lib/c-api-imports",
   "lib/c-api/examples/wasmer-capi-examples-runner",
@@ -69,7 +69,7 @@ addr2line = "0.27.1"
 anyhow = "1.0"
 backtrace = "0.3"
 bindgen = { version = "0.73.2", default-features = false }
-blake3 = "1.0"
+blake3 = { version = "1.0", default-features = false }
 build-deps = "0.1.4"
 bytecheck = { version = "0.8.2" }
 byteorder = "1.3"
@@ -77,13 +77,11 @@ bytes = "1.11.1"
 bytesize = "2.3.1"
 cbindgen = { version = "0.29", default-features = false }
 cc = "1.2.47"
-cmake = "0.1.50"
 compiletest_rs = "0.11.2"
 corosensei = "0.3.0"
 cranelift-codegen = { git = "https://github.com/marxin/wasmtime", rev = "ee0b427c78fed451026e8c7b137522027fcd0c18", default-features = false }
 cranelift-entity = { git = "https://github.com/marxin/wasmtime", rev = "ee0b427c78fed451026e8c7b137522027fcd0c18", default-features = false }
 cranelift-frontend = { git = "https://github.com/marxin/wasmtime", rev = "ee0b427c78fed451026e8c7b137522027fcd0c18", default-features = false }
-crc32fast = "1.5.0"
 criterion = { version = "0.8.1", default-features = false }
 crossbeam-channel = "0.5.15"
 crossbeam-queue = "0.3.8"
@@ -181,7 +179,6 @@ wat = "1.263.0"
 which = "8.0.0"
 windows-sys = { version = "0.61.2", default-features = false }
 xz = "0.1.0"
-zip = { version = "9.0.4", default-features = false }
 libwild = { version = "0.11.0", default-features = false, features = ["macho"] }
 
 [build-dependencies]
@@ -210,14 +207,14 @@ itertools.workspace = true
 wasmtime.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, features = [
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false, features = [
   "compiler",
   "singlepass",
   "sys",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, features = [
+wasmer-engine = { version = "=7.5.0", path = "lib/engine", default-features = false, features = [
   "compiler",
   "sys",
   "v8",
@@ -225,30 +222,34 @@ wasmer = { version = "=7.5.0", path = "lib/api", default-features = false, featu
 
 [features]
 # Select compiler features explicitly for examples and integration tests.
-default = ["wat", "wast", "cache", "middlewares"]
-# backend means that the `wasmer` crate will be compiled with the `wasmer-compiler`.
+default = ["wat", "wast", "cache", "middlewares", "async"]
+# backend means that the `wasmer-engine` crate will be compiled with the `wasmer-compiler`.
 # That means: that is able to execute modules
 backend = []
 
 # Enable the V8 backend (using it as default only if it is the only backend enabled)
-v8 = ["wasmer/v8"]
+v8 = ["wasmer-engine/v8"]
 # Enable V8 and explicitly select it as the default backend.
-v8-default = ["v8", "wasmer/v8-default"]
+v8-default = ["v8", "wasmer-engine/v8-default"]
 
 engine = []
 cache = ["wasmer-cache"]
 wast = ["wasmer-wast"]
-wat = ["wasmer/wat"]
-compiler = ["wasmer/compiler", "backend", "wasmer-compiler/translator"]
-singlepass = ["compiler", "wasmer-compiler-singlepass", "wasmer/singlepass"]
-cranelift = ["compiler", "wasmer-compiler-cranelift", "wasmer/cranelift"]
-llvm = ["compiler", "wasmer-compiler-llvm", "wasmer/llvm"]
+wat = ["wasmer-engine/wat"]
+compiler = ["wasmer-engine/compiler", "backend", "wasmer-compiler/translator"]
+singlepass = [
+  "compiler",
+  "wasmer-compiler-singlepass",
+  "wasmer-engine/singlepass",
+]
+cranelift = ["compiler", "wasmer-compiler-cranelift", "wasmer-engine/cranelift"]
+llvm = ["compiler", "wasmer-compiler-llvm", "wasmer-engine/llvm"]
 middlewares = ["wasmer-middlewares"]
 wasmer-artifact-load = ["wasmer-compiler/wasmer-artifact-load"]
 wasmer-artifact-create = ["wasmer-compiler/wasmer-artifact-create"]
 static-artifact-load = ["wasmer-compiler/static-artifact-load"]
 static-artifact-create = ["wasmer-compiler/static-artifact-create"]
-experimental-async = ["wasmer/experimental-async"]
+async = ["wasmer-engine/async"]
 
 # Testing features
 test-singlepass = ["singlepass"]
@@ -314,9 +315,14 @@ harness = false
 required-features = ["singlepass"]
 
 [[bench]]
+name = "call_paths"
+harness = false
+required-features = ["wat", "cranelift"]
+
+[[bench]]
 name = "async_import"
 harness = false
-required-features = ["wat", "experimental-async"]
+required-features = ["wat", "async"]
 
 [[example]]
 name = "early-exit"

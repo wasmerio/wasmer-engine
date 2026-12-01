@@ -10,12 +10,12 @@
 //!
 //! Ready?
 
-use wasmer::{
+use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::{
     Instance, Module, Store, Value, imports,
     sys::{EngineBuilder, Features},
     wat2wasm,
 };
-use wasmer_compiler_cranelift::Cranelift;
 
 fn main() -> anyhow::Result<()> {
     // Let's declare the Wasm module with the text representation.

@@ -24,8 +24,8 @@
 use std::hint::black_box;
 
 use criterion::{Criterion, criterion_group, criterion_main};
-use wasmer::{Instance, Module, Store, imports, wat2wasm};
 use wasmer_compiler_singlepass::Singlepass;
+use wasmer_engine::{Instance, Module, Store, imports, wat2wasm};
 
 const WAT: &str = r#"
 (module

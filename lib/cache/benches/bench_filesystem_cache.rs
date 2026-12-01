@@ -3,10 +3,10 @@ use criterion::{Criterion, criterion_group, criterion_main};
 use rand::distr::Alphanumeric;
 use rand::{Rng, RngExt, rng};
 use tempfile::TempDir;
-use wasmer::{Module, Store};
 use wasmer_cache::Cache;
 use wasmer_cache::{FileSystemCache, Hash};
 use wasmer_compiler_singlepass::Singlepass;
+use wasmer_engine::{Module, Store};
 
 fn random_key() -> Hash {
     Hash::new(rand::rng().random::<[u8; 32]>())

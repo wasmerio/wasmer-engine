@@ -4,7 +4,7 @@ use crate::hash::Hash;
 use std::fs::{File, create_dir_all};
 use std::io::{self, Write};
 use std::path::PathBuf;
-use wasmer::{AsEngineRef, DeserializeError, Module, SerializeError};
+use wasmer_engine::{AsEngineRef, DeserializeError, Module, SerializeError};
 
 /// Representation of a directory that contains compiled wasm artifacts.
 ///
@@ -14,10 +14,10 @@ use wasmer::{AsEngineRef, DeserializeError, Module, SerializeError};
 /// # Usage
 ///
 /// ```
-/// use wasmer::{DeserializeError, SerializeError};
+/// use wasmer_engine::{DeserializeError, SerializeError};
 /// use wasmer_cache::{Cache, FileSystemCache, Hash};
 ///
-/// # use wasmer::{Module};
+/// # use wasmer_engine::{Module};
 /// fn store_module(module: &Module, bytes: &[u8]) -> Result<(), SerializeError> {
 ///     // Create a new file system cache.
 ///     let mut fs_cache = FileSystemCache::new("some/directory/goes/here")?;
@@ -138,7 +138,7 @@ mod tests {
 
         let mut cache = FileSystemCache::new(dir.path()).unwrap();
 
-        let engine = wasmer::Engine::default();
+        let engine = wasmer_engine::Engine::default();
 
         let bytes = include_bytes!(concat!(
             env!("CARGO_MANIFEST_DIR"),

@@ -1,6 +1,6 @@
 /benches/                  @syrusakbary
 /fuzz/                     @syrusakbary
-/lib/api/                  @syrusakbary
+/lib/engine/               @syrusakbary
 /lib/cache/                @syrusakbary
 /lib/compiler/             @syrusakbary
 /lib/compiler-cranelift/   @syrusakbary

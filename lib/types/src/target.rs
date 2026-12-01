@@ -129,11 +129,6 @@ impl CpuFeature {
         // We default to an empty hash set
         EnumSet::new()
     }
-
-    /// Build a set of all available `CpuFeature`s.
-    pub fn all() -> EnumSet<Self> {
-        EnumSet::all()
-    }
 }
 
 // This options should map exactly the GCC options indicated
@@ -238,15 +233,4 @@ impl Default for Target {
             cpu_features: CpuFeature::for_host(),
         }
     }
-}
-
-/// User-suggested optimization that might be operated on the module when (and if) compiled.
-///
-// Note: This type is a copy of `wasmer_config::package::SuggestedCompilerOptimizations`, so to
-// avoid dependencies on `wasmer_config` for crates that already depend on `wasmer_types`.
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
-pub struct UserCompilerOptimizations {
-    /// DEPRECATED: The `pass_params` (also known as m0) optimization is enabled (or disabled) globally
-    /// in the LLVM configuration. This field is kept for backward compatibility.
-    pub pass_params: Option<bool>,
 }

@@ -13,7 +13,7 @@
 //! Run it with at least one compiler:
 //!
 //! ```sh
-//! cargo bench --locked -p wasmer-workspace --features cranelift,experimental-async --bench async_import
+//! cargo bench --locked -p wasmer-workspace --features cranelift,async --bench async_import
 //! ```
 
 use std::{
@@ -25,7 +25,7 @@ use std::{
 use criterion::{
     BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime,
 };
-use wasmer::{
+use wasmer_engine::{
     AsyncEnv, Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, TypedFunction,
     imports,
 };

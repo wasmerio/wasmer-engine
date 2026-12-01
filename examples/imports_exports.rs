@@ -15,7 +15,7 @@
 //!
 //! Ready?
 
-use wasmer::{
+use wasmer_engine::{
     Function, FunctionType, Global, Instance, Memory, Module, Store, Table, Type, Value, imports,
     wat2wasm,
 };

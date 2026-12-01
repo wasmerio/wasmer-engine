@@ -16,7 +16,7 @@
 
 use anyhow::bail;
 use std::fmt;
-use wasmer::{Function, Instance, Module, Store, TypedFunction, imports, wat2wasm};
+use wasmer_engine::{Function, Instance, Module, Store, TypedFunction, imports, wat2wasm};
 
 // First we need to create an error type that we'll use to signal the end of execution.
 #[derive(Debug, Clone, Copy)]

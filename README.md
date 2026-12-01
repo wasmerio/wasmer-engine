@@ -9,7 +9,7 @@
 
 Wasmer Runtime is the embeddable [WebAssembly](https://webassembly.org/) engine
 for Rust and C. It compiles, instantiates, and executes Wasm modules. This
-repository contains the `wasmer` Rust API, the [C API](./lib/c-api/README.md),
+repository contains the `wasmer-engine` Rust API, the [C API](./lib/c-api/README.md),
 the virtual machine, the Cranelift, Singlepass, and LLVM compilers, the V8 and
 JavaScript backends, and runtime crates such as `wasmer-cache` and
 `wasmer-middlewares`.
@@ -27,10 +27,10 @@ run the Rust embedding example:
 cargo run --locked --example hello-world --features cranelift
 ```
 
-To use the runtime in your own Rust project, add the `wasmer` crate with
-`cargo add wasmer`. Its default native backend uses Cranelift. See the
-[crate README](./lib/api/README.md) for a minimal embedding example and the
-[Rust API reference](https://docs.rs/wasmer/) for more details.
+To use the runtime in your own Rust project, add the `wasmer-engine` crate with
+`cargo add wasmer-engine`. Its default native backend uses Cranelift. See the
+[crate README](./lib/engine/README.md) for a minimal embedding example and the
+[Rust API reference](https://docs.rs/wasmer-engine/) for more details.
 
 ## Develop and contribute
 

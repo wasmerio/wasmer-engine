@@ -4,10 +4,10 @@ use libfuzzer_sys::fuzz_target;
 mod misc;
 use misc::{SinglePassFuzzModule, ignore_compilation_error, ignore_runtime_error, save_wasm_file};
 use std::sync::Arc;
-use wasmer::wasmparser::Operator;
-use wasmer::{Instance, Module, Store, imports};
 use wasmer_compiler::CompilerConfig;
 use wasmer_compiler_cranelift::Cranelift;
+use wasmer_engine::wasmparser::Operator;
+use wasmer_engine::{Instance, Module, Store, imports};
 use wasmer_middlewares::Metering;
 
 fn cost(operator: &Operator) -> u64 {

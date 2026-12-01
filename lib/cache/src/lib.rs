@@ -26,4 +26,4 @@ pub use crate::filesystem::FileSystemCache;
 pub use crate::hash::Hash;
 
 // We re-export those for convenience of users
-pub use wasmer::{DeserializeError, SerializeError};
+pub use wasmer_engine::{DeserializeError, SerializeError};
