@@ -151,7 +151,7 @@ impl Config {
                     engine =
                         engine.set_target(Some(Target::new(target.triple().clone(), cpu_features)));
                 } else if self.non_neon {
-                    use wasmer::sys::{CpuFeature, Target};
+                    use wasmer_engine::sys::{CpuFeature, Target};
 
                     let target = Target::default();
                     let mut cpu_features = *target.cpu_features();
