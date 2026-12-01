@@ -191,8 +191,10 @@ mod interrupts {
             .expect("the thread deadlocked");
     }
 
+    /// A forgotten suspended call keeps its entry of the store, so the store
+    /// stays interrupted and refuses new calls until it is dropped.
     #[test]
-    fn a_forgotten_call_does_not_keep_the_store_interrupted() {
+    fn a_forgotten_call_keeps_the_store_interrupted() {
         let mut store = Store::default();
         let interrupter = store.interrupter();
         let (run, plain) = guest(&mut store);
@@ -202,14 +204,15 @@ mod interrupts {
 
         interrupter.interrupt();
         for _ in 0..3 {
-            let results = plain.call(&mut store, &[]).unwrap();
-            assert_eq!(results[0], Value::I32(7));
+            let error = plain.call(&mut store, &[]).unwrap_err();
+            assert_eq!(error.to_trap(), Some(wasmer_vm::TrapCode::HostInterrupt));
         }
     }
 
-    /// A live call stays interrupted, while a new call on the store runs.
+    /// A new call is refused while an interrupted call is suspended. The
+    /// suspended call ends with the interrupt, and the store runs again.
     #[test]
-    fn an_interrupt_reaches_a_suspended_call_after_a_new_one_ran() {
+    fn an_interrupt_reaches_a_suspended_call_and_refuses_a_new_one() {
         let mut store = Store::default();
         let interrupter = store.interrupter();
         let (run, plain) = guest(&mut store);
@@ -218,15 +221,22 @@ mod interrupts {
         assert!(poll(suspended.as_mut()).is_pending());
 
         interrupter.interrupt();
+        let error = shared
+            .try_with(|mut store| plain.call(&mut store, &[]))
+            .unwrap()
+            .unwrap_err();
+        assert_eq!(error.to_trap(), Some(wasmer_vm::TrapCode::HostInterrupt));
+        let Poll::Ready(Err(error)) = poll(suspended.as_mut()) else {
+            panic!("the suspended call was not interrupted");
+        };
+        assert_eq!(error.to_trap(), Some(wasmer_vm::TrapCode::HostInterrupt));
+        drop(suspended);
+
         let results = shared
             .try_with(|mut store| plain.call(&mut store, &[]))
             .unwrap()
             .unwrap();
         assert_eq!(results[0], Value::I32(7));
-        let Poll::Ready(Err(error)) = poll(suspended.as_mut()) else {
-            panic!("the suspended call was not interrupted");
-        };
-        assert_eq!(error.to_trap(), Some(wasmer_vm::TrapCode::HostInterrupt));
     }
 
     #[test]

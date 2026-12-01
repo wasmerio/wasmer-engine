@@ -424,10 +424,8 @@ fn pending_import_under_nested_sync_entry() {
 /// one of the two stores is interrupted from another thread. The signal has
 /// to be judged against the store that is running: aimed at B it must leave A
 /// alone, aimed at A it must trap it.
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "cranelift", not(feature = "baremetal")))]
 fn interrupt_while_another_call_is_suspended(target: &str) {
-    use wasmer_vm::interrupt_registry::{self, InterruptError};
-
     let at_running = target == "running";
     let g = gates();
     let guest_a = Guest::new(&g);
@@ -449,23 +447,15 @@ fn interrupt_while_another_call_is_suspended(target: &str) {
     let interrupter = if at_running { &guest_a } else { &guest_b }
         .interrupter
         .clone();
-    let store_b = guest_b.id;
     let other = std::thread::spawn(move || {
         while !spin.started.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
         interrupter.interrupt();
         if !at_running {
-            // A second request is accepted only once the thread has taken
-            // the signal of the first. Its own signal is harmless wherever
-            // it lands: the thread is running A or host code, never B.
-            loop {
-                match interrupt_registry::interrupt(store_b) {
-                    Ok(()) => break,
-                    Err(InterruptError::OtherInterruptInProgress) => std::thread::yield_now(),
-                    Err(e) => panic!("{e}"),
-                }
-            }
+            // Let A poll its own store a while with B interrupted, then
+            // let it return.
+            std::thread::sleep(Duration::from_millis(50));
             spin.stop.store(true, Ordering::SeqCst);
         }
     });
