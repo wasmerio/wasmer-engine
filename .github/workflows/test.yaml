@@ -91,7 +91,7 @@ jobs:
         run: |
           cargo fmt --all -- --check
           native_features="cranelift,singlepass,llvm,$ARTIFACT_FEATURES"
-          cargo clippy --workspace --examples --features "$native_features,async,wasmer/experimental-host-interrupt" --locked -- -D clippy::all
+          cargo clippy --workspace --examples --features "$native_features,async" --locked -- -D clippy::all
           cargo clippy -p wasmer-bin-fuzz --features "$native_features" --locked -- -D clippy::all
       - name: Lint JavaScript backend
         run: |
@@ -427,7 +427,7 @@ jobs:
           # them with its own feature sets.
           args=(--workspace --release --locked --exclude wasmer-c-api --exclude wasmer-c-api-imports
             --exclude wasmer-c-api-test-runner --exclude wasmer-capi-examples-runner)
-          features="$ARTIFACT_FEATURES,async,wasmer/experimental-host-interrupt"
+          features="$ARTIFACT_FEATURES,async"
           if [[ "$TEST_PLATFORM" == windows-x64 ]]; then
             # Use V8 as the default backend on Windows, as the Makefile did.
             features+=,v8-default
