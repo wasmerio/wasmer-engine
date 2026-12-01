@@ -1113,11 +1113,14 @@ impl VMInstance {
     ///   all the local tables.
     /// - The memory at `instance.memories_ptr()` must be initialized with data for
     ///   all the local memories.
+    /// - `interrupt_page` must be the address returned by
+    ///   `context.interrupt_page_addr()` for this module's poll setting.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn new(
         allocator: InstanceAllocator,
         module: Arc<ModuleInfo>,
         context: &mut StoreObjects,
+        interrupt_page: *const u8,
         finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
         finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
         finished_memories: BoxedSlice<LocalMemoryIndex, InternalStoreHandle<VMMemory>>,
@@ -1227,6 +1230,12 @@ impl VMInstance {
             ptr::write(
                 instance.builtin_functions_ptr(),
                 VMBuiltinFunctionsArray::initialized(),
+            );
+
+            // StoreObjects owns both this instance and the stable slot allocation.
+            ptr::write(
+                instance.vmctx_plus_offset(instance.offsets.vmctx_interrupt_slot()),
+                interrupt_page,
             );
 
             // Perform infallible initialization in this constructor, while fallible

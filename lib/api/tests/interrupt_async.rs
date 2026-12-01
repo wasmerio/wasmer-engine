@@ -1,4 +1,11 @@
-#![cfg(all(unix, feature = "experimental-host-interrupt", feature = "async"))]
+#![cfg(all(
+    unix,
+    not(feature = "baremetal"),
+    feature = "async",
+    feature = "sys",
+    not(feature = "v8-default"),
+    any(feature = "cranelift", feature = "llvm", feature = "singlepass")
+))]
 
 // TODO: tests for recursive function calls across different stores
 
@@ -90,7 +97,7 @@ fn async_function_can_be_interrupted() -> Result<()> {
     });
 
     barrier.wait();
-    // Make absolutely sure the function is waiting on the channel when we raise the signal
+    // Give the function time to suspend before requesting interruption.
     thread::sleep(Duration::from_millis(500));
 
     interrupter_slot
@@ -238,11 +245,10 @@ fn an_interrupt_wakes_a_waker_that_polls_at_once() -> Result<()> {
     Ok(())
 }
 
-/// A call forgotten while it is suspended keeps its store's interrupt state,
-/// aimed at its thread. Once the thread is gone, an interrupt does not signal
-/// it: the store is not running anywhere.
+/// A forgotten suspended call may keep an interrupt registration, but it
+/// cannot resume once its thread is gone.
 #[test]
-fn a_forgotten_call_on_an_exited_thread_is_not_signalled() -> Result<()> {
+fn a_forgotten_call_on_an_exited_thread_is_not_interruptible() -> Result<()> {
     let id = thread::spawn(|| -> Result<_> {
         let (store, waits, _) = waiting_guest()?;
         let id = store.id();
@@ -369,9 +375,7 @@ fn a_sync_call_nested_after_an_interrupt_is_interrupted() -> Result<()> {
 }
 
 /// The same through an async import, whose nested call is a `call_async`
-/// made in the first poll of the import's future. That poll runs while the
-/// import's own call is on the thread, with its entry of the store, so the
-/// nested call is refused as a nested sync call is.
+/// made in the first poll of the import's future.
 #[test]
 fn an_async_call_nested_after_an_interrupt_is_interrupted() -> Result<()> {
     let (mut store, env, run) = relaying_guest(|store, env| {
@@ -419,17 +423,7 @@ impl Future for YieldOnce {
 
 /// The same, with the import's future waiting once before it interrupts the
 /// store and makes the nested call.
-// TODO: fails today, so it is ignored. While the guest waits, its call's
-// entry of the store is off the thread, and the call future polls the
-// import's future from there: the nested call enters a store that the thread
-// does not list as entered, `interrupt_registry::install` gives it a fresh
-// flag, which it does so that a forgotten suspended call cannot keep its
-// store interrupted, and the nested guest runs as if the store was never
-// interrupted. Either drop that reset, or keep the stores of a suspended call
-// on the thread while it polls its host future. Found in the review of
-// https://github.com/wasmerio/wasmer-runtime/pull/18.
 #[test]
-#[ignore = "TODO: a call nested in an async import that waited runs after its store was interrupted"]
 fn an_async_call_nested_after_waiting_is_interrupted() -> Result<()> {
     let (mut store, env, run) = relaying_guest(|store, env| {
         Function::new_typed_async(

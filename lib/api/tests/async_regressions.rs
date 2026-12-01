@@ -127,7 +127,7 @@ fn a_pending_future_under_a_sync_host_function_uses_that_entry() {
     assert_eq!(env.as_ref(&store).drops, 1);
 }
 
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, not(feature = "baremetal")))]
 mod interrupts {
     use std::{
         cell::RefCell,

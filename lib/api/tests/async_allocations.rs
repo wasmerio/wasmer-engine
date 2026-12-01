@@ -85,7 +85,7 @@ fn a_typed_call_that_does_not_wait_allocates_as_a_synchronous_one() {
     let (asynchronous, result) = allocations(|| ready(run.call_async(&mut store, 20, 2)));
     assert_eq!(result.unwrap(), 42);
     assert_eq!(asynchronous, sync);
-    #[cfg(not(feature = "experimental-host-interrupt"))]
+    #[cfg(not(all(unix, not(feature = "baremetal"))))]
     assert_eq!(asynchronous, 0);
 }
 
@@ -123,7 +123,7 @@ fn a_typed_async_import_that_does_not_wait_allocates_as_a_sync_one() {
         (call, call_async)
     };
     assert_eq!(count(&run_async), count(&run_sync));
-    #[cfg(not(feature = "experimental-host-interrupt"))]
+    #[cfg(not(all(unix, not(feature = "baremetal"))))]
     assert_eq!(count(&run_async), (0, 0));
 }
 
@@ -166,7 +166,7 @@ fn a_deferred_import_that_is_ready_allocates_as_a_sync_one() {
     let sync = count(&run_sync);
     assert_eq!(count(&run_deferred), sync);
     assert_eq!(count(&run_deferred), sync);
-    #[cfg(not(feature = "experimental-host-interrupt"))]
+    #[cfg(not(all(unix, not(feature = "baremetal"))))]
     assert_eq!(sync, (0, 0));
     assert_eq!(*env.as_ref(&store), 4);
 }

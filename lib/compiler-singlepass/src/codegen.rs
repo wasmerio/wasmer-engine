@@ -37,8 +37,8 @@ use wasmer_compiler::{
 
 use wasmer_types::{
     CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, GlobalIndex,
-    LocalFunctionIndex, MemoryIndex, MemoryStyle, ModuleInfo, SignatureIndex, TableIndex,
-    TableStyle, TrapCode, Type, VMBuiltinFunctionIndex, VMOffsets,
+    LocalFunctionIndex, MemoryIndex, MemoryStyle, ModuleInfo, SignatureIndex, TableIndex, TrapCode,
+    Type, VMBuiltinFunctionIndex, VMOffsets,
     entity::{EntityRef, PrimaryMap},
 };
 use wasmer_types::{
@@ -87,6 +87,7 @@ pub struct FuncGen<'a, M: Machine> {
 
     /// ModuleInfo compilation config.
     config: &'a Singlepass,
+    host_interrupts: bool,
 
     /// Offsets of vmctx fields.
     vmoffsets: &'a VMOffsets,
@@ -984,13 +985,38 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             return_types,
         });
 
-        // TODO: Full preemption by explicit signal checking
-
         // We insert set StackOverflow as the default trap that can happen
         // anywhere in the function prologue.
         self.machine.insert_stackoverflow();
         self.add_assembly_comment(AssemblyComment::FunctionBody);
+        self.emit_interrupt_check()
+    }
 
+    fn emit_interrupt_check(&mut self) -> Result<(), CompileError> {
+        if !self.host_interrupts {
+            return Ok(());
+        }
+        let reg = self.machine.acquire_temp_gpr().ok_or_else(|| {
+            CompileError::Codegen(
+                "singlepass cannot acquire a register for the interrupt poll".into(),
+            )
+        })?;
+        self.machine.move_location(
+            Size::S64,
+            Location::Memory(
+                self.machine.get_vmctx_reg(),
+                vmctx_offset(self.vmoffsets.vmctx_interrupt_slot())?,
+            ),
+            Location::GPR(reg),
+        )?;
+        // Revoking read access makes this byte load trap.
+        let poll = self
+            .machine
+            .mark_instruction_with_trap_code(TrapCode::HostInterrupt);
+        self.machine
+            .move_location(Size::S8, Location::Memory(reg, 0), Location::GPR(reg))?;
+        self.machine.mark_instruction_address_end(poll);
+        self.machine.release_gpr(reg);
         Ok(())
     }
 
@@ -1001,7 +1027,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         config: &'a Singlepass,
         vmoffsets: &'a VMOffsets,
         memory_styles: &'a PrimaryMap<MemoryIndex, MemoryStyle>,
-        _table_styles: &'a PrimaryMap<TableIndex, TableStyle>,
+        host_interrupts: bool,
         local_func_index: LocalFunctionIndex,
         local_types_excluding_arguments: &[WpType],
         machine: M,
@@ -1036,7 +1062,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             config,
             vmoffsets,
             memory_styles,
-            // table_styles,
+            host_interrupts,
             signature,
             locals: vec![], // initialization deferred to emit_head
             local_types,
@@ -2760,6 +2786,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 self.release_locations(&params)?;
 
                 self.machine.emit_label(label)?;
+                self.emit_interrupt_check()?;
 
                 // Put on the stack PHI inputs for further use.
                 let phi_params = self
@@ -2775,8 +2802,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     self.machine.emit_relaxed_mov(Size::S64, phi_param.0, loc)?;
                     self.value_stack.push((loc, phi_param.1));
                 }
-
-                // TODO: Re-enable interrupt signal check without branching
             }
             Operator::Nop => {}
             Operator::MemorySize { mem } => {

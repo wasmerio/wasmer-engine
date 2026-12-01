@@ -16,7 +16,7 @@ use std::{
 use crate::ModuleEnvironment;
 use crate::{
     ArtifactBuild, ArtifactCreate, Engine, EngineInner, Features, FunctionExtent,
-    GlobalFrameInfoRegistration, InstantiationError, Tunables,
+    GlobalFrameInfoRegistration, InstantiationError, LinkError, Tunables,
     WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME, WASMER_TRAPS_SECTION_NAME,
     engine::{resolver::resolve_tags, trap::register_frame_info_source},
     get_object_for_target, resolve_imports,
@@ -845,6 +845,15 @@ impl Artifact {
 
             self.preinstantiate()?;
 
+            // Allocate the poll page before creating store objects backed by VMContext.
+            let interrupt_page = context
+                .interrupt_page_addr(self.artifact.compile_info.host_interrupts)
+                .map_err(|err| {
+                    InstantiationError::Link(LinkError::Resource(format!(
+                        "Failed to allocate interrupt page: {err}"
+                    )))
+                })?;
+
             let module = self.create_module_info();
 
             let tags = resolve_tags(&module, imports, context).map_err(InstantiationError::Link)?;
@@ -909,6 +918,7 @@ impl Artifact {
                 allocator,
                 module,
                 context,
+                interrupt_page,
                 self.finished_functions().clone(),
                 self.finished_function_call_trampolines().clone(),
                 finished_memories,
