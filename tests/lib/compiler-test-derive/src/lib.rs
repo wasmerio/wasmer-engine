@@ -8,6 +8,13 @@ use syn::*;
 
 mod ignores;
 
+enum TestVariant {
+    Default,
+    DynamicMemory,
+    Sse42,
+    NonNeon,
+}
+
 #[cfg(proc_macro)]
 #[proc_macro_attribute]
 pub fn compiler_test(
@@ -57,19 +64,18 @@ fn compiler_test_impl(attrs: TokenStream, input: TokenStream) -> TokenStream {
                                  compiler_name: &str,
                                  engine_name: &str,
                                  engine_feature_name: &str,
-                                 dynamic_memory: bool,
-                                 sse42: bool|
+                                 variant: TestVariant|
      -> ::proc_macro2::TokenStream {
         let config_compiler = ::quote::format_ident!("{}", compiler_name);
         let test_name = ::quote::format_ident!("{}", engine_name.to_lowercase());
-        let mut config = quote! { crate::Config::new(crate::Compiler::#config_compiler) };
-        if dynamic_memory {
-            config = quote! { #config.with_dynamic_memory() };
-        }
-        if sse42 {
-            config = quote! { #config.with_sse42() };
-        }
-        let sse42_cfg = sse42.then(|| quote! { #[cfg(target_arch = "x86_64")] });
+        let config = quote! { crate::Config::new(crate::Compiler::#config_compiler) };
+        let (config, target_arch) = match variant {
+            TestVariant::Default => (config, None),
+            TestVariant::DynamicMemory => (quote! { #config.with_dynamic_memory() }, None),
+            TestVariant::Sse42 => (quote! { #config.with_sse42() }, Some("x86_64")),
+            TestVariant::NonNeon => (quote! { #config.with_non_neon() }, Some("aarch64")),
+        };
+        let arch_cfg = target_arch.map(|arch| quote! { #[cfg(target_arch = #arch)] });
         let mut new_sig = func.sig.clone();
         let attrs = func
             .attrs
@@ -82,7 +88,7 @@ fn compiler_test_impl(attrs: TokenStream, input: TokenStream) -> TokenStream {
             #[test_log::test]
             #attrs
             #[cfg(feature = #engine_feature_name)]
-            #sse42_cfg
+            #arch_cfg
             #new_sig {
                 #fn_name(#config)
             }
@@ -110,8 +116,7 @@ fn compiler_test_impl(attrs: TokenStream, input: TokenStream) -> TokenStream {
                 compiler_name,
                 compiler_name,
                 &compiler_name.to_lowercase(),
-                false,
-                false,
+                TestVariant::Default,
             );
             let dynamic_memory_test = (compiler_name != "V8").then(|| {
                 construct_engine_test(
@@ -119,19 +124,25 @@ fn compiler_test_impl(attrs: TokenStream, input: TokenStream) -> TokenStream {
                     compiler_name,
                     &format!("{compiler_name}_dynamic_memory"),
                     &compiler_name.to_lowercase(),
-                    true,
-                    false,
+                    TestVariant::DynamicMemory,
                 )
             });
-            let sse42_test = (compiler_name == "Singlepass").then(|| {
-                construct_engine_test(
+            let cpu_tests = (compiler_name == "Singlepass").then(|| {
+                let sse42 = construct_engine_test(
                     func,
                     compiler_name,
                     "singlepass_sse42",
                     "singlepass",
-                    false,
-                    true,
-                )
+                    TestVariant::Sse42,
+                );
+                let non_neon = construct_engine_test(
+                    func,
+                    compiler_name,
+                    "singlepass_non_neon",
+                    "singlepass",
+                    TestVariant::NonNeon,
+                );
+                quote! { #sse42 #non_neon }
             });
             let compiler_name_lowercase = compiler_name.to_lowercase();
 
@@ -142,7 +153,7 @@ fn compiler_test_impl(attrs: TokenStream, input: TokenStream) -> TokenStream {
 
                     #engine_test
                     #dynamic_memory_test
-                    #sse42_test
+                    #cpu_tests
                 }
             }
         };
