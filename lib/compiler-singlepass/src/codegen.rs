@@ -6,9 +6,7 @@ use crate::{
     config::Singlepass,
     elf::{self, CompileOutput},
     location::{Location, Reg},
-    machine::{
-        AssemblyComment, FinalizedAssembly, Label, Machine, NATIVE_PAGE_SIZE, UnsignedCondition,
-    },
+    machine::{Label, Machine, NATIVE_PAGE_SIZE, UnsignedCondition},
     output_reporter::ChunkedOutputReporter,
 };
 #[cfg(feature = "unwind")]
@@ -16,9 +14,7 @@ use gimli::write::Address;
 use itertools::Itertools;
 use smallvec::{SmallVec, smallvec};
 use std::{
-    cmp,
-    collections::HashMap,
-    iter,
+    cmp, iter,
     ops::{AddAssign, Neg, SubAssign},
 };
 use target_lexicon::Architecture;
@@ -135,9 +131,6 @@ pub struct FuncGen<'a, M: Machine> {
 
     /// Name of the function.
     function_name: String,
-
-    /// Assembly comments.
-    assembly_comments: HashMap<usize, AssemblyComment>,
 
     /// Batched function local accounting backed by the module output budget.
     output_reporter: ChunkedOutputReporter<'a>,
@@ -477,8 +470,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         sig: FunctionType,
         calling_convention: CallingConvention,
     ) -> Result<Vec<Location<M::GPR, M::SIMD>>, CompileError> {
-        self.add_assembly_comment(AssemblyComment::InitializeLocals);
-
         // How many machine stack slots will all the locals use?
         let num_mem_slots = (0..n)
             .filter(|&x| self.machine.is_local_on_stack(x))
@@ -946,7 +937,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
     }
 
     fn emit_head(&mut self) -> Result<(), CompileError> {
-        self.add_assembly_comment(AssemblyComment::FunctionPrologue);
         self.machine.emit_function_prolog()?;
 
         // Initialize locals.
@@ -957,7 +947,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         )?;
 
         // simulate "red zone" if not supported by the platform
-        self.add_assembly_comment(AssemblyComment::RedZone);
         self.stack_offset += RED_ZONE_SIZE;
         self.machine.extend_stack(RED_ZONE_SIZE as u32)?;
 
@@ -989,7 +978,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // We insert set StackOverflow as the default trap that can happen
         // anywhere in the function prologue.
         self.machine.insert_stackoverflow();
-        self.add_assembly_comment(AssemblyComment::FunctionBody);
 
         Ok(())
     }
@@ -1058,7 +1046,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             )
             .ok(),
             function_name,
-            assembly_comments: HashMap::new(),
             output_reporter: ChunkedOutputReporter::new(progress_callback),
         };
         fg.emit_head()?;
@@ -6023,14 +6010,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         self.ensure_output_size_within_limit()
     }
 
-    fn add_assembly_comment(&mut self, comment: AssemblyComment) {
-        // Collect assembly comments only if we're going to emit them.
-        if self.config.callbacks.is_some() {
-            self.assembly_comments
-                .insert(self.machine.get_offset().0, comment);
-        }
-    }
-
     pub fn finalize(
         mut self,
         _data: &FunctionBodyData,
@@ -6040,7 +6019,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
     ) -> Result<CompileOutput, CompileError> {
         self.stack_offset -= RED_ZONE_SIZE;
 
-        self.add_assembly_comment(AssemblyComment::TrapHandlersTable);
         // Generate actual code for special labels.
         self.machine
             .emit_label(self.special_labels.integer_division_by_zero)?;
@@ -6108,10 +6086,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }
         }
         let traps = self.machine.collect_trap_information();
-        let FinalizedAssembly {
-            mut body,
-            assembly_comments,
-        } = self.machine.assembler_finalize(self.assembly_comments)?;
+        let mut body = self.machine.assembler_finalize()?;
         body.shrink_to_fit();
 
         self.output_reporter.finish(body.len())?;
@@ -6122,7 +6097,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 &self.module.hash_string(),
                 arch,
                 &body,
-                assembly_comments,
             )?;
         }
 

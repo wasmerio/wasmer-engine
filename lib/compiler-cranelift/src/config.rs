@@ -5,7 +5,6 @@ use cranelift_codegen::{
     settings::{self, Configurable},
 };
 use std::{
-    collections::HashMap,
     fs::File,
     io::{self, Write},
     sync::Arc,
@@ -84,7 +83,7 @@ impl CraneliftCallbacks {
     ) -> Result<(), wasmer_types::CompileError> {
         let mut path = self.base_path(module_hash);
         path.push(function_kind_to_filename(kind, ".s"));
-        save_assembly_to_file(arch, path, mem_buffer, HashMap::<usize, String>::new())
+        save_assembly_to_file(arch, path, mem_buffer)
     }
 }
 

@@ -1,9 +1,8 @@
 // Allow unused imports while developing
 #![allow(unused_imports, dead_code)]
 
-use crate::{compiler::SinglepassCompiler, machine::AssemblyComment};
+use crate::compiler::SinglepassCompiler;
 use std::{
-    collections::HashMap,
     fs::File,
     io::{self, Write},
     num::NonZero,
@@ -71,11 +70,10 @@ impl SinglepassCallbacks {
         module_hash: &Option<String>,
         arch: Architecture,
         mem_buffer: &[u8],
-        assembly_comments: HashMap<usize, AssemblyComment>,
     ) -> Result<(), wasmer_types::CompileError> {
         let mut path = self.base_path(module_hash);
         path.push(function_kind_to_filename(kind, ".s"));
-        save_assembly_to_file(arch, path, mem_buffer, assembly_comments)
+        save_assembly_to_file(arch, path, mem_buffer)
     }
 }
 

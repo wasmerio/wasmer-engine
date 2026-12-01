@@ -33,10 +33,7 @@ use crate::{
 type Assembler = VecAssembler<RiscvRelocation>;
 type Location = AbstractLocation<GPR, FPR>;
 
-use std::{
-    collections::HashMap,
-    ops::{Deref, DerefMut},
-};
+use std::ops::{Deref, DerefMut};
 /// The RISC-V assembler wrapper, providing FPU feature tracking and a dynasmrt assembler.
 pub struct AssemblerRiscv {
     /// Inner dynasm assembler.
@@ -2529,15 +2526,9 @@ impl Machine for MachineRiscv {
         self.emit_pop(Size::S64, location)
     }
 
-    fn assembler_finalize(
-        self,
-        assembly_comments: HashMap<usize, AssemblyComment>,
-    ) -> Result<FinalizedAssembly, CompileError> {
-        Ok(FinalizedAssembly {
-            body: self.assembler.finalize().map_err(|e| {
-                CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
-            })?,
-            assembly_comments,
+    fn assembler_finalize(self) -> Result<Vec<u8>, CompileError> {
+        self.assembler.finalize().map_err(|e| {
+            CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
         })
     }
 
