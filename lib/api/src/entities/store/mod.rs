@@ -228,9 +228,10 @@ impl Store {
     /// Cranelift, LLVM, and Singlepass emit polls at Wasm function entry and
     /// loop headers by default. `CompilerConfig::enable_host_interrupts(false)`
     /// disables these polls and avoids mapping a poll page for that module.
-    /// An interrupt cannot preempt straight-line Wasm, blocking
-    /// `memory.atomic.wait`, or a running host import. A suspended async call
-    /// can observe an interrupt on its next poll, even without Wasm polls.
+    /// An interrupt wakes a blocking `memory.atomic.wait`, even without Wasm
+    /// polls, but cannot preempt straight-line Wasm or a running host import.
+    /// A suspended async call can observe an interrupt on its next poll, even
+    /// without Wasm polls.
     #[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
     pub fn interrupter(&self) -> Interrupter {
         self.inner.objects.interrupter()

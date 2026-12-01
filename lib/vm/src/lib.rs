@@ -54,7 +54,7 @@ pub use crate::store::{InternalStoreHandle, MaybeInstanceOwned, StoreHandle, Sto
 pub use crate::table::{TableElement, VMTable};
 #[doc(hidden)]
 pub use crate::threadconditions::{
-    ExpectedValue, ThreadConditions, ThreadConditionsHandle, WaiterError,
+    ExpectedValue, ThreadConditions, ThreadConditionsHandle, Waiter, WaiterError,
 };
 pub use crate::trap::*;
 pub use crate::vmcontext::{

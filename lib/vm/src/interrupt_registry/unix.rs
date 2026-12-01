@@ -2,11 +2,12 @@ use std::sync::{Arc, LazyLock, OnceLock, Weak};
 
 use dashmap::{DashMap, Entry};
 use memmap2::{MmapMut, MmapRaw};
+use parking_lot::Mutex;
 use region::Protection;
 use wasmer_types::StoreId;
 
 use super::*;
-use crate::StoreObjects;
+use crate::{StoreObjects, Waiter};
 
 /// A stable poll address shared by all the instances in one store.
 #[derive(Debug, Default)]
@@ -56,10 +57,44 @@ impl InterruptPage {
     }
 }
 
+/// The `memory.atomic.wait` currently blocking a store, if any. A store runs
+/// on one thread and a wait cannot suspend, so there is at most one.
+#[derive(Debug, Default)]
+pub(crate) struct WaiterSlot(Mutex<Option<Arc<Waiter>>>);
+
+/// Clears the store's [`WaiterSlot`] when the wait ends.
+pub struct WaitRegistration {
+    slot: Arc<WaiterSlot>,
+}
+
+impl Drop for WaitRegistration {
+    fn drop(&mut self) {
+        self.slot.0.lock().take();
+    }
+}
+
+/// Publish `waiter` so that [`interrupt`] can wake it.
+///
+/// If the store is already interrupted, the waiter is interrupted right away
+/// and its wait ends without sleeping.
+pub fn register_waiter(objects: &StoreObjects, waiter: &Arc<Waiter>) -> WaitRegistration {
+    let slot = objects.interrupt_waiter.clone();
+    *slot.0.lock() = Some(Arc::clone(waiter));
+    // `interrupt` sets the flag before it reads the slot, and we read the flag
+    // after we fill it. The store's state lock orders the flag accesses, so
+    // either we see the flag here or `interrupt` sees our waiter. Don't hold
+    // the slot lock here: `interrupt` takes it while holding the state lock.
+    if is_interrupted(objects.id()) {
+        waiter.interrupt();
+    }
+    WaitRegistration { slot }
+}
+
 struct StoreInterruptState {
     /// A forgotten call can outlive its thread but cannot resume once it exits.
     thread: Weak<()>,
     page: Arc<InterruptPage>,
+    waiter: Arc<WaiterSlot>,
     interrupted: bool,
     /// Includes entries on suspended activations.
     installations: usize,
@@ -80,6 +115,7 @@ pub fn install(objects: &StoreObjects) -> Result<InterruptInstallGuard, InstallE
         .or_insert_with(|| StoreInterruptState {
             thread: THREAD_LIFETIME.with(Arc::downgrade),
             page: objects.interrupt_page.clone(),
+            waiter: objects.interrupt_waiter.clone(),
             interrupted: false,
             installations: 0,
         });
@@ -113,8 +149,9 @@ pub fn release_store(store_id: StoreId) {
     STORE_INTERRUPT_STATE.remove(&store_id);
 }
 
-/// Request an interrupt for all installed entries. New entries are also
-/// refused until the last installed entry exits.
+/// Request an interrupt for all installed entries, and wake a blocking
+/// `memory.atomic.wait`. New entries are also refused until the last installed
+/// entry exits.
 pub fn interrupt(store_id: StoreId) -> Result<(), InterruptError> {
     let mut state = STORE_INTERRUPT_STATE
         .get_mut(&store_id)
@@ -125,6 +162,10 @@ pub fn interrupt(store_id: StoreId) -> Result<(), InterruptError> {
     if !state.interrupted {
         state.page.set_readable(false)?;
         state.interrupted = true;
+    }
+    // A blocking `memory.atomic.wait` never reaches a poll, so wake it here.
+    if let Some(waiter) = state.waiter.0.lock().as_ref() {
+        waiter.interrupt();
     }
     Ok(())
 }

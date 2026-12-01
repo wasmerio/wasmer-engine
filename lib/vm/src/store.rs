@@ -56,6 +56,8 @@ pub struct StoreObjects {
     instances: Vec<VMInstance>,
     #[cfg(all(unix, not(feature = "baremetal")))]
     pub(crate) interrupt_page: Arc<crate::interrupt_registry::InterruptPage>,
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub(crate) interrupt_waiter: Arc<crate::interrupt_registry::WaiterSlot>,
     extern_objs: Vec<VMExternObj>,
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
@@ -86,6 +88,8 @@ impl StoreObjects {
             instances,
             #[cfg(all(unix, not(feature = "baremetal")))]
             interrupt_page: Arc::default(),
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            interrupt_waiter: Arc::default(),
             extern_objs,
             function_environments,
             exceptions,

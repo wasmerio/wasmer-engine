@@ -29,3 +29,14 @@ pub fn interrupt(_store_id: StoreId) -> Result<(), InterruptError> {
 pub fn is_interrupted(_store_id: StoreId) -> bool {
     false
 }
+
+/// Clears nothing: unsupported platforms do not track waits.
+pub struct WaitRegistration;
+
+/// On unsupported platforms waits cannot be interrupted.
+pub fn register_waiter(
+    _objects: &crate::StoreObjects,
+    _waiter: &std::sync::Arc<crate::Waiter>,
+) -> WaitRegistration {
+    WaitRegistration
+}
