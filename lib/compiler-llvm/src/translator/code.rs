@@ -2445,6 +2445,60 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
         }
     }
 
+    fn is_aarch64(&self) -> bool {
+        matches!(self.target_triple.architecture, Architecture::Aarch64(..))
+    }
+
+    // Splits an i8x16 vector into its low and high i8x8 halves.
+    fn split_i8x16(
+        &self,
+        v: VectorValue<'ctx>,
+    ) -> Result<(VectorValue<'ctx>, VectorValue<'ctx>), CompileError> {
+        let lo = VectorType::const_vector(&self.intrinsics.i32_consts[0..8]);
+        let hi = VectorType::const_vector(&self.intrinsics.i32_consts[8..16]);
+        let undef = v.get_type().get_undef();
+        Ok((
+            err!(self.builder.build_shuffle_vector(v, undef, lo, "")),
+            err!(self.builder.build_shuffle_vector(v, undef, hi, "")),
+        ))
+    }
+
+    // Pairwise i8 dot product with wrapping i16 lanes, lowered to
+    // SMULL + SMULL2 + ADDP on AArch64.
+    fn build_aarch64_dot_i8x16_i16x8(
+        &self,
+        a: VectorValue<'ctx>,
+        b: VectorValue<'ctx>,
+    ) -> Result<BasicValueEnum<'ctx>, CompileError> {
+        let (a_lo, a_hi) = self.split_i8x16(a)?;
+        let (b_lo, b_hi) = self.split_i8x16(b)?;
+        let lo = self
+            .build_call_with_param_attributes(
+                self.intrinsics.aarch64.smull_i16x8,
+                &[a_lo.into(), b_lo.into()],
+                "",
+            )?
+            .try_as_basic_value()
+            .unwrap_basic();
+        let hi = self
+            .build_call_with_param_attributes(
+                self.intrinsics.aarch64.smull_i16x8,
+                &[a_hi.into(), b_hi.into()],
+                "",
+            )?
+            .try_as_basic_value()
+            .unwrap_basic();
+        let res = self
+            .build_call_with_param_attributes(
+                self.intrinsics.aarch64.addp_i16x8,
+                &[lo.into(), hi.into()],
+                "",
+            )?
+            .try_as_basic_value()
+            .unwrap_basic();
+        Ok(res)
+    }
+
     fn finalize_minmax_result(
         &self,
         value: BasicValueEnum<'ctx>,
@@ -4296,6 +4350,24 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
                 self.state.push1(res);
             }
+            Operator::I16x8Q15MulrSatS | Operator::I16x8RelaxedQ15mulrS if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let (v1, _) = self.v128_into_i16x8(v1, i1)?;
+                let (v2, _) = self.v128_into_i16x8(v2, i2)?;
+                let res = self
+                    .build_call_with_param_attributes(
+                        self.intrinsics.aarch64.sqrdmulh_i16x8,
+                        &[v1.into(), v2.into()],
+                        "",
+                    )?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
             Operator::I16x8Q15MulrSatS | Operator::I16x8RelaxedQ15mulrS => {
                 let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
                 let (v1, _) = self.v128_into_i16x8(v1, i1)?;
@@ -4603,6 +4675,17 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
                 self.state.push1(res);
             }
+            Operator::I16x8RelaxedDotI8x16I7x16S if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let (v1, _) = self.v128_into_i8x16(v1, i1)?;
+                let (v2, _) = self.v128_into_i8x16(v2, i2)?;
+                let res = self.build_aarch64_dot_i8x16_i16x8(v1, v2)?;
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
             Operator::I16x8RelaxedDotI8x16I7x16S => {
                 let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
                 let (v1, _) = self.v128_into_i8x16(v1, i1)?;
@@ -4709,6 +4792,51 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     .build_call_with_param_attributes(
                         self.intrinsics.x86_64.pmaddwd128,
                         &[dot16.into(), ones.into()],
+                        "",
+                    )?
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_vector_value();
+                let res = err!(self.builder.build_int_add(dot32, acc, ""));
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
+            Operator::I32x4RelaxedDotI8x16I7x16AddS
+                if self.is_aarch64() && self.cpu_features.contains(CpuFeature::DOTPROD) =>
+            {
+                let ((v1, i1), (v2, i2), (acc, acc_info)) = self.state.pop3_extra()?;
+                let (v1, _) = self.v128_into_i8x16(v1, i1)?;
+                let (v2, _) = self.v128_into_i8x16(v2, i2)?;
+                let (acc, _) = self.v128_into_i32x4(acc, acc_info)?;
+                // SDOT computes exact 32-bit signed dot products of i8 quads.
+                let res = self
+                    .build_call_with_param_attributes(
+                        self.intrinsics.aarch64.sdot_i32x4,
+                        &[acc.into(), v1.into(), v2.into()],
+                        "",
+                    )?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
+            Operator::I32x4RelaxedDotI8x16I7x16AddS if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2), (acc, acc_info)) = self.state.pop3_extra()?;
+                let (v1, _) = self.v128_into_i8x16(v1, i1)?;
+                let (v2, _) = self.v128_into_i8x16(v2, i2)?;
+                let (acc, _) = self.v128_into_i32x4(acc, acc_info)?;
+                // SMULL + SMULL2 + ADDP (wrapping i16) + SADALP.
+                let dot16 = self.build_aarch64_dot_i8x16_i16x8(v1, v2)?;
+                let dot32 = self
+                    .build_call_with_param_attributes(
+                        self.intrinsics.aarch64.saddlp_i32x4,
+                        &[dot16.into()],
                         "",
                     )?
                     .try_as_basic_value()
@@ -6265,7 +6393,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
             }
             Operator::F32x4RelaxedMadd | Operator::F32x4RelaxedNmadd
-                if self.cpu_features.contains(CpuFeature::FMA) =>
+                if self.cpu_features.contains(CpuFeature::FMA) || self.is_aarch64() =>
             {
                 let ((v1, i1), (v2, i2), (v3, i3)) = self.state.pop3_extra()?;
                 let (v1, i1) = self.v128_into_f32x4(v1, i1)?;
@@ -6372,7 +6500,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
             }
             Operator::F64x2RelaxedMadd | Operator::F64x2RelaxedNmadd
-                if self.cpu_features.contains(CpuFeature::FMA) =>
+                if self.cpu_features.contains(CpuFeature::FMA) || self.is_aarch64() =>
             {
                 let ((v1, i1), (v2, i2), (v3, i3)) = self.state.pop3_extra()?;
                 let (v1, i1) = self.v128_into_f64x2(v1, i1)?;
@@ -6629,6 +6757,50 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let res = res.into_float_value();
 
                 self.state.push1_extra(res, ExtraInfo::pending_f64_nan());
+            }
+            Operator::F32x4RelaxedMin | Operator::F32x4RelaxedMax if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let (v1, i1) = self.v128_into_f32x4(v1, i1)?;
+                let (v2, i2) = self.v128_into_f32x4(v2, i2)?;
+                let intrinsic = match op {
+                    Operator::F32x4RelaxedMin => self.intrinsics.aarch64.fmin_f32x4,
+                    Operator::F32x4RelaxedMax => self.intrinsics.aarch64.fmax_f32x4,
+                    _ => unreachable!(),
+                };
+                let res = self
+                    .build_call_with_param_attributes(intrinsic, &[v1.into(), v2.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1_extra(
+                    res,
+                    ((i1.strip_pending() & i2.strip_pending())? | ExtraInfo::pending_f32_nan())?,
+                );
+            }
+            Operator::F64x2RelaxedMin | Operator::F64x2RelaxedMax if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let (v1, i1) = self.v128_into_f64x2(v1, i1)?;
+                let (v2, i2) = self.v128_into_f64x2(v2, i2)?;
+                let intrinsic = match op {
+                    Operator::F64x2RelaxedMin => self.intrinsics.aarch64.fmin_f64x2,
+                    Operator::F64x2RelaxedMax => self.intrinsics.aarch64.fmax_f64x2,
+                    _ => unreachable!(),
+                };
+                let res = self
+                    .build_call_with_param_attributes(intrinsic, &[v1.into(), v2.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1_extra(
+                    res,
+                    ((i1.strip_pending() & i2.strip_pending())? | ExtraInfo::pending_f64_nan())?,
+                );
             }
             Operator::F32x4RelaxedMin if self.cpu_features.contains(CpuFeature::SSE2) => {
                 let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
@@ -8992,6 +9164,76 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
                 self.state.push1(res);
             }
+            // FCVTZS/FCVTZU saturate out-of-range values and map NaN to 0,
+            // which matches the deterministic trunc_sat semantics exactly.
+            Operator::I32x4TruncSatF32x4S
+            | Operator::I32x4RelaxedTruncF32x4S
+            | Operator::I32x4TruncSatF32x4U
+            | Operator::I32x4RelaxedTruncF32x4U
+                if self.is_aarch64() =>
+            {
+                let (v, i) = self.state.pop1_extra()?;
+                let (v, _) = self.v128_into_f32x4(v, i)?;
+                let intrinsic = match op {
+                    Operator::I32x4TruncSatF32x4S | Operator::I32x4RelaxedTruncF32x4S => {
+                        self.intrinsics.aarch64.fcvtzs_i32x4_f32x4
+                    }
+                    Operator::I32x4TruncSatF32x4U | Operator::I32x4RelaxedTruncF32x4U => {
+                        self.intrinsics.aarch64.fcvtzu_i32x4_f32x4
+                    }
+                    _ => unreachable!(),
+                };
+                let res = self
+                    .build_call_with_param_attributes(intrinsic, &[v.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
+            Operator::I32x4TruncSatF64x2SZero
+            | Operator::I32x4RelaxedTruncF64x2SZero
+            | Operator::I32x4TruncSatF64x2UZero
+            | Operator::I32x4RelaxedTruncF64x2UZero
+                if self.is_aarch64() =>
+            {
+                let (v, i) = self.state.pop1_extra()?;
+                let (v, _) = self.v128_into_f64x2(v, i)?;
+                let (cvt, narrow) = match op {
+                    Operator::I32x4TruncSatF64x2SZero | Operator::I32x4RelaxedTruncF64x2SZero => (
+                        self.intrinsics.aarch64.fcvtzs_i64x2_f64x2,
+                        self.intrinsics.aarch64.sqxtn_i32x2,
+                    ),
+                    Operator::I32x4TruncSatF64x2UZero | Operator::I32x4RelaxedTruncF64x2UZero => (
+                        self.intrinsics.aarch64.fcvtzu_i64x2_f64x2,
+                        self.intrinsics.aarch64.uqxtn_i32x2,
+                    ),
+                    _ => unreachable!(),
+                };
+                let wide = self
+                    .build_call_with_param_attributes(cvt, &[v.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = self
+                    .build_call_with_param_attributes(narrow, &[wide.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_vector_value();
+                let zeros = res.get_type().const_zero();
+                let res = err!(self.builder.build_shuffle_vector(
+                    res,
+                    zeros,
+                    VectorType::const_vector(&self.intrinsics.i32_consts[0..4]),
+                    "",
+                ));
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
             Operator::I32x4RelaxedTruncF32x4S if self.cpu_features.contains(CpuFeature::SSE2) => {
                 let (v, i) = self.state.pop1_extra()?;
                 let (v, _) = self.v128_into_f32x4(v, i)?;
@@ -10340,6 +10582,29 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let res = self
                     .build_call_with_param_attributes(
                         self.intrinsics.x86_64.pshufb128,
+                        &[v1.into(), v2.into()],
+                        "",
+                    )?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
+            // TBL yields 0 for out-of-range indices, which matches the
+            // deterministic swizzle semantics exactly.
+            Operator::I8x16Swizzle | Operator::I8x16RelaxedSwizzle if self.is_aarch64() => {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let v1 = self.apply_pending_canonicalization(v1, i1)?;
+                let v2 = self.apply_pending_canonicalization(v2, i2)?;
+
+                let (v1, _) = self.v128_into_i8x16(v1, i1)?;
+                let (v2, _) = self.v128_into_i8x16(v2, i2)?;
+                let res = self
+                    .build_call_with_param_attributes(
+                        self.intrinsics.aarch64.tbl1_i8x16,
                         &[v1.into(), v2.into()],
                         "",
                     )?

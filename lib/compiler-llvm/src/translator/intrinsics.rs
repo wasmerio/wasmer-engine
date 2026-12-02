@@ -66,6 +66,27 @@ pub struct X86_64Intrinsics<'ctx> {
     pub cvttpd2udq128: FunctionValue<'ctx>,
 }
 
+/// Struct containing AArch64 NEON LLVM intrinsics.
+#[allow(dead_code)]
+pub struct AArch64Intrinsics<'ctx> {
+    pub tbl1_i8x16: FunctionValue<'ctx>,
+    pub sqrdmulh_i16x8: FunctionValue<'ctx>,
+    pub smull_i16x8: FunctionValue<'ctx>,
+    pub addp_i16x8: FunctionValue<'ctx>,
+    pub saddlp_i32x4: FunctionValue<'ctx>,
+    pub sdot_i32x4: FunctionValue<'ctx>,
+    pub fmin_f32x4: FunctionValue<'ctx>,
+    pub fmin_f64x2: FunctionValue<'ctx>,
+    pub fmax_f32x4: FunctionValue<'ctx>,
+    pub fmax_f64x2: FunctionValue<'ctx>,
+    pub fcvtzs_i32x4_f32x4: FunctionValue<'ctx>,
+    pub fcvtzu_i32x4_f32x4: FunctionValue<'ctx>,
+    pub fcvtzs_i64x2_f64x2: FunctionValue<'ctx>,
+    pub fcvtzu_i64x2_f64x2: FunctionValue<'ctx>,
+    pub sqxtn_i32x2: FunctionValue<'ctx>,
+    pub uqxtn_i32x2: FunctionValue<'ctx>,
+}
+
 /// Struct containing LLVM and VM intrinsics.
 #[allow(dead_code)]
 pub struct Intrinsics<'ctx> {
@@ -209,6 +230,7 @@ pub struct Intrinsics<'ctx> {
     pub ptr_ty: PointerType<'ctx>,
 
     pub x86_64: X86_64Intrinsics<'ctx>,
+    pub aarch64: AArch64Intrinsics<'ctx>,
 
     pub anyfunc_ty: StructType<'ctx>,
 
@@ -537,6 +559,20 @@ impl<'ctx> Intrinsics<'ctx> {
         let ret_i32x4_take_f64x2 = i32x4_ty.fn_type(&[f64x2_ty_basic_md], false);
         let ret_i32x4_take_f64x2_i32x4_i8 =
             i32x4_ty.fn_type(&[f64x2_ty_basic_md, i32x4_ty_basic_md, i8_ty.into()], false);
+
+        let i8x8_ty = i8_ty.vec_type(8);
+        let i32x2_ty = i32_ty.vec_type(2);
+        let i8x8_ty_basic_md: BasicMetadataTypeEnum = i8x8_ty.into();
+        let i64x2_ty_basic_md: BasicMetadataTypeEnum = i64x2_ty.into();
+        let ret_i16x8_take_i8x8_i8x8 =
+            i16x8_ty.fn_type(&[i8x8_ty_basic_md, i8x8_ty_basic_md], false);
+        let ret_i32x4_take_i16x8 = i32x4_ty.fn_type(&[i16x8_ty_basic_md], false);
+        let ret_i32x4_take_i32x4_i8x16_i8x16 = i32x4_ty.fn_type(
+            &[i32x4_ty_basic_md, i8x16_ty_basic_md, i8x16_ty_basic_md],
+            false,
+        );
+        let ret_i64x2_take_f64x2 = i64x2_ty.fn_type(&[f64x2_ty_basic_md], false);
+        let ret_i32x2_take_i64x2 = i32x2_ty.fn_type(&[i64x2_ty_basic_md], false);
 
         let add_function_with_attrs =
             |name: &str, ty: FunctionType<'ctx>, linkage: Option<Linkage>| -> FunctionValue<'ctx> {
@@ -1311,6 +1347,89 @@ impl<'ctx> Intrinsics<'ctx> {
             vmmemory_definition_current_length_element: 1,
 
             ptr_ty,
+
+            aarch64: AArch64Intrinsics {
+                tbl1_i8x16: add_function_with_attrs(
+                    "llvm.aarch64.neon.tbl1.v16i8",
+                    ret_i8x16_take_i8x16_i8x16,
+                    None,
+                ),
+                sqrdmulh_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqrdmulh.v8i16",
+                    ret_i16x8_take_i16x8_i16x8,
+                    None,
+                ),
+                smull_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.smull.v8i16",
+                    ret_i16x8_take_i8x8_i8x8,
+                    None,
+                ),
+                addp_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.addp.v8i16",
+                    ret_i16x8_take_i16x8_i16x8,
+                    None,
+                ),
+                saddlp_i32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.saddlp.v4i32.v8i16",
+                    ret_i32x4_take_i16x8,
+                    None,
+                ),
+                sdot_i32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.sdot.v4i32.v16i8",
+                    ret_i32x4_take_i32x4_i8x16_i8x16,
+                    None,
+                ),
+                fmin_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.v4f32",
+                    ret_f32x4_take_f32x4_f32x4,
+                    None,
+                ),
+                fmin_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.v2f64",
+                    ret_f64x2_take_f64x2_f64x2,
+                    None,
+                ),
+                fmax_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.v4f32",
+                    ret_f32x4_take_f32x4_f32x4,
+                    None,
+                ),
+                fmax_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.v2f64",
+                    ret_f64x2_take_f64x2_f64x2,
+                    None,
+                ),
+                fcvtzs_i32x4_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzs.v4i32.v4f32",
+                    ret_i32x4_take_f32x4,
+                    None,
+                ),
+                fcvtzu_i32x4_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzu.v4i32.v4f32",
+                    ret_i32x4_take_f32x4,
+                    None,
+                ),
+                fcvtzs_i64x2_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzs.v2i64.v2f64",
+                    ret_i64x2_take_f64x2,
+                    None,
+                ),
+                fcvtzu_i64x2_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzu.v2i64.v2f64",
+                    ret_i64x2_take_f64x2,
+                    None,
+                ),
+                sqxtn_i32x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtn.v2i32",
+                    ret_i32x2_take_i64x2,
+                    None,
+                ),
+                uqxtn_i32x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.uqxtn.v2i32",
+                    ret_i32x2_take_i64x2,
+                    None,
+                ),
+            },
 
             x86_64: X86_64Intrinsics {
                 pshufb128: add_function_with_attrs(
