@@ -877,13 +877,21 @@ pub unsafe fn resume_panic(payload: Box<dyn Any + Send>) -> ! {
 /// # Safety
 ///
 /// Highly unsafe since `closure` won't have any dtors run.
-pub unsafe fn catch_traps<F, R: 'static>(
+///
+/// The closure runs to completion, or is abandoned, before this returns, so
+/// it may borrow from the caller.
+//
+// Always inlined: the switch to the Wasm stack makes this save every
+// callee-saved register, and a caller that is not inlined into saves them
+// again; the result would also come back through memory.
+#[inline(always)]
+pub unsafe fn catch_traps<F, R>(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     config: &VMConfig,
     closure: F,
 ) -> Result<R, Trap>
 where
-    F: FnOnce() -> R + 'static,
+    F: FnOnce() -> R,
 {
     let stack_size = config
         .wasm_stack_size
@@ -1423,7 +1431,7 @@ unsafe fn unwind_with(reason: UnwindReason) -> ! {
 // Always inlined, so that the closure is read where its caller wrote it (see
 // `EntryJob`).
 #[inline(always)]
-fn on_wasm_stack<F: FnOnce() -> T + 'static, T: 'static>(
+fn on_wasm_stack<F: FnOnce() -> T, T>(
     stack_size: usize,
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     f: F,

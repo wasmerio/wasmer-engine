@@ -485,3 +485,142 @@ fn dynamic_host_function_with_env(config: crate::Config) -> anyhow::Result<()> {
 
     Ok(())
 }
+
+/// Twenty arguments of every scalar type, interleaved, so that some integers
+/// and some floats are passed on the stack on every target, packed by size on
+/// Apple AArch64. Each argument gets its own power-of-two weight, so a
+/// misplaced one changes the sum.
+#[compiler_test(typed_functions)]
+fn typed_function_passes_mixed_stack_arguments(config: crate::Config) -> anyhow::Result<()> {
+    let mut store = config.store();
+    let types = ["i32", "f32", "i64", "f64"];
+    let params = (0..20).map(|k| types[k % 4]).collect::<Vec<_>>().join(" ");
+    let terms = (0..20)
+        .map(|k| {
+            let value = match types[k % 4] {
+                "i32" => format!("(f64.convert_i32_s (local.get {k}))"),
+                "i64" => format!("(f64.convert_i64_s (local.get {k}))"),
+                "f32" => format!("(f64.promote_f32 (local.get {k}))"),
+                _ => format!("(local.get {k})"),
+            };
+            format!("(f64.mul {value} (f64.const {}))", 1u64 << k)
+        })
+        .fold(String::from("(f64.const 0)"), |acc, term| {
+            format!("(f64.add {acc} {term})")
+        });
+    let wat = format!(r#"(module (func (export "sum") (param {params}) (result f64) {terms}))"#);
+    let module = Module::new(&store, wat)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    #[allow(clippy::type_complexity)]
+    let sum: TypedFunction<
+        (
+            i32,
+            f32,
+            i64,
+            f64,
+            i32,
+            f32,
+            i64,
+            f64,
+            i32,
+            f32,
+            i64,
+            f64,
+            i32,
+            f32,
+            i64,
+            f64,
+            i32,
+            f32,
+            i64,
+            f64,
+        ),
+        f64,
+    > = instance.exports.get_typed_function(&store, "sum")?;
+    let value = |k: usize| k as f64 + if k % 2 == 1 { 1.5 } else { 1.0 };
+    let expected = (0..20).fold(0.0, |acc, k| acc + value(k) * (1u64 << k) as f64);
+    let result = sum.call(
+        &mut store, 1, 2.5, 3, 4.5, 5, 6.5, 7, 8.5, 9, 10.5, 11, 12.5, 13, 14.5, 15, 16.5, 17,
+        18.5, 19, 20.5,
+    )?;
+    assert_eq!(result, expected);
+    Ok(())
+}
+
+/// Each type a typed call can return in a register, going in and coming back
+/// unchanged, and a trap that leaves the function callable.
+#[compiler_test(typed_functions)]
+fn typed_function_round_trips_each_type(config: crate::Config) -> anyhow::Result<()> {
+    let mut store = config.store();
+    let wat = r#"(module
+        (global $g (export "g") (mut i32) (i32.const 0))
+        (func (export "set") (global.set $g (i32.const 7)))
+        (func (export "i32") (param i32) (result i32) (local.get 0))
+        (func (export "i64") (param i64) (result i64) (local.get 0))
+        (func (export "f32") (param f32) (result f32) (local.get 0))
+        (func (export "f64") (param f64) (result f64) (local.get 0))
+        (func (export "externref") (param externref) (result externref) (local.get 0))
+        (func (export "funcref") (param funcref) (result funcref) (local.get 0))
+        (func (export "div") (param i32 i32) (result i32)
+            (i32.div_u (local.get 0) (local.get 1))))"#;
+    let module = Module::new(&store, wat)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let exports = &instance.exports;
+
+    let set: TypedFunction<(), ()> = exports.get_typed_function(&store, "set")?;
+    set.call(&mut store)?;
+    assert_eq!(exports.get_global("g")?.get(&mut store), Value::I32(7));
+
+    let i32_: TypedFunction<i32, i32> = exports.get_typed_function(&store, "i32")?;
+    assert_eq!(i32_.call(&mut store, -5)?, -5);
+    let i64_: TypedFunction<i64, i64> = exports.get_typed_function(&store, "i64")?;
+    assert_eq!(i64_.call(&mut store, -1 << 40)?, -1 << 40);
+    let f32_: TypedFunction<f32, f32> = exports.get_typed_function(&store, "f32")?;
+    assert_eq!(f32_.call(&mut store, 1.25)?, 1.25);
+    let f64_: TypedFunction<f64, f64> = exports.get_typed_function(&store, "f64")?;
+    assert_eq!(f64_.call(&mut store, -2.5)?, -2.5);
+
+    let externref: TypedFunction<Option<ExternRef>, Option<ExternRef>> =
+        exports.get_typed_function(&store, "externref")?;
+    let value = ExternRef::new(&mut store, 42usize);
+    let back = externref.call(&mut store, Some(value))?.unwrap();
+    assert_eq!(back.downcast::<usize>(&store), Some(&42));
+    assert!(externref.call(&mut store, None)?.is_none());
+
+    let funcref: TypedFunction<Option<Function>, Option<Function>> =
+        exports.get_typed_function(&store, "funcref")?;
+    let set_function = exports.get_function("set")?.clone();
+    let back = funcref.call(&mut store, Some(set_function))?.unwrap();
+    let back: TypedFunction<(), ()> = back.typed(&store)?;
+    back.call(&mut store)?;
+    assert!(funcref.call(&mut store, None)?.is_none());
+
+    let div: TypedFunction<(i32, i32), i32> = exports.get_typed_function(&store, "div")?;
+    let error = div.call(&mut store, 1, 0).unwrap_err();
+    assert_eq!(
+        error.to_trap(),
+        Some(wasmer_types::TrapCode::IntegerDivisionByZero)
+    );
+    assert_eq!(div.call(&mut store, 9, 3)?, 3);
+    Ok(())
+}
+
+/// A module with a memory, which LLVM passes to its functions in a hidden
+/// argument: typed calls into it take the call trampoline.
+#[compiler_test(typed_functions)]
+fn typed_function_calls_into_module_with_memory(config: crate::Config) -> anyhow::Result<()> {
+    let mut store = config.store();
+    let wat = r#"(module
+        (memory 1)
+        (func (export "store") (param i32 i64) (i64.store (local.get 0) (local.get 1)))
+        (func (export "load") (param i32) (result i64) (i64.load (local.get 0))))"#;
+    let module = Module::new(&store, wat)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let store_: TypedFunction<(i32, i64), ()> =
+        instance.exports.get_typed_function(&store, "store")?;
+    let load: TypedFunction<i32, i64> = instance.exports.get_typed_function(&store, "load")?;
+    store_.call(&mut store, 16, 0x0123_4567_89ab_cdef)?;
+    assert_eq!(load.call(&mut store, 16)?, 0x0123_4567_89ab_cdef);
+    assert!(load.call(&mut store, 65536).is_err());
+    Ok(())
+}

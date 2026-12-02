@@ -313,7 +313,7 @@ harness = false
 [[bench]]
 name = "typed_call"
 harness = false
-required-features = ["singlepass"]
+required-features = ["wat"]
 
 [[bench]]
 name = "call_paths"

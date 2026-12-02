@@ -37,6 +37,8 @@ pub use wasmer_types::TrapCode;
 /// # Safety
 ///
 /// All pointer arguments must be valid for the duration of the call.
+// Inlined into callers along with `catch_traps` (see there).
+#[inline]
 pub unsafe fn wasmer_call_trampoline(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     config: &VMConfig,

@@ -156,13 +156,13 @@ pub fn host_call_in_place() -> Option<HostCallInPlace> {
 ///
 /// The closure must not rely on its destructor running if a trap is raised;
 /// the unwinder's non-local exit skips all destructors above its landing site.
-pub unsafe fn catch_traps<F, R: 'static>(
+pub unsafe fn catch_traps<F, R>(
     _trap_handler: Option<*const TrapHandlerFn<'static>>,
     _config: &VMConfig,
     closure: F,
 ) -> Result<R, Trap>
 where
-    F: FnOnce() -> R + 'static,
+    F: FnOnce() -> R,
 {
     Ok(closure())
 }
