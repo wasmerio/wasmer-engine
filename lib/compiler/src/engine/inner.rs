@@ -15,7 +15,7 @@ use wasmer_types::{CompileError, target::Target};
 
 #[cfg(not(target_arch = "wasm32"))]
 use shared_buffer::OwnedBuffer;
-#[cfg(not(target_arch = "wasm32"))]
+#[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
 use std::ffi::c_void;
 #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
 use std::io::Write;
@@ -23,15 +23,15 @@ use std::io::Write;
 use std::io::{Read, Seek};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
+#[cfg(not(target_arch = "wasm32"))]
+use wasmer_types::{DeserializeError, FunctionType, SignatureHash};
 #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
-use wasmer_types::ModuleInfo;
-#[cfg(not(target_arch = "wasm32"))]
-use wasmer_types::{
-    DeserializeError, FunctionType, LocalFunctionIndex, SignatureHash, entity::PrimaryMap,
-};
+use wasmer_types::{LocalFunctionIndex, ModuleInfo, entity::PrimaryMap};
 
+#[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
+use crate::FunctionExtent;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Artifact, BaseTunables, FunctionExtent, Tunables};
+use crate::{Artifact, BaseTunables, Tunables};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_vm::{SignatureRegistry, VMSignatureHash};
@@ -544,7 +544,6 @@ impl EngineInner {
         Ok(())
     }
 
-    /// Register DWARF-type exception handling information associated with the code.
     /// Shared signature registry.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn signatures(&self) -> &SignatureRegistry {
