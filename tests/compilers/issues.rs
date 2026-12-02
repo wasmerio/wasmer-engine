@@ -468,7 +468,7 @@ fn large_number_local(mut config: crate::Config) -> Result<()> {
 ///
 /// https://github.com/wasmerio/wasmer/issues/4519
 fn issue_4519(mut config: crate::Config) -> Result<()> {
-    let wasm = include_bytes!("./data/4519_singlepass_panic.wasm");
+    let wasm = include_bytes!("../../wasmer-test-files/compilers/data/4519_singlepass_panic.wasm");
 
     let mut store = config.store();
     let module = Module::new(&store, wasm)?;
@@ -872,7 +872,7 @@ fn compiler_debug_dir_test(mut config: crate::Config) {
     compiler_config.callbacks(Some(LLVMCallbacks::new(temp.path().to_path_buf()).unwrap()));
     let mut store = Store::new(EngineBuilder::new(compiler_config));
 
-    let mut wat = include_str!("../wast/wasmer/fac.wast").to_string();
+    let mut wat = include_str!("../../wasmer-test-files/compilers/data/fac.wast").to_string();
     wat.truncate(
         wat.find("(assert_return")
             .expect("assert expected in the test"),
