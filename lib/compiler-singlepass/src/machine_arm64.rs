@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use dynasmrt::{VecAssembler, aarch64::Aarch64Relocation};
 use fixedbitset::FixedBitSet;
 #[cfg(feature = "unwind")]
@@ -2167,15 +2165,9 @@ impl Machine for MachineARM64 {
         self.emit_pop(Size::S64, location)
     }
 
-    fn assembler_finalize(
-        self,
-        assembly_comments: HashMap<usize, AssemblyComment>,
-    ) -> Result<FinalizedAssembly, CompileError> {
-        Ok(FinalizedAssembly {
-            body: self.assembler.finalize().map_err(|e| {
-                CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
-            })?,
-            assembly_comments,
+    fn assembler_finalize(self) -> Result<Vec<u8>, CompileError> {
+        self.assembler.finalize().map_err(|e| {
+            CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
         })
     }
 

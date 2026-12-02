@@ -16,10 +16,7 @@ use object::{
     RelocationEncoding, RelocationFlags, RelocationKind,
     write::{Relocation, SymbolId},
 };
-use std::{
-    collections::HashMap,
-    ops::{Deref, DerefMut},
-};
+use std::ops::{Deref, DerefMut};
 use wasmer_compiler::{
     types::{address_map::InstructionAddressMap, function::Compilation},
     wasmparser::MemArg,
@@ -2547,15 +2544,9 @@ impl Machine for MachineX86_64 {
         self.assembler.emit_pop(Size::S64, location)
     }
 
-    fn assembler_finalize(
-        self,
-        assembly_comments: HashMap<usize, AssemblyComment>,
-    ) -> Result<FinalizedAssembly, CompileError> {
-        Ok(FinalizedAssembly {
-            body: self.assembler.finalize().map_err(|e| {
-                CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
-            })?,
-            assembly_comments,
+    fn assembler_finalize(self) -> Result<Vec<u8>, CompileError> {
+        self.assembler.finalize().map_err(|e| {
+            CompileError::Codegen(format!("Assembler failed finalization with: {e:?}"))
         })
     }
 

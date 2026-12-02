@@ -1,7 +1,6 @@
 //! A common functionality used among various compilers.
 
-use core::fmt::Display;
-use std::{collections::HashMap, path::PathBuf};
+use std::path::PathBuf;
 
 #[cfg(not(target_arch = "wasm32"))]
 use std::process::{Command, Stdio};
@@ -138,52 +137,18 @@ impl CompiledFunctionExt for CompiledKind {
     }
 }
 
-/// Saves disassembled assembly code to a file with optional comments at specific offsets.
+/// Saves disassembled assembly code to a file.
 ///
 /// This function takes raw machine code bytes, disassembles them using `objdump`, and writes
-/// the annotated assembly to a file in the specified debug directory.
+/// the output to a file in the specified debug directory.
 #[cfg(not(target_arch = "wasm32"))]
-pub fn save_assembly_to_file<C: Display>(
+pub fn save_assembly_to_file(
     arch: Architecture,
     path: PathBuf,
     body: &[u8],
-    assembly_comments: HashMap<usize, C>,
 ) -> Result<(), CompileError> {
-    use std::{fs::File, io::Write};
+    use std::io::Write;
     use which::which;
-
-    #[derive(Debug)]
-    struct DecodedInsn<'a> {
-        offset: usize,
-        insn: &'a str,
-    }
-
-    fn parse_instructions(content: &str) -> Result<Vec<DecodedInsn<'_>>, CompileError> {
-        content
-            .lines()
-            .map(|line| line.trim())
-            .skip_while(|l| !l.starts_with("0000000000000000"))
-            .skip(1)
-            .filter(|line| line.trim() != "...")
-            .map(|line| -> Result<DecodedInsn<'_>, CompileError> {
-                let (offset, insn_part) = line.split_once(':').ok_or(CompileError::Codegen(
-                    format!("cannot parse objdump line: '{line}'"),
-                ))?;
-                // instruction content can be empty
-                let insn = insn_part
-                    .trim()
-                    .split_once('\t')
-                    .map_or("", |(_data, insn)| insn)
-                    .trim();
-                Ok(DecodedInsn {
-                    offset: usize::from_str_radix(offset, 16).map_err(|err| {
-                        CompileError::Codegen(format!("hex number expected: {err}"))
-                    })?,
-                    insn,
-                })
-            })
-            .collect()
-    }
 
     // Note objdump cannot read from stdin.
     let mut tmpfile = NamedTempFile::new()
@@ -232,41 +197,22 @@ pub fn save_assembly_to_file<C: Display>(
     let output = command
         .wait_with_output()
         .map_err(|err| CompileError::Codegen(format!("failed to read stdout: {err}")))?;
-    let content = String::from_utf8_lossy(&output.stdout);
 
-    let parsed_instructions = parse_instructions(content.as_ref())?;
-
-    let mut file = File::create(path).map_err(|err| {
-        CompileError::Codegen(format!("debug object file creation failed: {err}"))
-    })?;
-
-    // Dump the instruction annotated with the comments.
-    for insn in parsed_instructions {
-        if let Some(comment) = assembly_comments.get(&insn.offset) {
-            file.write_all(format!("      \t\t;; {comment}\n").as_bytes())
-                .map_err(|err| {
-                    CompileError::Codegen(format!("cannot write content to object file: {err}"))
-                })?;
-        }
-        file.write_all(format!("{:6x}:\t\t{}\n", insn.offset, insn.insn).as_bytes())
-            .map_err(|err| {
-                CompileError::Codegen(format!("cannot write content to object file: {err}"))
-            })?;
-    }
+    std::fs::write(path, &output.stdout)
+        .map_err(|err| CompileError::Codegen(format!("cannot write assembly dump file: {err}")))?;
 
     Ok(())
 }
 
-/// Saves disassembled assembly code to a file with optional comments at specific offsets.
+/// Saves disassembled assembly code to a file.
 ///
 /// This function takes raw machine code bytes, disassembles them using `objdump`, and writes
-/// the annotated assembly to a file in the specified debug directory.
+/// the output to a file in the specified debug directory.
 #[cfg(target_arch = "wasm32")]
-pub fn save_assembly_to_file<C: Display>(
+pub fn save_assembly_to_file(
     _arch: Architecture,
     _path: PathBuf,
     _body: &[u8],
-    _assembly_comments: HashMap<usize, C>,
 ) -> Result<(), CompileError> {
     Ok(())
 }
