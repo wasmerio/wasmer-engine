@@ -15,8 +15,8 @@ use std::{
 use anyhow::Result;
 use futures::task::noop_waker;
 use wasmer_engine::{
-    AsyncEnv, Function, FunctionEnv, FunctionEnvMut, Instance, Interrupter, Module, RuntimeError,
-    Store, Value, imports,
+    AsyncEnv, Deferred, Function, FunctionEnv, FunctionEnvMut, Instance, Interrupter, Module,
+    RuntimeError, Store, Value, imports,
 };
 use wasmer_vm::{TrapCode, interrupt_registry};
 
@@ -398,6 +398,68 @@ fn an_async_call_nested_after_an_interrupt_is_interrupted() -> Result<()> {
         env.as_ref(&store).nested,
         Some(Err(Some(TrapCode::HostInterrupt)))
     );
+    Ok(())
+}
+
+/// Sets its flag when it is dropped.
+struct SetOnDrop(std::rc::Rc<std::cell::Cell<bool>>);
+
+impl Drop for SetOnDrop {
+    fn drop(&mut self) {
+        self.0.set(true);
+    }
+}
+
+/// A function that returns `Deferred` interrupts its store. Its call ends
+/// with the interrupt whatever it gives: its results, which are checked as a
+/// sync host function's are; a future that is ready when polled, which is
+/// checked as an `async` host function's is; or a future that waits, which
+/// the call drops.
+#[test]
+fn an_interrupt_raised_in_a_deferred_function_ends_its_call() -> Result<()> {
+    for gives in ["results", "a ready future", "a future that waits"] {
+        for synchronously in [true, false] {
+            if synchronously && gives == "a future that waits" {
+                // Traps with `YieldOutsideAsyncContext` instead: the guest
+                // cannot wait.
+                continue;
+            }
+            let dropped = std::rc::Rc::new(std::cell::Cell::new(false));
+            let (mut store, _env, run) = relaying_guest(|store, env| {
+                let dropped = dropped.clone();
+                Function::new_typed_async(
+                    store,
+                    env,
+                    move |cx: &mut AsyncEnv<Relay>| -> Deferred<()> {
+                        cx.with(|env| env.data().interrupter.interrupt());
+                        match gives {
+                            "results" => Deferred::ready(()),
+                            "a ready future" => Deferred::pending(async {}),
+                            _ => {
+                                let held = SetOnDrop(dropped.clone());
+                                Deferred::pending(async move {
+                                    let _held = held;
+                                    std::future::pending::<()>().await;
+                                })
+                            }
+                        }
+                    },
+                )
+            })?;
+            let result = if synchronously {
+                run.call(&mut store, &[])
+            } else {
+                futures::executor::block_on(run.call_async(&mut store, &[]))
+            };
+            let what = format!("{gives}, synchronously: {synchronously}");
+            assert_eq!(
+                result.unwrap_err().to_trap(),
+                Some(TrapCode::HostInterrupt),
+                "{what}"
+            );
+            assert_eq!(dropped.get(), gives == "a future that waits", "{what}");
+        }
+    }
     Ok(())
 }
 

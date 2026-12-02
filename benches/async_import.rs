@@ -1,5 +1,6 @@
 //! Compares a guest's calls of a sync typed import with its calls of an async
-//! typed import that is ready at once.
+//! typed import that is ready at once, and of one that returns
+//! `Deferred::ready`.
 //!
 //! The guest calls the import `IMPORT_CALLS` times in a loop and drops each
 //! result, so an iteration costs little more than the import calls. How an
@@ -7,8 +8,9 @@
 //! is measured under both entries:
 //!
 //! * `call`: the import's future is polled in place.
-//! * `call_async`: the guest runs on a coroutine, which suspends for the
-//!   caller to poll the import's future, and is then resumed.
+//! * `call_async`: the guest runs on a Wasm stack of its own. The import
+//!   polls its future in place too, and would suspend the guest only if the
+//!   future were pending.
 //!
 //! Run it with at least one compiler:
 //!
@@ -26,8 +28,8 @@ use criterion::{
     BenchmarkGroup, Criterion, Throughput, criterion_group, criterion_main, measurement::WallTime,
 };
 use wasmer_engine::{
-    AsyncEnv, Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store, TypedFunction,
-    imports,
+    AsyncEnv, Deferred, Function, FunctionEnv, FunctionEnvMut, Instance, Module, Store,
+    TypedFunction, imports,
 };
 
 const IMPORT_CALLS: u32 = 10_000;
@@ -60,6 +62,7 @@ const COMPILERS: &[(&str, NewStore)] = &[
 enum Import {
     Sync,
     Async,
+    Deferred,
 }
 
 /// Instantiates the guest with its import, and returns its `run` export.
@@ -76,6 +79,11 @@ fn guest(store: &mut Store, import: Import) -> TypedFunction<u32, ()> {
             store,
             &env,
             async |_cx: &mut AsyncEnv<()>, value: i32| -> i32 { value },
+        ),
+        Import::Deferred => Function::new_typed_async(
+            store,
+            &env,
+            |_cx: &mut AsyncEnv<()>, value: i32| -> Deferred<i32> { Deferred::ready(value) },
         ),
     };
     let imports = imports! { "host" => { "identity" => identity } };
@@ -114,6 +122,7 @@ fn run_benchmarks(c: &mut Criterion) {
         group.throughput(Throughput::Elements(u64::from(IMPORT_CALLS)));
         bench_import(new_store(), Import::Sync, "sync_import", &mut group);
         bench_import(new_store(), Import::Async, "async_import", &mut group);
+        bench_import(new_store(), Import::Deferred, "deferred_import", &mut group);
         group.finish();
     }
 }
