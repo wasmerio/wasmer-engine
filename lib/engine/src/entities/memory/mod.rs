@@ -156,11 +156,6 @@ impl Memory {
         self.0.grow_at_least(store, min_size)
     }
 
-    /// Resets the memory back to zero length
-    pub fn reset(&self, store: &mut impl AsStoreMut) -> Result<(), MemoryError> {
-        self.0.reset(store)
-    }
-
     /// Attempts to duplicate shared memory in a new store with a byte-for-byte copy.
     /// Returns [`MemoryError::MemoryNotShared`] for non-shared memory.
     ///
