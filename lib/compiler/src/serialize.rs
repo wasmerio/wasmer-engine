@@ -1,6 +1,7 @@
 //! Serialization of compilation metadata embedded in native artifacts.
 
 use crate::types::module::{ArchivedCompileModuleInfo, CompileModuleInfo};
+use std::sync::Arc;
 use wasmer_types::{DeserializeError, SerializeError};
 
 impl CompileModuleInfo {
@@ -50,7 +51,10 @@ impl CompileModuleInfo {
     pub fn deserialize_from_archive(
         archived: &ArchivedCompileModuleInfo,
     ) -> Result<Self, DeserializeError> {
-        rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
-            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
+        let mut info: Self = rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
+            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
+        // The archive holds the segments themselves, not their number.
+        Arc::make_mut(&mut info.module).num_active_data_segments = info.data_initializers.len();
+        Ok(info)
     }
 }

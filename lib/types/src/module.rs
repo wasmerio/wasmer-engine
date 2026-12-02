@@ -154,7 +154,9 @@ pub struct ModuleInfo {
     /// per instance.
     pub passive_data: BTreeMap<DataIndex, Arc<[u8]>>,
 
-    /// WebAssembly global initializers.
+    /// WebAssembly global initializers: one for every global the module
+    /// defines. A backend whose host compiles the module leaves this empty
+    /// when one of them is outside what [`GlobalInit`] expresses.
     pub global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
 
     /// WebAssembly function names.
@@ -204,6 +206,12 @@ pub struct ModuleInfo {
 
     /// Number of imported globals in the module.
     pub num_imported_globals: usize,
+
+    /// Number of active data segments in the module. Their bytes are not
+    /// kept here: a compiled artifact holds them as its data initializers,
+    /// and restores this number from them when it is read back, so it is not
+    /// part of the serialized info.
+    pub num_active_data_segments: usize,
 }
 
 /// Mirror version of ModuleInfo that can derive rkyv traits
@@ -298,6 +306,8 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
             num_imported_tags: it.num_imported_tags,
             num_imported_memories: it.num_imported_memories,
             num_imported_globals: it.num_imported_globals,
+            // Not archived: `CompileModuleInfo` restores it from its data initializers.
+            num_active_data_segments: 0,
         }
     }
 }
@@ -365,6 +375,7 @@ impl PartialEq for ModuleInfo {
             && self.num_imported_tags == other.num_imported_tags
             && self.num_imported_memories == other.num_imported_memories
             && self.num_imported_globals == other.num_imported_globals
+            && self.num_active_data_segments == other.num_active_data_segments
     }
 }
 
