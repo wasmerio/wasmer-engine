@@ -6712,6 +6712,39 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 );
                 self.state.push1(bits);
             }
+            // NEON FMIN/FMAX implement IEEE 754-2019 minimum/maximum (NaN
+            // propagation, -0 < +0), which matches the Wasm semantics.
+            Operator::F32Min | Operator::F32Max | Operator::F64Min | Operator::F64Max
+                if self.is_aarch64() =>
+            {
+                let ((lhs, lhs_info), (rhs, rhs_info)) = self.state.pop2_extra()?;
+                let lhs = self.apply_pending_canonicalization(lhs, lhs_info)?;
+                let rhs = self.apply_pending_canonicalization(rhs, rhs_info)?;
+                let (intrinsic, info) = match op {
+                    Operator::F32Min => (
+                        self.intrinsics.aarch64.fmin_f32,
+                        ExtraInfo::pending_f32_nan(),
+                    ),
+                    Operator::F32Max => (
+                        self.intrinsics.aarch64.fmax_f32,
+                        ExtraInfo::pending_f32_nan(),
+                    ),
+                    Operator::F64Min => (
+                        self.intrinsics.aarch64.fmin_f64,
+                        ExtraInfo::pending_f64_nan(),
+                    ),
+                    Operator::F64Max => (
+                        self.intrinsics.aarch64.fmax_f64,
+                        ExtraInfo::pending_f64_nan(),
+                    ),
+                    _ => unreachable!(),
+                };
+                let res = self
+                    .build_call_with_param_attributes(intrinsic, &[lhs.into(), rhs.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic();
+                self.state.push1_extra(res, info);
+            }
             Operator::F32Min => {
                 let ((lhs, lhs_info), (rhs, rhs_info)) = self.state.pop2_extra()?;
                 let lhs = self
@@ -6758,13 +6791,24 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
 
                 self.state.push1_extra(res, ExtraInfo::pending_f64_nan());
             }
-            Operator::F32x4RelaxedMin | Operator::F32x4RelaxedMax if self.is_aarch64() => {
+            // NEON FMIN/FMAX implement IEEE 754-2019 minimum/maximum (NaN
+            // propagation, -0 < +0), which matches the Wasm semantics.
+            Operator::F32x4Min
+            | Operator::F32x4Max
+            | Operator::F32x4RelaxedMin
+            | Operator::F32x4RelaxedMax
+                if self.is_aarch64() =>
+            {
                 let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
                 let (v1, i1) = self.v128_into_f32x4(v1, i1)?;
                 let (v2, i2) = self.v128_into_f32x4(v2, i2)?;
                 let intrinsic = match op {
-                    Operator::F32x4RelaxedMin => self.intrinsics.aarch64.fmin_f32x4,
-                    Operator::F32x4RelaxedMax => self.intrinsics.aarch64.fmax_f32x4,
+                    Operator::F32x4Min | Operator::F32x4RelaxedMin => {
+                        self.intrinsics.aarch64.fmin_f32x4
+                    }
+                    Operator::F32x4Max | Operator::F32x4RelaxedMax => {
+                        self.intrinsics.aarch64.fmax_f32x4
+                    }
                     _ => unreachable!(),
                 };
                 let res = self
@@ -6780,13 +6824,22 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ((i1.strip_pending() & i2.strip_pending())? | ExtraInfo::pending_f32_nan())?,
                 );
             }
-            Operator::F64x2RelaxedMin | Operator::F64x2RelaxedMax if self.is_aarch64() => {
+            Operator::F64x2Min
+            | Operator::F64x2Max
+            | Operator::F64x2RelaxedMin
+            | Operator::F64x2RelaxedMax
+                if self.is_aarch64() =>
+            {
                 let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
                 let (v1, i1) = self.v128_into_f64x2(v1, i1)?;
                 let (v2, i2) = self.v128_into_f64x2(v2, i2)?;
                 let intrinsic = match op {
-                    Operator::F64x2RelaxedMin => self.intrinsics.aarch64.fmin_f64x2,
-                    Operator::F64x2RelaxedMax => self.intrinsics.aarch64.fmax_f64x2,
+                    Operator::F64x2Min | Operator::F64x2RelaxedMin => {
+                        self.intrinsics.aarch64.fmin_f64x2
+                    }
+                    Operator::F64x2Max | Operator::F64x2RelaxedMax => {
+                        self.intrinsics.aarch64.fmax_f64x2
+                    }
                     _ => unreachable!(),
                 };
                 let res = self
@@ -8876,6 +8929,57 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     "",
                 ));
                 let res = err!(extend(self, low));
+                let res = err!(
+                    self.builder
+                        .build_bit_cast(res, self.intrinsics.i128_ty, "")
+                );
+                self.state.push1(res);
+            }
+            // SQXTN/SQXTUN saturate exactly like the Wasm narrow instructions.
+            Operator::I8x16NarrowI16x8S
+            | Operator::I8x16NarrowI16x8U
+            | Operator::I16x8NarrowI32x4S
+            | Operator::I16x8NarrowI32x4U
+                if self.is_aarch64() =>
+            {
+                let ((v1, i1), (v2, i2)) = self.state.pop2_extra()?;
+                let (v1, v2, intrinsic) = match op {
+                    Operator::I8x16NarrowI16x8S | Operator::I8x16NarrowI16x8U => (
+                        self.v128_into_i16x8(v1, i1)?.0,
+                        self.v128_into_i16x8(v2, i2)?.0,
+                        if matches!(op, Operator::I8x16NarrowI16x8S) {
+                            self.intrinsics.aarch64.sqxtn_i8x8
+                        } else {
+                            self.intrinsics.aarch64.sqxtun_i8x8
+                        },
+                    ),
+                    _ => (
+                        self.v128_into_i32x4(v1, i1)?.0,
+                        self.v128_into_i32x4(v2, i2)?.0,
+                        if matches!(op, Operator::I16x8NarrowI32x4S) {
+                            self.intrinsics.aarch64.sqxtn_i16x4
+                        } else {
+                            self.intrinsics.aarch64.sqxtun_i16x4
+                        },
+                    ),
+                };
+                let lo = self
+                    .build_call_with_param_attributes(intrinsic, &[v1.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_vector_value();
+                let hi = self
+                    .build_call_with_param_attributes(intrinsic, &[v2.into()], "")?
+                    .try_as_basic_value()
+                    .unwrap_basic()
+                    .into_vector_value();
+                let lanes = (lo.get_type().get_size() * 2) as usize;
+                let res = err!(self.builder.build_shuffle_vector(
+                    lo,
+                    hi,
+                    VectorType::const_vector(&self.intrinsics.i32_consts[..lanes]),
+                    "",
+                ));
                 let res = err!(
                     self.builder
                         .build_bit_cast(res, self.intrinsics.i128_ty, "")
