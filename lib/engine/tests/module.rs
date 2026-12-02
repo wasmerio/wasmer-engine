@@ -481,6 +481,28 @@ fn module_info_describes_global_initializers_and_active_data() -> Result<(), Str
     // The passive segment is not one an instantiation writes.
     assert_eq!(info.num_active_data_segments, 2);
 
+    // An artifact does not store the number: it has the segments.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let artifact = module.serialize().map_err(|e| format!("{e:?}"))?;
+        let read_back =
+            unsafe { Module::deserialize(&store, artifact) }.map_err(|e| format!("{e:?}"))?;
+        assert_eq!(read_back.info().num_active_data_segments, 2);
+        assert_eq!(read_back.info().global_initializers.len(), expected.len());
+    }
+
+    // A host compiles initializers this engine cannot describe. Such a module
+    // still compiles, and keeps none of its initializers.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let wat = r#"(module
+            (global i32 (i32.const 7))
+            (global externref (extern.convert_any (ref.i31 (i32.const 1)))))"#;
+        let module = Module::new(&store, wat).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(module.info().globals.len(), 2);
+        assert!(module.info().global_initializers.is_empty());
+    }
+
     Ok(())
 }
 

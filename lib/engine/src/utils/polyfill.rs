@@ -289,13 +289,8 @@ impl ModuleInfoPolyfill {
         Ok(())
     }
 
-    pub(crate) fn declare_global(
-        &mut self,
-        global: GlobalType,
-        initializer: GlobalInit,
-    ) -> WasmResult<()> {
+    pub(crate) fn declare_global(&mut self, global: GlobalType) -> WasmResult<()> {
         self.info.globals.push(global);
-        self.info.global_initializers.push(initializer);
         Ok(())
     }
 
@@ -772,6 +767,10 @@ pub fn parse_global_section(
 ) -> WasmResult<()> {
     module_info.reserve_globals(globals.count())?;
 
+    // The host compiled the module, and can evaluate initializers that
+    // `GlobalInit` does not express, such as the GC proposal's. A module with
+    // one of those keeps no initializers: the list is every local global's.
+    let mut initializers = Some(Vec::new());
     for entry in globals {
         let wasmparser::Global {
             ty:
@@ -782,12 +781,19 @@ pub fn parse_global_section(
                 },
             init_expr,
         } = entry.map_err(transform_err)?;
-        let initializer = parse_global_initializer(&init_expr, &module_info.info)?;
         let global = GlobalType {
             ty: wptype_to_type(content_type)?,
             mutability: mutable.into(),
         };
-        module_info.declare_global(global, initializer)?;
+        let initializer = parse_global_initializer(&init_expr, &module_info.info).ok();
+        initializers = initializers.zip(initializer).map(|(mut all, initializer)| {
+            all.push(initializer);
+            all
+        });
+        module_info.declare_global(global)?;
+    }
+    for initializer in initializers.unwrap_or_default() {
+        module_info.info.global_initializers.push(initializer);
     }
 
     Ok(())

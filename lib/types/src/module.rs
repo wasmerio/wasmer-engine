@@ -154,7 +154,9 @@ pub struct ModuleInfo {
     /// per instance.
     pub passive_data: BTreeMap<DataIndex, Arc<[u8]>>,
 
-    /// WebAssembly global initializers.
+    /// WebAssembly global initializers: one for every global the module
+    /// defines. A backend whose host compiles the module leaves this empty
+    /// when one of them is outside what [`GlobalInit`] expresses.
     pub global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
 
     /// WebAssembly function names.
@@ -206,7 +208,9 @@ pub struct ModuleInfo {
     pub num_imported_globals: usize,
 
     /// Number of active data segments in the module. Their bytes are not
-    /// kept here: a compiled artifact holds them as its data initializers.
+    /// kept here: a compiled artifact holds them as its data initializers,
+    /// and restores this number from them when it is read back, so it is not
+    /// part of the serialized info.
     pub num_active_data_segments: usize,
 }
 
@@ -239,7 +243,6 @@ pub struct ArchivableModuleInfo {
     num_imported_tags: usize,
     num_imported_memories: usize,
     num_imported_globals: usize,
-    num_active_data_segments: usize,
 }
 
 impl From<ModuleInfo> for ArchivableModuleInfo {
@@ -270,7 +273,6 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
             num_imported_tags: it.num_imported_tags,
             num_imported_memories: it.num_imported_memories,
             num_imported_globals: it.num_imported_globals,
-            num_active_data_segments: it.num_active_data_segments,
         }
     }
 }
@@ -304,7 +306,8 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
             num_imported_tags: it.num_imported_tags,
             num_imported_memories: it.num_imported_memories,
             num_imported_globals: it.num_imported_globals,
-            num_active_data_segments: it.num_active_data_segments,
+            // Not archived: `CompileModuleInfo` restores it from its data initializers.
+            num_active_data_segments: 0,
         }
     }
 }
