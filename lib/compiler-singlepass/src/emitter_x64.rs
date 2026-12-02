@@ -361,8 +361,6 @@ pub trait EmitterX64 {
 
     fn emit_bkpt(&mut self) -> Result<(), CompileError>;
 
-    fn emit_host_redirection(&mut self, target: GPR) -> Result<(), CompileError>;
-
     fn arch_has_itruncf(&self) -> bool {
         false
     }
@@ -2262,10 +2260,6 @@ impl EmitterX64 for AssemblerX64 {
     fn emit_bkpt(&mut self) -> Result<(), CompileError> {
         dynasm!(self ; int3);
         Ok(())
-    }
-
-    fn emit_host_redirection(&mut self, target: GPR) -> Result<(), CompileError> {
-        self.emit_jmp_location(Location::GPR(target))
     }
 
     fn arch_mov64_imm_offset(&self) -> Result<usize, CompileError> {

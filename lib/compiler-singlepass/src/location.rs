@@ -74,11 +74,3 @@ pub trait Descriptor<R: Reg, S: Reg> {
     fn caller_arg_location(n: usize) -> Location<R, S>;
     fn return_location() -> Location<R, S>;
 }
-
-#[allow(unused)]
-pub trait CombinedRegister: Copy + Clone + Eq + PartialEq + Debug {
-    /// Convert from a GPR register
-    fn from_gpr(x: u16) -> Self;
-    /// Convert from an SIMD register
-    fn from_simd(x: u16) -> Self;
-}
