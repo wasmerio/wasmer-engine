@@ -84,13 +84,6 @@ impl Memory {
             .grow_at_least(min_size)
     }
 
-    pub(crate) fn reset(&self, store: &mut impl AsStoreMut) -> Result<(), MemoryError> {
-        self.handle
-            .get_mut(store.as_store_mut().objects_mut().as_sys_mut())
-            .reset()?;
-        Ok(())
-    }
-
     pub(crate) fn from_vm_extern(store: &impl AsStoreRef, vm_extern: VMExternMemory) -> Self {
         Self {
             handle: unsafe {
