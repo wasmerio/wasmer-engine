@@ -275,7 +275,9 @@ impl Engine {
     /// Deserializes a WebAssembly module from a path.
     ///
     /// # Safety
-    /// See [`Artifact::deserialize`].
+    /// See [`Artifact::deserialize`]. A native artifact is mapped from the
+    /// file ([`Artifact::deserialize_file`]): the file must not be modified
+    /// while the artifact, or any store that instantiated it, is alive.
     #[cfg(not(target_arch = "wasm32"))]
     pub unsafe fn deserialize_from_file(
         &self,

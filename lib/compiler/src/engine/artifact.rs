@@ -226,7 +226,8 @@ impl Artifact {
     ///
     /// # Safety
     /// This function loads executable code into memory. The file must be trusted
-    /// and must not be modified while the returned artifact is in use.
+    /// and must not be modified while its code is mapped: as long as the
+    /// returned artifact, or any store that instantiated it, is alive.
     pub unsafe fn deserialize_file(
         engine: &Engine,
         path: impl AsRef<Path>,
