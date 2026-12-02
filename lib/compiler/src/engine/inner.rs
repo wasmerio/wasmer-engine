@@ -21,8 +21,6 @@ use std::ffi::c_void;
 use std::io::Write;
 #[cfg(not(target_arch = "wasm32"))]
 use std::io::{Read, Seek};
-#[cfg(all(not(target_arch = "wasm32"), unix))]
-use std::os::fd::RawFd;
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
@@ -33,10 +31,7 @@ use wasmer_types::{
 };
 
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{
-    Artifact, BaseTunables, FunctionExtent, GlobalFrameInfoRegistration, Tunables,
-    engine::mapped_binary::MemoryMappedBinary,
-};
+use crate::{Artifact, BaseTunables, FunctionExtent, Tunables};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_vm::{SignatureRegistry, VMSignatureHash};
@@ -68,8 +63,6 @@ impl Engine {
         Self {
             inner: Arc::new(Mutex::new(EngineInner {
                 compiler: Arc::new(EngineCompiler::new(Some(compiler), features)),
-                #[cfg(not(target_arch = "wasm32"))]
-                elf_mapped_binary: vec![],
                 #[cfg(not(target_arch = "wasm32"))]
                 signatures: SignatureRegistry::new(),
             })),
@@ -146,8 +139,6 @@ impl Engine {
             inner: Arc::new(Mutex::new(EngineInner {
                 #[cfg(feature = "compiler")]
                 compiler: Arc::new(EngineCompiler::new(None, Features::default())),
-                #[cfg(not(target_arch = "wasm32"))]
-                elf_mapped_binary: vec![],
                 #[cfg(not(target_arch = "wasm32"))]
                 signatures: SignatureRegistry::new(),
             })),
@@ -451,9 +442,6 @@ impl EngineCompiler {
 pub struct EngineInner {
     #[cfg(feature = "compiler")]
     compiler: Arc<EngineCompiler>,
-    /// Memory-mapped Artifact image.
-    #[cfg(not(target_arch = "wasm32"))]
-    elf_mapped_binary: Vec<MemoryMappedBinary>,
     /// The signature registry is used mainly to operate with trampolines
     /// performantly.
     #[cfg(not(target_arch = "wasm32"))]
@@ -501,36 +489,6 @@ impl EngineInner {
     #[cfg(feature = "compiler")]
     pub(crate) fn engine_compiler(&self) -> &EngineCompiler {
         &self.compiler
-    }
-
-    /// Memory-map a compiled ELF artifact image, keeping the mapping alive
-    /// for the lifetime of the engine. Returns the base address of the
-    /// mapping and its size. Section/symbol offsets are relative to the base.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn map_elf_binary<'a, R: object::ReadRef<'a>>(
-        &mut self,
-        object_file: &object::File<'a, R>,
-        data: &[u8],
-    ) -> Result<(*mut c_void, usize), CompileError> {
-        let map = MemoryMappedBinary::try_from_bytes(object_file, data)
-            .map_err(CompileError::Resource)?;
-        let mapping = (map.base(), map.size());
-        self.elf_mapped_binary.push(map);
-        Ok(mapping)
-    }
-
-    /// Memory-map a compiled ELF artifact directly from a file.
-    #[cfg(all(not(target_arch = "wasm32"), unix))]
-    pub(crate) fn map_elf_binary_file<'a, R: object::ReadRef<'a>>(
-        &mut self,
-        object_file: &object::File<'a, R>,
-        file: RawFd,
-    ) -> Result<(*mut c_void, usize), CompileError> {
-        let map =
-            MemoryMappedBinary::try_from_file(object_file, file).map_err(CompileError::Resource)?;
-        let mapping = (map.base(), map.size());
-        self.elf_mapped_binary.push(map);
-        Ok(mapping)
     }
 
     #[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
@@ -587,34 +545,10 @@ impl EngineInner {
     }
 
     /// Register DWARF-type exception handling information associated with the code.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub(crate) fn publish_elf_eh_frame(
-        &mut self,
-        address: u64,
-        size: u64,
-    ) -> Result<(), CompileError> {
-        self.elf_mapped_binary
-            .last_mut()
-            .unwrap()
-            .publish_eh_frame_section(address, size)
-            .map_err(|e| {
-                CompileError::Resource(format!("Error while publishing the unwind code: {e}"))
-            })
-    }
-
     /// Shared signature registry.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn signatures(&self) -> &SignatureRegistry {
         &self.signatures
-    }
-
-    #[cfg(not(target_arch = "wasm32"))]
-    /// Register the frame info for the most recently mapped ELF binary.
-    pub(crate) fn register_elf_frame_info(&mut self, frame_info: GlobalFrameInfoRegistration) {
-        self.elf_mapped_binary
-            .last_mut()
-            .unwrap()
-            .register_frame_info(frame_info);
     }
 
     #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
