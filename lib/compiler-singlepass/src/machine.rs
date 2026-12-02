@@ -220,33 +220,9 @@ pub trait Machine {
         incoming: bool,
         stack_offset: &mut usize,
         calling_convention: CallingConvention,
-    ) -> Result<Vec<Location<Self::GPR, Self::SIMD>>, CompileError> {
-        Ok(params
-            .iter()
-            .enumerate()
-            .map(|(idx, ty)| {
-                let size = match ty {
-                    Type::I32 | Type::F32 => Size::S32,
-                    _ => Size::S64,
-                };
-                if incoming {
-                    self.get_call_param_location(
-                        return_slots,
-                        idx,
-                        size,
-                        stack_offset,
-                        calling_convention,
-                    )
-                } else {
-                    self.get_param_location(idx, size, stack_offset, calling_convention)
-                }
-            })
-            .collect())
-    }
+    ) -> Result<Vec<Location<Self::GPR, Self::SIMD>>, CompileError>;
     /// Native register holding a scalar result.
-    fn get_scalar_return_location(&self, _ty: Type) -> Location<Self::GPR, Self::SIMD> {
-        self.get_return_value_location(0, &mut 0)
-    }
+    fn get_scalar_return_location(&self, _ty: Type) -> Location<Self::GPR, Self::SIMD>;
     /// Adjust GPR param for calling convention ABI purpose.
     fn adjust_gpr_param_location(
         &mut self,
@@ -304,8 +280,6 @@ pub trait Machine {
     fn emit_function_prolog(&mut self) -> Result<(), CompileError>;
     /// emit native function epilog (depending on the calling Convention, like "MOV RBP, RSP / POP RBP")
     fn emit_function_epilog(&mut self) -> Result<(), CompileError>;
-    /// Handle copy to SIMD register from ret value (if needed by the arch/calling convention)
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError>;
     /// Canonicalize a NaN (or panic if not supported)
     fn canonicalize_nan(
         &mut self,

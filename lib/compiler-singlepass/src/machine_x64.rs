@@ -2634,12 +2634,6 @@ impl Machine for MachineX86_64 {
         self.emit_pop(Size::S64, Location::GPR(GPR::RBP))
     }
 
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        // TODO: drop the function later
-        // Scalar float results are already in XMM0.
-        Ok(())
-    }
-
     fn canonicalize_nan(
         &mut self,
         sz: Size,

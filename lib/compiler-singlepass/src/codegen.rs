@@ -3864,11 +3864,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     self.machine.emit_label(frame.label)?;
                     self.finalize_locals()?;
                     self.machine.emit_function_epilog()?;
-
-                    // Apply any architecture-specific scalar float return fixup.
-                    if matches!(self.signature.results(), [Type::F32 | Type::F64]) {
-                        self.machine.emit_function_return_float()?;
-                    }
                     self.machine.emit_ret()?;
                 } else {
                     let released = self.value_stack.split_off(frame.value_stack_depth_after());

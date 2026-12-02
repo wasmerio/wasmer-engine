@@ -2287,11 +2287,6 @@ impl Machine for MachineARM64 {
         Ok(())
     }
 
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        // Scalar float results are already in v0.
-        Ok(())
-    }
-
     fn canonicalize_nan(
         &mut self,
         sz: Size,

@@ -2711,11 +2711,6 @@ impl Machine for MachineRiscv {
         Ok(())
     }
 
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        // Scalar float results are already in fa0.
-        Ok(())
-    }
-
     fn canonicalize_nan(
         &mut self,
         sz: Size,
