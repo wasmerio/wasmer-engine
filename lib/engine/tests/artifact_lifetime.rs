@@ -127,3 +127,50 @@ fn instance_runs_after_module_is_dropped() -> Result<(), String> {
     );
     Ok(())
 }
+
+#[test]
+fn table_calls_into_dropped_module() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let mut store = Store::new(engine.clone());
+    let callee = Module::new(
+        &store,
+        r#"(module (func (export "f") (result i32) i32.const 7))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let caller = Module::new(
+        &store,
+        r#"(module
+            (import "callee" "f" (func $f (result i32)))
+            (type $t (func (result i32)))
+            (table 1 funcref)
+            (elem (i32.const 0) $f)
+            (func (export "call") (result i32) i32.const 0 call_indirect (type $t)))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let callee_instance =
+        Instance::new(&mut store, &callee, &imports! {}).map_err(|e| format!("{e:?}"))?;
+    let f = callee_instance
+        .exports
+        .get_function("f")
+        .map_err(|e| format!("{e:?}"))?
+        .clone();
+    let caller_instance =
+        Instance::new(&mut store, &caller, &imports! { "callee" => { "f" => f } })
+            .map_err(|e| format!("{e:?}"))?;
+    let call = caller_instance
+        .exports
+        .get_typed_function::<(), i32>(&store, "call")
+        .map_err(|e| format!("{e:?}"))?;
+    drop((callee_instance, caller_instance, callee, caller));
+
+    // Load and drop other modules, so that freed code addresses get reused.
+    for _ in 0..8 {
+        let other = Store::new(engine.clone());
+        Module::new(&other, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    }
+
+    // The table of the caller still calls into the code of the callee.
+    assert_eq!(call.call(&mut store).map_err(|e| format!("{e:?}"))?, 7);
+    Ok(())
+}
