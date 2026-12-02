@@ -2540,9 +2540,9 @@ impl Machine for MachineX86_64 {
     ) -> Result<(), CompileError> {
         let dst = match dest {
             Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
-                Location::GPR(self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?)
+                // Argument registers may still contain later parameters in the prologue,
+                // so use RAX (never an argument register) instead of picking any temp GPR.
+                Location::GPR(self.reserve_unused_temp_gpr(GPR::RAX))
             }
             Location::GPR(_) | Location::SIMD(_) => dest,
             _ => codegen_error!("singlepass move_location_extend unreachable"),
