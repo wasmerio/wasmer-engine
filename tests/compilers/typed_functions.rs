@@ -559,7 +559,6 @@ fn typed_function_round_trips_each_type(config: crate::Config) -> anyhow::Result
         (func (export "i64") (param i64) (result i64) (local.get 0))
         (func (export "f32") (param f32) (result f32) (local.get 0))
         (func (export "f64") (param f64) (result f64) (local.get 0))
-        (func (export "funcref") (param funcref) (result funcref) (local.get 0))
         (func (export "div") (param i32 i32) (result i32)
             (i32.div_u (local.get 0) (local.get 1))))"#;
     let module = Module::new(&store, wat)?;
@@ -579,27 +578,30 @@ fn typed_function_round_trips_each_type(config: crate::Config) -> anyhow::Result
     let f64_: TypedFunction<f64, f64> = exports.get_typed_function(&store, "f64")?;
     assert_eq!(f64_.call(&mut store, -2.5)?, -2.5);
 
-    // V8 does not support `externref` yet.
+    // V8 supports neither `externref` nor passing a `Function` as a
+    // `funcref` yet.
     if config.compiler != crate::Compiler::V8 {
         let wat = r#"(module
-            (func (export "externref") (param externref) (result externref) (local.get 0)))"#;
+            (func (export "externref") (param externref) (result externref) (local.get 0))
+            (func (export "funcref") (param funcref) (result funcref) (local.get 0)))"#;
         let module = Module::new(&store, wat)?;
-        let instance = Instance::new(&mut store, &module, &imports! {})?;
+        let refs = Instance::new(&mut store, &module, &imports! {})?;
+
         let externref: TypedFunction<Option<ExternRef>, Option<ExternRef>> =
-            instance.exports.get_typed_function(&store, "externref")?;
+            refs.exports.get_typed_function(&store, "externref")?;
         let value = ExternRef::new(&mut store, 42usize);
         let back = externref.call(&mut store, Some(value))?.unwrap();
         assert_eq!(back.downcast::<usize>(&store), Some(&42));
         assert!(externref.call(&mut store, None)?.is_none());
-    }
 
-    let funcref: TypedFunction<Option<Function>, Option<Function>> =
-        exports.get_typed_function(&store, "funcref")?;
-    let set_function = exports.get_function("set")?.clone();
-    let back = funcref.call(&mut store, Some(set_function))?.unwrap();
-    let back: TypedFunction<(), ()> = back.typed(&store)?;
-    back.call(&mut store)?;
-    assert!(funcref.call(&mut store, None)?.is_none());
+        let funcref: TypedFunction<Option<Function>, Option<Function>> =
+            refs.exports.get_typed_function(&store, "funcref")?;
+        let set_function = exports.get_function("set")?.clone();
+        let back = funcref.call(&mut store, Some(set_function))?.unwrap();
+        let back: TypedFunction<(), ()> = back.typed(&store)?;
+        back.call(&mut store)?;
+        assert!(funcref.call(&mut store, None)?.is_none());
+    }
 
     let div: TypedFunction<(i32, i32), i32> = exports.get_typed_function(&store, "div")?;
     let error = div.call(&mut store, 1, 0).unwrap_err();
