@@ -3,6 +3,8 @@ use crate::{
     VMTable, VMTag,
 };
 use core::slice::Iter;
+#[cfg(all(unix, not(feature = "baremetal")))]
+use std::sync::Arc;
 use std::{cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull};
 use wasmer_types::StoreId;
 
@@ -52,6 +54,10 @@ pub struct StoreObjects {
     globals: Vec<VMGlobal>,
     functions: Vec<VMFunction>,
     instances: Vec<VMInstance>,
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub(crate) interrupt_page: Arc<crate::interrupt_registry::InterruptPage>,
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub(crate) interrupt_waiter: Arc<crate::interrupt_registry::WaiterSlot>,
     extern_objs: Vec<VMExternObj>,
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
@@ -80,10 +86,32 @@ impl StoreObjects {
             globals,
             functions,
             instances,
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            interrupt_page: Arc::default(),
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            interrupt_waiter: Arc::default(),
             extern_objs,
             function_environments,
             exceptions,
             tags,
+        }
+    }
+
+    /// Returns the stable address read by compiled interrupt polls, allocating
+    /// the poll page if needed, or null if the instance has no polls.
+    pub fn interrupt_page_addr(&self, has_polls: bool) -> Result<*const u8, &str> {
+        if !has_polls {
+            return Ok(std::ptr::null());
+        }
+        #[cfg(all(unix, not(feature = "baremetal")))]
+        {
+            self.interrupt_page.as_ptr()
+        }
+        #[cfg(not(all(unix, not(feature = "baremetal"))))]
+        {
+            // Artifacts with polls can also run where interrupts are disabled.
+            static READABLE_BYTE: u8 = 0;
+            Ok(&raw const READABLE_BYTE)
         }
     }
 

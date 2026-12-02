@@ -81,6 +81,7 @@ impl SinglepassCallbacks {
 pub struct Singlepass {
     pub(crate) enable_nan_canonicalization: bool,
     pub(crate) allow_experimental_unaligned_memory_accesses: bool,
+    pub(crate) host_interrupts: bool,
     pub(crate) debugger: Option<Debugger>,
     pub(crate) max_table_elements: u32,
 
@@ -100,6 +101,7 @@ impl Singlepass {
         Self {
             enable_nan_canonicalization: true,
             allow_experimental_unaligned_memory_accesses: false,
+            host_interrupts: true,
             debugger: None,
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
             middlewares: vec![],
@@ -152,6 +154,10 @@ impl CompilerConfig for Singlepass {
     fn enable_pic(&mut self) {
         // Do nothing, since singlepass already emits
         // PIC code.
+    }
+
+    fn enable_host_interrupts(&mut self, enable: bool) {
+        self.host_interrupts = enable;
     }
 
     fn enable_debugger(&mut self, debugger: Debugger) {

@@ -196,9 +196,11 @@ pub struct FuncEnvironment<'module_environment> {
     tables: SecondaryMap<TableIndex, Option<TableData>>,
 
     table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
+    host_interrupts: bool,
 }
 
 impl<'module_environment> FuncEnvironment<'module_environment> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         target_config: TargetFrontendConfig,
         architecture: Architecture,
@@ -207,6 +209,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         signature_hashes: &'module_environment PrimaryMap<SignatureIndex, SignatureHash>,
         memory_styles: &'module_environment PrimaryMap<MemoryIndex, MemoryStyle>,
         table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
+        host_interrupts: bool,
     ) -> Result<Self, CompileError> {
         Ok(Self {
             target_config,
@@ -248,6 +251,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             memory_styles,
             tables: Default::default(),
             table_styles,
+            host_interrupts,
         })
     }
 
@@ -374,6 +378,31 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             self.vmctx = Some(vmctx);
             vmctx
         })
+    }
+
+    pub(crate) fn emit_interrupt_check(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+    ) -> WasmResult<()> {
+        if !self.host_interrupts {
+            return Ok(());
+        }
+        let pointer_type = self.pointer_type();
+        let vmctx = self.vmctx(builder.func);
+        let vmctx = materialize_global_value(&mut builder.cursor(), pointer_type, vmctx);
+        let page = builder.ins().load(
+            pointer_type,
+            MemFlagsData::trusted().with_readonly(true),
+            vmctx,
+            vmctx_offset(self.offsets.vmctx_interrupt_slot())?,
+        );
+        // Revoking read access makes the load trap. Volatile keeps the poll
+        // even though its result is unused and the page address is invariant.
+        let flags = MemFlagsData::new()
+            .with_trap_code(Some(crate::TRAP_INTERRUPT))
+            .with_volatile(true);
+        builder.ins().load(ir::types::I8, flags, page, 0);
+        Ok(())
     }
 
     fn get_table_fill_sig(&mut self, func: &mut Function) -> ir::SigRef {

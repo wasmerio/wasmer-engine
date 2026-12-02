@@ -22,7 +22,7 @@ use crate::vmcontext::{
 };
 use crate::{FunctionBodyPtr, MaybeInstanceOwned, TrapHandlerFn, VMTag, wasmer_call_trampoline};
 use crate::{VMConfig, VMFuncRef, VMFunction, VMGlobal, VMMemory, VMTable};
-use crate::{export::VMExtern, threadconditions::ExpectedValue};
+use crate::{Waiter, export::VMExtern, interrupt_registry, threadconditions::ExpectedValue};
 pub use allocator::InstanceAllocator;
 use core::mem::offset_of;
 use itertools::Itertools;
@@ -893,6 +893,14 @@ impl Instance {
         }
     }
 
+    /// Create the waiter for a `memory.atomic.wait`, published so that an
+    /// interrupt of this store can wake it.
+    fn register_waiter(&self) -> (Arc<Waiter>, interrupt_registry::WaitRegistration) {
+        let waiter = Arc::new(Waiter::new());
+        let registration = interrupt_registry::register_waiter(self.context(), &waiter);
+        (waiter, registration)
+    }
+
     /// # Safety
     /// See [`LinearMemory::do_wait`].
     unsafe fn memory_wait(
@@ -900,13 +908,14 @@ impl Instance {
         dst: u32,
         expected: ExpectedValue,
         timeout: i64,
+        waiter: &Arc<Waiter>,
     ) -> Result<u32, Trap> {
         let timeout = if timeout < 0 {
             None
         } else {
             Some(std::time::Duration::from_nanos(timeout as u64))
         };
-        match unsafe { memory.do_wait(dst, expected, timeout) } {
+        match unsafe { memory.do_wait(dst, expected, timeout, waiter) } {
             Ok(count) => Ok(count),
             Err(_err) => Err(Trap::lib(TrapCode::HostInterrupt)),
         }
@@ -930,9 +939,12 @@ impl Instance {
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
+                let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_local_vmmemory_mut(memory_index);
                 // Safety: we have already checked alignment and bounds in memory32_atomic_check32
-                ret = unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout)? };
+                ret = unsafe {
+                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
+                };
             }
             Ok(ret)
         } else {
@@ -959,9 +971,12 @@ impl Instance {
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
+                let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_vmmemory_mut(memory_index);
                 // Safety: we have already checked alignment and bounds in memory32_atomic_check32
-                ret = unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout)? };
+                ret = unsafe {
+                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
+                };
             }
             Ok(ret)
         } else {
@@ -987,9 +1002,12 @@ impl Instance {
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
+                let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_local_vmmemory_mut(memory_index);
                 // Safety: we have already checked alignment and bounds in memory32_atomic_check64
-                ret = unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout)? };
+                ret = unsafe {
+                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
+                };
             }
             Ok(ret)
         } else {
@@ -1016,9 +1034,12 @@ impl Instance {
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
+                let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_vmmemory_mut(memory_index);
                 // Safety: we have already checked alignment and bounds in memory32_atomic_check64
-                ret = unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout)? };
+                ret = unsafe {
+                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
+                };
             }
             Ok(ret)
         } else {
@@ -1113,11 +1134,14 @@ impl VMInstance {
     ///   all the local tables.
     /// - The memory at `instance.memories_ptr()` must be initialized with data for
     ///   all the local memories.
+    /// - `interrupt_page` must be the address returned by
+    ///   `context.interrupt_page_addr()` for this module's poll setting.
     #[allow(clippy::too_many_arguments)]
     pub unsafe fn new(
         allocator: InstanceAllocator,
         module: Arc<ModuleInfo>,
         context: &mut StoreObjects,
+        interrupt_page: *const u8,
         finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
         finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
         finished_memories: BoxedSlice<LocalMemoryIndex, InternalStoreHandle<VMMemory>>,
@@ -1227,6 +1251,12 @@ impl VMInstance {
             ptr::write(
                 instance.builtin_functions_ptr(),
                 VMBuiltinFunctionsArray::initialized(),
+            );
+
+            // StoreObjects owns both this instance and the stable slot allocation.
+            ptr::write(
+                instance.vmctx_plus_offset(instance.offsets.vmctx_interrupt_slot()),
+                interrupt_page,
             );
 
             // Perform infallible initialization in this constructor, while fallible

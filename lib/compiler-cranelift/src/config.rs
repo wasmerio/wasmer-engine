@@ -118,6 +118,7 @@ pub struct Cranelift {
     pub(crate) enable_pic: bool,
     pub(crate) max_table_elements: u32,
     pub(crate) opt_level: CraneliftOptLevel,
+    pub(crate) host_interrupts: bool,
     /// The number of threads to use for compilation.
     pub num_threads: NonZero<usize>,
     /// The middleware chain.
@@ -134,6 +135,7 @@ impl Cranelift {
             allow_experimental_unaligned_memory_accesses: false,
             enable_verifier: false,
             opt_level: CraneliftOptLevel::Speed,
+            host_interrupts: true,
             enable_pic: false,
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
             num_threads: std::thread::available_parallelism().unwrap_or(NonZero::new(1).unwrap()),
@@ -333,6 +335,10 @@ impl CompilerConfig for Cranelift {
 
     fn canonicalize_nans(&mut self, enable: bool) {
         self.enable_nan_canonicalization = enable;
+    }
+
+    fn enable_host_interrupts(&mut self, enable: bool) {
+        self.host_interrupts = enable;
     }
 
     /// Transform it into the compiler
