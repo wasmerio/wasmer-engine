@@ -2,6 +2,7 @@
 //! to allow compiling and instantiating to be done as separate steps.
 
 use std::{
+    any::Any,
     fs::File,
     io::BufReader,
     mem::size_of,
@@ -32,7 +33,7 @@ use enumset::EnumSet;
 use object::{Object as _, ObjectSection as _, ReadCache, ReadRef};
 use shared_buffer::OwnedBuffer;
 
-use crate::engine::mapped_binary::DebugInfoSource;
+use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
     CompileError, DataInitializer, DataInitializerLike, DeserializeError, FunctionIndex,
@@ -50,14 +51,20 @@ use wasmer_vm::{
 
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct AllocatedArtifact {
+    /// The mapped native image. It owns the unwind and frame information of
+    /// its code, and removes them before it unmaps the code. Every store that
+    /// instantiates the artifact keeps it alive as well: the code lives as
+    /// long as the artifact or one of those stores.
+    #[cfg_attr(feature = "artifact-size", loupe(skip))]
+    code: Arc<MemoryMappedBinary>,
     // This shows if the frame info has been registered already or not.
-    // Because the 'GlobalFrameInfoRegistration' ownership can be transferred to EngineInner
-    // this bool is needed to track the status, as 'frame_info_registration' will be None
-    // after the ownership is transferred.
+    // Because the 'GlobalFrameInfoRegistration' ownership is transferred to
+    // `code`, this bool is needed to track the status, as
+    // 'frame_info_registration' will be None after the ownership is transferred.
     frame_info_registered: bool,
-    // frame_info_registered is not staying there but transferred to CodeMemory from EngineInner
-    // using 'Artifact::take_frame_info_registration' method
-    // so the GloabelFrameInfo and MMap stays in sync and get dropped at the same time
+    // The registration does not stay here: it moves to `code` with
+    // 'Artifact::internal_take_frame_info_registration', so that the frame
+    // info and the mapping are dropped together.
     frame_info_registration: Option<GlobalFrameInfoRegistration>,
     finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
 
@@ -404,7 +411,10 @@ impl Artifact {
 
         artifact.internal_register_frame_info();
         if let Some(frame_info) = artifact.internal_take_frame_info_registration() {
-            engine_inner.register_elf_frame_info(frame_info);
+            let allocated = artifact.allocated.as_mut().expect("It must be allocated");
+            Arc::get_mut(&mut allocated.code)
+                .expect("no store has the code of an artifact that is being built")
+                .register_frame_info(frame_info);
         }
 
         Ok(artifact)
@@ -422,14 +432,14 @@ impl Artifact {
     ) -> Result<AllocatedArtifact, DeserializeError> {
         let image = object::File::parse(elf_file_data)
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        let (base, map_size) = engine_inner.map_elf_binary(&image, elf_file_data)?;
+        let code = MemoryMappedBinary::try_from_bytes(&image, elf_file_data)
+            .map_err(CompileError::Resource)?;
         Self::allocate_elf_artifact_from_image(
             engine_inner,
             module_info,
             &image,
-            base,
+            code,
             DebugInfoSource::Bytes(Arc::from(elf_file_data)),
-            map_size,
         )
     }
 
@@ -455,18 +465,17 @@ impl Artifact {
                 "file-backed Artifact is not ELF or Mach-O".to_string(),
             ));
         }
-        let (base, map_size) = engine_inner.map_elf_binary_file(&image, fd)?;
+        let code = MemoryMappedBinary::try_from_file(&image, fd).map_err(CompileError::Resource)?;
         #[cfg(feature = "compiler")]
         if let Some(debugger) = engine_inner.debugger() {
-            engine_inner.register_debugger(path, base, debugger)?;
+            engine_inner.register_debugger(path, code.base(), debugger)?;
         }
         Self::allocate_elf_artifact_from_image(
             engine_inner,
             module_info,
             &image,
-            base,
+            code,
             DebugInfoSource::File(Arc::new(Mutex::new(debug_file))),
-            map_size,
         )
     }
 
@@ -485,11 +494,12 @@ impl Artifact {
         engine_inner: &mut EngineInner,
         module_info: &ModuleInfo,
         image: &object::File<'a, R>,
-        base: *mut std::ffi::c_void,
+        mut code: MemoryMappedBinary,
         debug_info: DebugInfoSource,
-        map_size: usize,
     ) -> Result<AllocatedArtifact, DeserializeError> {
         const FN_OFFSET_SIZE: usize = std::mem::size_of::<usize>();
+        let base = code.base();
+        let map_size = code.size();
         let is_macho = image.format() == object::BinaryFormat::MachO;
 
         let mut function_offsets = None;
@@ -538,7 +548,12 @@ impl Artifact {
                     });
                 }
                 crate::EH_FRAME_SECTION_NAME => {
-                    engine_inner.publish_elf_eh_frame(section.address(), section.size())?;
+                    code.publish_eh_frame_section(section.address(), section.size())
+                        .map_err(|e| {
+                            CompileError::Resource(format!(
+                                "Error while publishing the unwind code: {e}"
+                            ))
+                        })?;
                 }
                 _ => {}
             }
@@ -625,6 +640,7 @@ impl Artifact {
             .map_err(DeserializeError::Generic)?;
 
         Ok(AllocatedArtifact {
+            code: Arc::new(code),
             frame_info_registered: false,
             frame_info_registration: None,
             finished_functions: finished_functions.into_boxed_slice(),
@@ -844,6 +860,19 @@ impl Artifact {
             }
 
             self.preinstantiate()?;
+
+            // The store keeps the code alive for what points into it: the
+            // instance, and the functions and tables of the store that get
+            // its trampolines and functions. Resolving the imports already
+            // writes trampolines into the store, so this comes first, and
+            // stays if the instantiation then fails.
+            let code: Arc<dyn Any + Send + Sync> = self
+                .allocated
+                .as_ref()
+                .expect("Artifact::instantiate called on a non-host artifact")
+                .code
+                .clone();
+            context.keep_alive(code);
 
             let module = self.create_module_info();
 
