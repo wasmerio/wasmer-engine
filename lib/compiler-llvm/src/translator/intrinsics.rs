@@ -226,7 +226,6 @@ pub struct Intrinsics<'ctx> {
     pub f32_ty: FloatType<'ctx>,
     pub f64_ty: FloatType<'ctx>,
 
-    pub i1x128_ty: VectorType<'ctx>,
     pub i8x16_ty: VectorType<'ctx>,
     pub i16x8_ty: VectorType<'ctx>,
     pub i32x4_ty: VectorType<'ctx>,
@@ -358,7 +357,6 @@ impl<'ctx> Intrinsics<'ctx> {
 
         let i1x4_ty = i1_ty.vec_type(4);
         let i1x2_ty = i1_ty.vec_type(2);
-        let i1x128_ty = i1_ty.vec_type(128);
         let i8x16_ty = i8_ty.vec_type(16);
         let i16x8_ty = i16_ty.vec_type(8);
         let i32x4_ty = i32_ty.vec_type(4);
@@ -924,7 +922,6 @@ impl<'ctx> Intrinsics<'ctx> {
             f32_ty,
             f64_ty,
 
-            i1x128_ty,
             i8x16_ty,
             i16x8_ty,
             i32x4_ty,

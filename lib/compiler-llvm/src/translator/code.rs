@@ -5124,22 +5124,18 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let v1 = self.apply_pending_canonicalization(v1, i1)?;
                 let v2 = self.apply_pending_canonicalization(v2, i2)?;
                 let cond = self.apply_pending_canonicalization(cond, cond_info)?;
-                let v1 = err!(
+                // Lower to `(v1 & cond) | (v2 & !cond)` on a 128-bit vector type,
+                // so that the backend emits vector logic instructions!
+                let [v1, v2, cond] = [v1, v2, cond].map(|v| {
                     self.builder
-                        .build_bit_cast(v1, self.intrinsics.i1x128_ty, "")
-                )
-                .into_vector_value();
-                let v2 = err!(
-                    self.builder
-                        .build_bit_cast(v2, self.intrinsics.i1x128_ty, "")
-                )
-                .into_vector_value();
-                let cond = err!(
-                    self.builder
-                        .build_bit_cast(cond, self.intrinsics.i1x128_ty, "")
-                )
-                .into_vector_value();
-                let res = err!(self.builder.build_select(cond, v1, v2, ""));
+                        .build_bit_cast(v, self.intrinsics.i64x2_ty, "")
+                        .map(|v| v.into_vector_value())
+                });
+                let (v1, v2, cond) = (err!(v1), err!(v2), err!(cond));
+                let lhs = err!(self.builder.build_and(v1, cond, ""));
+                let not_cond = err!(self.builder.build_not(cond, ""));
+                let rhs = err!(self.builder.build_and(v2, not_cond, ""));
+                let res = err!(self.builder.build_or(lhs, rhs, ""));
                 let res = err!(
                     self.builder
                         .build_bit_cast(res, self.intrinsics.i128_ty, "")
