@@ -146,18 +146,6 @@ impl WasmMmap {
         Ok(())
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.size.0 = 0;
-        // update memory definition
-        unsafe {
-            let mut md_ptr = self.vm_memory_definition.as_ptr();
-            let md = md_ptr.as_mut();
-            md.current_length = 0;
-        }
-        Ok(())
-    }
-
     /// Copies the memory
     /// (in this case it performs a copy-on-write to save memory)
     pub fn copy(&self) -> Result<Self, MemoryError> {
@@ -439,12 +427,6 @@ impl LinearMemory for VMOwnedMemory {
         self.mmap.grow_at_least(min_size, self.config.clone())
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.mmap.reset()?;
-        Ok(())
-    }
-
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
     fn vmmemory(&self) -> NonNull<VMMemoryDefinition> {
         self.mmap.vm_memory_definition.as_ptr()
@@ -595,13 +577,6 @@ impl LinearMemory for VMSharedMemory {
         guard.grow_at_least(min_size, self.config.clone())
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        let mut guard = self.mmap.write().unwrap();
-        guard.reset()?;
-        Ok(())
-    }
-
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
     fn vmmemory(&self) -> NonNull<VMMemoryDefinition> {
         let guard = self.mmap.read().unwrap();
@@ -693,12 +668,6 @@ impl LinearMemory for VMMemory {
     /// for the min size then this function does nothing
     fn grow_at_least(&mut self, min_size: u64) -> Result<(), MemoryError> {
         self.0.grow_at_least(min_size)
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.0.reset()?;
-        Ok(())
     }
 
     /// Returns the memory style for this memory.
@@ -862,13 +831,6 @@ where
     fn grow_at_least(&mut self, _min_size: u64) -> Result<(), MemoryError> {
         Err(MemoryError::UnsupportedOperation {
             message: "grow_at_least() is not supported".to_string(),
-        })
-    }
-
-    /// Resets the memory back to zero length
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        Err(MemoryError::UnsupportedOperation {
-            message: "reset() is not supported".to_string(),
         })
     }
 
