@@ -544,7 +544,9 @@ impl FuncTranslator {
                 passes.push("reassociate");
                 passes.push("simplifycfg");
                 passes.push("gvn");
-                passes.push("memcpyopt");
+                // Can generate memset or memcpy run-time library calls:
+                // https://www.llvm.org/docs/Passes.html#memcpyopt-memcpy-optimization
+                //passes.push("memcpyopt");
                 passes.push("dse");
                 passes.push("dce");
                 //passes.push("instcombine");
@@ -9030,7 +9032,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let (v, _) = self.v128_into_f32x4(v, i)?;
                 let res = self
                     .build_call_with_param_attributes(
-                        self.intrinsics.x86_64.cvtps2udq128,
+                        self.intrinsics.x86_64.cvttps2udq128,
                         &[
                             v.into(),
                             self.intrinsics.i32x4_ty.const_zero().into(),
@@ -9068,7 +9070,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let (v, _) = self.v128_into_f64x2(v, i)?;
                 let res = self
                     .build_call_with_param_attributes(
-                        self.intrinsics.x86_64.cvtpd2dq,
+                        self.intrinsics.x86_64.cvttpd2dq,
                         &[v.into()],
                         "",
                     )?
@@ -9088,7 +9090,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let (v, _) = self.v128_into_f64x2(v, i)?;
                 let res = self
                     .build_call_with_param_attributes(
-                        self.intrinsics.x86_64.cvtpd2udq128,
+                        self.intrinsics.x86_64.cvttpd2udq128,
                         &[
                             v.into(),
                             self.intrinsics.i32x4_ty.const_zero().into(),

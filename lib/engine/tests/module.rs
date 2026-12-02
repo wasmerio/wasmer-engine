@@ -432,6 +432,80 @@ fn module_custom_sections() -> Result<(), String> {
     Ok(())
 }
 
+/// What a module's bytes say beyond its imports and exports is in its info
+/// whichever backend compiled it: how its globals start, and whether it has
+/// data that an instantiation writes.
+// V8 modules have no info.
+#[cfg(not(feature = "v8"))]
+#[engine_test]
+fn module_info_describes_global_initializers_and_active_data() -> Result<(), String> {
+    use wasmer_types::{FunctionIndex, GlobalIndex, InitExpr, InitExprOp, entity::EntityRef};
+
+    let store = Store::default();
+    let wat = r#"(module
+        (import "env" "base" (global $base i32))
+        (memory 1)
+        (global i32 (i32.const 7))
+        (global (mut i64) (i64.const -1))
+        (global f32 (f32.const 0.5))
+        (global f64 (f64.const 1.5))
+        (global i32 (global.get $base))
+        (global i32 (i32.add (global.get $base) (i32.const 4)))
+        (global funcref (ref.func $f))
+        (global externref (ref.null extern))
+        (func $f)
+        (data (i32.const 0) "a")
+        (data (global.get $base) "b")
+        (data $passive "c"))"#;
+    let module = Module::new(&store, wat).map_err(|e| format!("{e:?}"))?;
+    let info = module.info();
+
+    let base = GlobalIndex::new(0);
+    let sum = [
+        InitExprOp::GlobalGetI32(base),
+        InitExprOp::I32Const(4),
+        InitExprOp::I32Add,
+    ];
+    let expected = [
+        GlobalInit::I32Const(7),
+        GlobalInit::I64Const(-1),
+        GlobalInit::F32Const(0.5),
+        GlobalInit::F64Const(1.5),
+        GlobalInit::GetGlobal(base),
+        GlobalInit::Expr(InitExpr::new(sum)),
+        GlobalInit::RefFunc(FunctionIndex::new(0)),
+        GlobalInit::RefNullConst,
+    ];
+    let initializers: Vec<_> = info.global_initializers.values().cloned().collect();
+    assert_eq!(initializers, expected);
+    // The passive segment is not one an instantiation writes.
+    assert_eq!(info.num_active_data_segments, 2);
+
+    // An artifact does not store the number: it has the segments.
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let artifact = module.serialize().map_err(|e| format!("{e:?}"))?;
+        let read_back =
+            unsafe { Module::deserialize(&store, artifact) }.map_err(|e| format!("{e:?}"))?;
+        assert_eq!(read_back.info().num_active_data_segments, 2);
+        assert_eq!(read_back.info().global_initializers.len(), expected.len());
+    }
+
+    // A host compiles initializers this engine cannot describe. Such a module
+    // still compiles, and keeps none of its initializers.
+    #[cfg(target_arch = "wasm32")]
+    {
+        let wat = r#"(module
+            (global i32 (i32.const 7))
+            (global externref (extern.convert_any (ref.i31 (i32.const 1)))))"#;
+        let module = Module::new(&store, wat).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(module.info().globals.len(), 2);
+        assert!(module.info().global_initializers.is_empty());
+    }
+
+    Ok(())
+}
+
 #[cfg(all(
     not(target_arch = "wasm32"),
     any(feature = "cranelift", feature = "llvm", feature = "singlepass")

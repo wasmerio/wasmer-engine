@@ -551,6 +551,139 @@ fn a_dynamic_function_returns_deferred() {
     assert_eq!(env.as_ref(&store).value, 14);
 }
 
+/// Pending on its first poll, which wakes it, and ready on the next: a host
+/// future that gives its executor a turn, as a preemption point or
+/// `sched_yield` of a guest runtime does.
+struct YieldOnce(bool);
+impl Future for YieldOnce {
+    type Output = ();
+    fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<()> {
+        if self.0 {
+            return Poll::Ready(());
+        }
+        self.0 = true;
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    }
+}
+
+/// An import whose future yields once gives its executor a turn. The import
+/// polls the future first where the guest called it, and that poll is the one
+/// that pends: the call returns `Pending`, and is not polled again before the
+/// executor has run what else it has. So a task beside the call on a
+/// single-threaded executor runs between two such calls, and can stop a guest
+/// that does nothing but yield. Whichever kind of async import it is.
+#[test]
+fn an_import_that_yields_lets_other_tasks_run() {
+    use futures::{executor::LocalPool, task::LocalSpawnExt};
+
+    const WAT: &str = r#"(module
+      (import "h" "yield" (func $yield))
+      (func (export "run") (param $n i32)
+        (loop $again
+          (call $yield)
+          (local.set $n (i32.sub (local.get $n) (i32.const 1)))
+          (br_if $again (local.get $n)))))"#;
+    const CALLS: usize = 5;
+    /// How many times the other task ran, and what the import saw of it.
+    #[derive(Default)]
+    struct Ticks {
+        ran: Cell<u32>,
+        seen: RefCell<Vec<u32>>,
+    }
+    type Import = fn(&mut Store, &FunctionEnv<()>, Rc<Ticks>) -> Function;
+    let typed: Import = |store, env, ticks| {
+        Function::new_typed_async(store, env, async move |_: &mut AsyncEnv<()>| {
+            ticks.seen.borrow_mut().push(ticks.ran.get());
+            YieldOnce(false).await;
+        })
+    };
+    let deferred: Import = |store, env, ticks| {
+        Function::new_typed_async(store, env, move |_: &mut AsyncEnv<()>| -> Deferred<()> {
+            ticks.seen.borrow_mut().push(ticks.ran.get());
+            Deferred::pending(YieldOnce(false))
+        })
+    };
+
+    for (kind, import) in [("typed", typed), ("deferred", deferred)] {
+        let mut store = Store::default();
+        let module = Module::new(&store, WAT).unwrap();
+        let env = FunctionEnv::new(&mut store, ());
+        let ticks = Rc::new(Ticks::default());
+        let r#yield = import(&mut store, &env, ticks.clone());
+        let imports = imports! { "h" => { "yield" => r#yield } };
+        let instance = Instance::new(&mut store, &module, &imports).unwrap();
+        let run = instance.exports.get_function("run").unwrap().clone();
+
+        let mut pool = LocalPool::new();
+        let done = Rc::new(Cell::new(false));
+        pool.spawner()
+            .spawn_local({
+                let (ticks, done) = (ticks.clone(), done.clone());
+                async move {
+                    while !done.get() {
+                        ticks.ran.set(ticks.ran.get() + 1);
+                        YieldOnce(false).await;
+                    }
+                }
+            })
+            .unwrap();
+        let params = [Value::I32(CALLS as i32)];
+        let result = pool.run_until(async {
+            let result = run.call_async(&mut store, &params).await;
+            done.set(true);
+            result
+        });
+        result.unwrap();
+        let seen = ticks.seen.take();
+        assert_eq!(seen.len(), CALLS, "{kind}");
+        assert!(
+            seen.windows(2).all(|pair| pair[0] < pair[1]),
+            "{kind}: the other task did not run between two yields: {seen:?}"
+        );
+    }
+}
+
+/// A panic in a function that returns `Deferred`, or in the first poll of
+/// the future it gave, reaches whoever polls the call, as the panic of a sync
+/// or an `async` host function does. The guest's stack is gone with it, and
+/// the store runs the guest again.
+#[test]
+fn a_panic_in_a_deferred_function_reaches_the_poller() {
+    fn explode() -> i32 {
+        panic!("deferred future")
+    }
+    for in_future in [false, true] {
+        let mut store = Store::default();
+        let module = Module::new(&store, GUEST).unwrap();
+        let env = FunctionEnv::new(&mut store, Counter::default());
+        let wait = Function::new_typed_async(
+            &mut store,
+            &env,
+            move |cx: &mut AsyncEnv<Counter>, _: i32| -> Deferred<i32> {
+                cx.with(|mut env| env.data_mut().value += 1);
+                if !in_future {
+                    panic!("deferred function");
+                }
+                Deferred::pending(async move { explode() })
+            },
+        );
+        let instance =
+            Instance::new(&mut store, &module, &imports! { "h" => { "wait" => wait } }).unwrap();
+        let run = instance.exports.get_function("run").unwrap().clone();
+
+        for calls in 1..=2 {
+            let mut call = Box::pin(run.call_async(&mut store, &[Value::I32(1)]));
+            let polled = catch_unwind(AssertUnwindSafe(|| poll(&mut call)));
+            assert!(polled.is_err(), "in_future: {in_future}");
+            drop(call);
+            assert_eq!(env.as_ref(&store).value, calls, "in_future: {in_future}");
+        }
+        let after = instance.exports.get_global("after").unwrap();
+        assert_eq!(after.get(&mut store).unwrap_i32(), 0);
+    }
+}
+
 /// An async host function waits for a guest through its own `AsyncEnv`. The
 /// inner guest suspends, and both calls resume.
 #[test]
@@ -606,6 +739,43 @@ fn a_nested_typed_call_suspends_and_resumes() {
         panic!("the call did not finish");
     };
     assert_eq!(result.unwrap(), 103);
+}
+
+/// The future of a function that returns `Deferred` waits for a guest
+/// through a clone of the function's `AsyncEnv`, in its first poll or after
+/// it waited once. The inner guest suspends, and both calls resume.
+#[test]
+fn a_nested_call_from_a_deferred_future_suspends_and_resumes() {
+    struct Env {
+        inner: Option<Function>,
+    }
+    for wait_first in [false, true] {
+        let (mut store, inner, gate, _) = guest();
+        let env = FunctionEnv::new(&mut store, Env { inner: Some(inner) });
+        let outer = Function::new_typed_async(
+            &mut store,
+            &env,
+            move |cx: &mut AsyncEnv<Env>, x: i32| -> Deferred<Result<i32, RuntimeError>> {
+                let inner = cx.with(|env| env.data().inner.clone().unwrap());
+                let mut cx = cx.clone();
+                Deferred::pending(async move {
+                    if wait_first {
+                        YieldOnce(false).await;
+                    }
+                    let results = inner.call_async(&mut cx, &[Value::I32(x)]).await?;
+                    Ok(results[0].unwrap_i32() + 100)
+                })
+            },
+        );
+        let mut call = Box::pin(outer.call_async(&mut store, &[Value::I32(1)]));
+        assert!(poll(&mut call).is_pending(), "wait_first: {wait_first}");
+        assert!(poll(&mut call).is_pending(), "wait_first: {wait_first}");
+        gate.set(true);
+        let Poll::Ready(results) = poll(&mut call) else {
+            panic!("the call did not finish");
+        };
+        assert_eq!(results.unwrap()[0].unwrap_i32(), 103);
+    }
 }
 
 #[test]

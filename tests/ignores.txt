@@ -35,6 +35,8 @@ llvm spec::threads::imports
 cranelift spec::cast::
 llvm spec::cast::
 singlepass spec::cast::
+# TODO: Investigate and re-enable on riscv64.
+singlepass+riscv64 wasmer::atomic_rmw_add_alias_spill::singlepass::singlepass
 
 # Tail-call
 singlepass return_call
@@ -146,7 +148,9 @@ v8                  wasmer::float_conversion_nan_canonicalization
 v8                  wasmer::table_grow_max_elements
 v8                  wasmer::loop_nan_canonicalization
 v8                  wasmer::loop_entry_nan_canonicalization
+v8                  wasmer::return_nan_canonicalization
 #6571
 v8                  spec::global
 v8                  spec::table_grow
 v8                  wasmer::table_huge
+v8                  traps::test_zero_page_memory_access

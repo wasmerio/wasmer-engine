@@ -439,6 +439,7 @@ impl<'data> ModuleEnvironment<'data> {
             },
             data,
         });
+        self.module.num_active_data_segments += 1;
         Ok(())
     }
 
