@@ -72,6 +72,21 @@ pub(crate) struct StoreContextCheckpoint {
     borrow_count: u32,
 }
 
+/// Runs `f` on the top of the thread's stack of entries.
+///
+/// With the `sys` backend the top lives in the VM's thread-local (see
+/// [`wasmer_vm::store_context_slot`]), which entering Wasm looks up anyway: a
+/// call that installs its entry and enters Wasm then looks the thread up once.
+#[cfg(feature = "sys")]
+#[inline(always)]
+fn with_top<R>(f: impl FnOnce(&Cell<*const StoreContext>) -> R) -> R {
+    let slot: *const Cell<*const ()> = wasmer_vm::store_context_slot();
+    // Safety: `Cell` is `repr(transparent)`, and both pointers are thin, so
+    // the two cells have the same layout. The VM never touches the slot.
+    f(unsafe { &*slot.cast::<Cell<*const StoreContext>>() })
+}
+
+#[cfg(not(feature = "sys"))]
 thread_local! {
     /// The top entry of this thread's stack of entries, or null.
     static TOP: Cell<*const StoreContext> = const { Cell::new(ptr::null()) };
@@ -84,6 +99,7 @@ thread_local! {
 /// function that calls it, and is inlined into it or not depending on how the
 /// crate happens to be split into codegen units. A host function looks its
 /// store up here on every call.
+#[cfg(not(feature = "sys"))]
 #[inline]
 fn with_top<R>(f: impl FnOnce(&Cell<*const StoreContext>) -> R) -> R {
     TOP.try_with(f)

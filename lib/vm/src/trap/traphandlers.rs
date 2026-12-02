@@ -933,6 +933,9 @@ struct VmThread {
     /// the global `STACK_POOL`, whose atomics it saves, and a coroutine that
     /// is done puts its stack back here.
     stack_cache: ManuallyDrop<Cell<Option<DefaultStack>>>,
+    /// The top of the embedder's stack of executing stores (see
+    /// [`store_context_slot`]).
+    store_context: Cell<*const ()>,
 }
 
 const _: () = assert!(!mem::needs_drop::<VmThread>());
@@ -959,6 +962,7 @@ impl VmThread {
             suspendable: Cell::new(None),
             entries: ManuallyDrop::new(EntrySlots::new()),
             stack_cache: ManuallyDrop::new(Cell::new(None)),
+            store_context: Cell::new(ptr::null()),
         }
     }
 
@@ -1001,6 +1005,19 @@ impl VmThread {
     fn keeps(&self) -> bool {
         self.setup.get() == Setup::Ready
     }
+}
+
+/// A thread-local slot that the embedder keeps the top of its stack of
+/// executing stores in: null until it installs one, and never touched here.
+///
+/// It lives in the VM's own thread-local so that a call that installs a store
+/// and then enters Wasm looks the thread up once, not once for each: where a
+/// thread-local access is a function call, as on macOS, that call is a good
+/// part of what entering Wasm costs.
+#[doc(hidden)]
+#[inline(always)]
+pub fn store_context_slot() -> &'static Cell<*const ()> {
+    &VmThread::get().store_context
 }
 
 /// Releases what a thread caches when it exits (see [`THREAD_EXIT`]): the

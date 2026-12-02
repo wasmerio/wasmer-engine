@@ -185,6 +185,20 @@ pub fn install_unwinder(unwinder: Option<Box<dyn Fn(UnwindReason) + Send>>) {
 }
 
 thread_local! {
+    static STORE_CONTEXT: Cell<*const ()> = const { Cell::new(core::ptr::null()) };
+}
+
+/// A thread-local slot that the embedder keeps the top of its stack of
+/// executing stores in (see the `traphandlers` one).
+#[doc(hidden)]
+#[inline(always)]
+pub fn store_context_slot() -> &'static Cell<*const ()> {
+    // Safety: the thread-local has no destructor, so it lives as long as the
+    // thread, and it is not `Sync`: references to it stay on the thread.
+    unsafe { &*STORE_CONTEXT.with(core::ptr::from_ref) }
+}
+
+thread_local! {
     static UNWINDING: Cell<bool> = const { Cell::new(false) };
 }
 
