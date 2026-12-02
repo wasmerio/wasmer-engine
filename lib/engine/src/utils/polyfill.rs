@@ -9,17 +9,17 @@ use std::vec::Vec;
 use wasmer_types::entity::EntityRef;
 use wasmer_types::entity::packed_option::ReservedValue;
 use wasmer_types::{
-    ExportIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalType, ImportIndex, InitExpr,
-    InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureHash, SignatureIndex,
-    TableIndex, TableInitializer, TableType, TagIndex, Type,
+    ExportIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex,
+    InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureHash,
+    SignatureIndex, TableIndex, TableInitializer, TableType, TagIndex, Type, V128,
 };
 
 use wasmparser::{
-    self, BinaryReaderError, ElementItems, ElementKind, ElementSectionReader, Export,
-    ExportSectionReader, ExternalKind, FunctionSectionReader, GlobalSectionReader,
-    GlobalType as WPGlobalType, ImportSectionReader, Imports, MemorySectionReader,
-    MemoryType as WPMemoryType, NameSectionReader, Operator, Parser, Payload, TableSectionReader,
-    TagType as WPTagType, TypeRef, TypeSectionReader,
+    self, BinaryReaderError, DataKind, DataSectionReader, ElementItems, ElementKind,
+    ElementSectionReader, Export, ExportSectionReader, ExternalKind, FunctionSectionReader,
+    GlobalSectionReader, GlobalType as WPGlobalType, ImportSectionReader, Imports,
+    MemorySectionReader, MemoryType as WPMemoryType, NameSectionReader, Operator, Parser, Payload,
+    TableSectionReader, TagType as WPTagType, TypeRef, TypeSectionReader,
 };
 
 pub type WasmResult<T> = Result<T, String>;
@@ -289,8 +289,13 @@ impl ModuleInfoPolyfill {
         Ok(())
     }
 
-    pub(crate) fn declare_global(&mut self, global: GlobalType) -> WasmResult<()> {
+    pub(crate) fn declare_global(
+        &mut self,
+        global: GlobalType,
+        initializer: GlobalInit,
+    ) -> WasmResult<()> {
         self.info.globals.push(global);
+        self.info.global_initializers.push(initializer);
         Ok(())
     }
 
@@ -407,6 +412,10 @@ pub fn translate_module(data: &[u8]) -> WasmResult<ModuleInfoPolyfill> {
                 parse_tag_section(tags, &mut module_info)?;
             }
 
+            Payload::DataSection(data) => {
+                parse_data_section(data, &mut module_info)?;
+            }
+
             Payload::CustomSection(sectionreader) => {
                 // We still add the custom section data, but also read it as name section reader
                 let name = sectionreader.name();
@@ -480,16 +489,34 @@ fn parse_element_section(
 
         module.info.table_initializers.push(TableInitializer {
             table_index: TableIndex::from_u32(table_index.unwrap_or(0)),
-            offset_expr: parse_init_expr(&offset_expr, &module.info)?,
+            offset_expr: parse_init_expr(&offset_expr, &module.info, "element offset")?,
             elements: functions.into_boxed_slice(),
         });
     }
     Ok(())
 }
 
+/// Counts the active data segments. The host keeps their bytes.
+fn parse_data_section(
+    data: DataSectionReader<'_>,
+    module: &mut ModuleInfoPolyfill,
+) -> WasmResult<()> {
+    for segment in data {
+        if matches!(
+            segment.map_err(transform_err)?.kind,
+            DataKind::Active { .. }
+        ) {
+            module.info.num_active_data_segments += 1;
+        }
+    }
+    Ok(())
+}
+
+/// Translates the constant expression of `place`, such as an element offset.
 fn parse_init_expr(
     expression: &wasmparser::ConstExpr<'_>,
     module: &ModuleInfo,
+    place: &str,
 ) -> WasmResult<InitExpr> {
     let mut reader = expression.get_operators_reader();
     let mut operations = Vec::new();
@@ -502,13 +529,13 @@ fn parse_init_expr(
                 let index = GlobalIndex::from_u32(global_index);
                 match module
                     .global_type(index)
-                    .ok_or_else(|| format!("unknown global {global_index} in element offset"))?
+                    .ok_or_else(|| format!("unknown global {global_index} in {place}"))?
                     .ty
                 {
                     Type::I32 => operations.push(InitExprOp::GlobalGetI32(index)),
                     Type::I64 => operations.push(InitExprOp::GlobalGetI64(index)),
                     other => {
-                        return Err(format!("unsupported {other:?} global in element offset"));
+                        return Err(format!("unsupported {other:?} global in {place}"));
                     }
                 }
             }
@@ -519,7 +546,7 @@ fn parse_init_expr(
             Operator::I64Sub => operations.push(InitExprOp::I64Sub),
             Operator::I64Mul => operations.push(InitExprOp::I64Mul),
             other => {
-                return Err(format!("unsupported operator in element offset: {other:?}"));
+                return Err(format!("unsupported operator in {place}: {other:?}"));
             }
         }
     }
@@ -746,19 +773,53 @@ pub fn parse_global_section(
     module_info.reserve_globals(globals.count())?;
 
     for entry in globals {
-        let WPGlobalType {
-            content_type,
-            mutable,
-            ..
-        } = entry.map_err(transform_err)?.ty;
+        let wasmparser::Global {
+            ty:
+                WPGlobalType {
+                    content_type,
+                    mutable,
+                    ..
+                },
+            init_expr,
+        } = entry.map_err(transform_err)?;
+        let initializer = parse_global_initializer(&init_expr, &module_info.info)?;
         let global = GlobalType {
             ty: wptype_to_type(content_type)?,
             mutability: mutable.into(),
         };
-        module_info.declare_global(global)?;
+        module_info.declare_global(global, initializer)?;
     }
 
     Ok(())
+}
+
+/// A global's initializer, as the native translator records it
+/// (`parse_global_initializer` in `wasmer-compiler`): one operator as its own
+/// variant, anything longer as an expression.
+fn parse_global_initializer(
+    expression: &wasmparser::ConstExpr<'_>,
+    module: &ModuleInfo,
+) -> WasmResult<GlobalInit> {
+    let mut reader = expression.get_operators_reader();
+    let first = reader.read().map_err(transform_err)?;
+    if !matches!(reader.read().map_err(transform_err)?, Operator::End) {
+        return parse_init_expr(expression, module, "global initializer").map(GlobalInit::Expr);
+    }
+    Ok(match first {
+        Operator::I32Const { value } => GlobalInit::I32Const(value),
+        Operator::I64Const { value } => GlobalInit::I64Const(value),
+        Operator::F32Const { value } => GlobalInit::F32Const(f32::from_bits(value.bits())),
+        Operator::F64Const { value } => GlobalInit::F64Const(f64::from_bits(value.bits())),
+        Operator::V128Const { value } => GlobalInit::V128Const(V128::from(*value.bytes())),
+        Operator::RefNull { .. } => GlobalInit::RefNullConst,
+        Operator::RefFunc { function_index } => {
+            GlobalInit::RefFunc(FunctionIndex::from_u32(function_index))
+        }
+        Operator::GlobalGet { global_index } => {
+            GlobalInit::GetGlobal(GlobalIndex::from_u32(global_index))
+        }
+        other => return Err(format!("unsupported global initializer: {other:?}")),
+    })
 }
 
 /// Parses the Tag section of the wasm module.

@@ -204,6 +204,10 @@ pub struct ModuleInfo {
 
     /// Number of imported globals in the module.
     pub num_imported_globals: usize,
+
+    /// Number of active data segments in the module. Their bytes are not
+    /// kept here: a compiled artifact holds them as its data initializers.
+    pub num_active_data_segments: usize,
 }
 
 /// Mirror version of ModuleInfo that can derive rkyv traits
@@ -235,6 +239,7 @@ pub struct ArchivableModuleInfo {
     num_imported_tags: usize,
     num_imported_memories: usize,
     num_imported_globals: usize,
+    num_active_data_segments: usize,
 }
 
 impl From<ModuleInfo> for ArchivableModuleInfo {
@@ -265,6 +270,7 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
             num_imported_tags: it.num_imported_tags,
             num_imported_memories: it.num_imported_memories,
             num_imported_globals: it.num_imported_globals,
+            num_active_data_segments: it.num_active_data_segments,
         }
     }
 }
@@ -298,6 +304,7 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
             num_imported_tags: it.num_imported_tags,
             num_imported_memories: it.num_imported_memories,
             num_imported_globals: it.num_imported_globals,
+            num_active_data_segments: it.num_active_data_segments,
         }
     }
 }
@@ -365,6 +372,7 @@ impl PartialEq for ModuleInfo {
             && self.num_imported_tags == other.num_imported_tags
             && self.num_imported_memories == other.num_imported_memories
             && self.num_imported_globals == other.num_imported_globals
+            && self.num_active_data_segments == other.num_active_data_segments
     }
 }
 
