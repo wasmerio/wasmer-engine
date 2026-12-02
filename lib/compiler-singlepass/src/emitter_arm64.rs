@@ -2910,8 +2910,10 @@ pub fn gen_std_trampoline_arm64(
     // Write return values.
     let mut n_stack_return_slots: usize = 0;
     for i in 0..sig.results().len() {
-        let src = if let Some(&reg) = ARM64_RETURN_VALUE_REGISTERS.get(i) {
-            reg
+        let src = if sig.results().len() == 1 {
+            machine.get_scalar_return_location(sig.results()[i])
+        } else if let Some(&reg) = ARM64_RETURN_VALUE_REGISTERS.get(i) {
+            Location::GPR(reg)
         } else {
             a.emit_ldr(
                 Size::S64,
@@ -2919,13 +2921,9 @@ pub fn gen_std_trampoline_arm64(
                 Location::Memory(GPR::XzrSp, (n_stack_return_slots as u32 * 8) as _),
             )?;
             n_stack_return_slots += 1;
-            SCRATCH_REG
+            Location::GPR(SCRATCH_REG)
         };
-        a.emit_str(
-            Size::S64,
-            Location::GPR(src),
-            Location::Memory(args, (i * 16) as _),
-        )?;
+        a.emit_str(Size::S64, src, Location::Memory(args, (i * 16) as _))?;
         output_reporter.check(a.offset().0)?;
     }
 
@@ -3051,11 +3049,12 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
     // Fetch return value.
     if !sig.results().is_empty() {
         assert_eq!(sig.results().len(), 1);
-        a.emit_ldr(
-            Size::S64,
-            Location::GPR(GPR::X0),
-            Location::Memory(GPR::XzrSp, 0),
-        )?;
+        let (size, dst) = match sig.results()[0] {
+            Type::F32 => (Size::S32, Location::SIMD(NEON::V0)),
+            Type::F64 => (Size::S64, Location::SIMD(NEON::V0)),
+            _ => (Size::S64, Location::GPR(GPR::X0)),
+        };
+        a.emit_ldr(size, dst, Location::Memory(GPR::XzrSp, 0))?;
     }
 
     // Release values array.

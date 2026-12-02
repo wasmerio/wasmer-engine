@@ -1844,6 +1844,13 @@ impl Machine for MachineARM64 {
         Ok(())
     }
 
+    fn get_scalar_return_location(&self, ty: Type) -> Location {
+        match ty {
+            Type::F32 | Type::F64 => Location::SIMD(NEON::V0),
+            _ => Location::GPR(GPR::X0),
+        }
+    }
+
     fn get_return_value_location(
         &self,
         idx: usize,
@@ -2281,8 +2288,8 @@ impl Machine for MachineARM64 {
     }
 
     fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        self.assembler
-            .emit_mov(Size::S64, Location::GPR(GPR::X0), Location::SIMD(NEON::V0))
+        // Scalar float results are already in v0.
+        Ok(())
     }
 
     fn canonicalize_nan(

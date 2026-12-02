@@ -604,6 +604,55 @@ fn dynamic_function_float_results(config: crate::Config) -> Result<()> {
 }
 
 #[compiler_test(imports)]
+fn static_function_float_results(config: crate::Config) -> Result<()> {
+    let mut store = config.store();
+    let module = Module::new(
+        &store,
+        r#"
+        (type $t64 (func (param i32 f64) (result f64)))
+        (import "host" "ret_f32" (func $ret_f32 (param f32 i64) (result f32)))
+        (import "host" "ret_f64" (func $ret_f64 (type $t64)))
+        (table 1 funcref)
+        (elem (i32.const 0) func $ret_f64)
+        (func (export "ret_f32") (result i32)
+            (i32.reinterpret_f32 (call $ret_f32 (f32.const 1.5) (i64.const 7))))
+        (func (export "ret_f64") (result i64)
+            (i64.reinterpret_f64 (call $ret_f64 (i32.const 3) (f64.const 0.25))))
+        (func (export "ret_f64_indirect") (result i64)
+            (i64.reinterpret_f64
+                (call_indirect (type $t64) (i32.const 3) (f64.const 0.25) (i32.const 0))))
+        "#,
+    )?;
+    let imports = imports! {
+        "host" => {
+            "ret_f32" => Function::new_typed(&mut store, |x: f32, y: i64| -> f32 {
+                assert_eq!(x, 1.5);
+                assert_eq!(y, 7);
+                x + 1.0
+            }),
+            "ret_f64" => Function::new_typed(&mut store, |x: i32, y: f64| -> f64 {
+                assert_eq!(x, 3);
+                assert_eq!(y, 0.25);
+                x as f64 + y
+            }),
+        }
+    };
+    let instance = Instance::new(&mut store, &module, &imports)?;
+    let ret_f32: TypedFunction<(), i32> = instance.exports.get_typed_function(&store, "ret_f32")?;
+    let ret_f64: TypedFunction<(), i64> = instance.exports.get_typed_function(&store, "ret_f64")?;
+    let ret_f64_indirect: TypedFunction<(), i64> = instance
+        .exports
+        .get_typed_function(&store, "ret_f64_indirect")?;
+    assert_eq!(ret_f32.call(&mut store)? as u32, 2.5_f32.to_bits());
+    assert_eq!(ret_f64.call(&mut store)? as u64, 3.25_f64.to_bits());
+    assert_eq!(
+        ret_f64_indirect.call(&mut store)? as u64,
+        3.25_f64.to_bits()
+    );
+    Ok(())
+}
+
+#[compiler_test(imports)]
 fn wasm_import_mixed_float_params(config: crate::Config) -> Result<()> {
     let mut store = config.store();
     let callee = Module::new(
