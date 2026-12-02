@@ -86,6 +86,8 @@ pub enum DeterministicIdComponent {
     EnableM0,
     #[strum(serialize = "unaligned_mem")]
     ExperimentalUnalignedMemoryAccesses,
+    #[strum(serialize = "host_interrupts")]
+    HostInterrupts,
 }
 
 /// The compiler configuration options.
@@ -151,6 +153,12 @@ pub trait CompilerConfig {
         // in case they create an IR that they can verify.
     }
 
+    /// Control emission of host interrupt polls at function entry and loop headers.
+    ///
+    /// Enabled by default on the built-in compilers. Disabling polls also avoids
+    /// mapping the store's poll page for modules compiled with this setting.
+    fn enable_host_interrupts(&mut self, _enable: bool) {}
+
     /// Gets the custom compiler config
     fn compiler(self: Box<Self>) -> Box<dyn Compiler>;
 
@@ -195,6 +203,9 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// adds the compiler's middlewares.
     fn deterministic_id(&self) -> String;
 
+    /// Whether this compiler is configured to emit host interrupt polls.
+    fn host_interrupts_enabled(&self) -> bool;
+
     /// Validates a module.
     ///
     /// It returns the a successful Result in case is valid, `CompileError` in case is not.
@@ -228,6 +239,10 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     }
 
     /// Compiles a parsed module.
+    ///
+    /// The caller initializes `compile_info.host_interrupts` from
+    /// [`Compiler::host_interrupts_enabled`]. The compiler uses that value to
+    /// decide whether to emit polls and must preserve it in the artifact.
     ///
     /// Updates compilation metadata and returns the compiled native container
     /// or a [`CompileError`].

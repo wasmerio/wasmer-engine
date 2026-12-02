@@ -100,6 +100,7 @@ impl ArtifactBuild {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             cpu_features: cpu_features.as_u64(),
+            host_interrupts: compiler.host_interrupts_enabled(),
         };
         let compilation = compiler.compile_module(
             target,

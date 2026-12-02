@@ -1,4 +1,10 @@
-#![cfg(all(unix, feature = "experimental-host-interrupt"))]
+#![cfg(all(
+    unix,
+    not(feature = "baremetal"),
+    feature = "sys",
+    not(feature = "v8-default"),
+    any(feature = "cranelift", feature = "llvm", feature = "singlepass")
+))]
 
 // TODO: tests for recursive function calls across different stores
 
@@ -152,15 +158,12 @@ fn correct_store_is_interrupted_only() -> Result<()> {
 
 #[test]
 fn interrupted_store_cant_be_entered_again() -> Result<()> {
-    // It's important to build an actual Store here so that initialization
-    // logic is run and the signal handler is registered
-    let store = Store::default();
-    let store_id = store.id();
+    let objects = wasmer_vm::StoreObjects::default();
 
-    let interrupt_guard = wasmer_vm::interrupt_registry::install(store_id)?;
-    wasmer_vm::interrupt_registry::interrupt(store_id)?;
+    let interrupt_guard = wasmer_vm::interrupt_registry::install(&objects)?;
+    wasmer_vm::interrupt_registry::interrupt(objects.id())?;
     assert!(matches!(
-        wasmer_vm::interrupt_registry::install(store_id),
+        wasmer_vm::interrupt_registry::install(&objects),
         Err(wasmer_vm::interrupt_registry::InstallError::AlreadyInterrupted)
     ));
 
@@ -168,7 +171,7 @@ fn interrupted_store_cant_be_entered_again() -> Result<()> {
 
     // The refused entry must not count as an installation: once the last
     // real one is gone, the store can be entered again.
-    drop(wasmer_vm::interrupt_registry::install(store_id)?);
+    drop(wasmer_vm::interrupt_registry::install(&objects)?);
 
     Ok(())
 }
