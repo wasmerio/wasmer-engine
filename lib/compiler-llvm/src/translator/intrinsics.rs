@@ -61,9 +61,9 @@ pub struct X86_64Intrinsics<'ctx> {
     pub max_ps: FunctionValue<'ctx>,
     pub max_pd: FunctionValue<'ctx>,
     pub cvttps2dq: FunctionValue<'ctx>,
-    pub cvtps2udq128: FunctionValue<'ctx>,
-    pub cvtpd2dq: FunctionValue<'ctx>,
-    pub cvtpd2udq128: FunctionValue<'ctx>,
+    pub cvttps2udq128: FunctionValue<'ctx>,
+    pub cvttpd2dq: FunctionValue<'ctx>,
+    pub cvttpd2udq128: FunctionValue<'ctx>,
 }
 
 /// Struct containing LLVM and VM intrinsics.
@@ -1363,18 +1363,18 @@ impl<'ctx> Intrinsics<'ctx> {
                     ret_i32x4_take_f32x4,
                     None,
                 ),
-                cvtps2udq128: add_function_with_attrs(
-                    "llvm.x86.avx512.mask.cvtps2udq.128",
+                cvttps2udq128: add_function_with_attrs(
+                    "llvm.x86.avx512.mask.cvttps2udq.128",
                     ret_i32x4_take_f32x4_i32x4_i8,
                     None,
                 ),
-                cvtpd2dq: add_function_with_attrs(
-                    "llvm.x86.sse2.cvtpd2dq",
+                cvttpd2dq: add_function_with_attrs(
+                    "llvm.x86.sse2.cvttpd2dq",
                     ret_i32x4_take_f64x2,
                     None,
                 ),
-                cvtpd2udq128: add_function_with_attrs(
-                    "llvm.x86.avx512.mask.cvtpd2udq.128",
+                cvttpd2udq128: add_function_with_attrs(
+                    "llvm.x86.avx512.mask.cvttpd2udq.128",
                     ret_i32x4_take_f64x2_i32x4_i8,
                     None,
                 ),
