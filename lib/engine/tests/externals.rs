@@ -130,6 +130,44 @@ fn global_new_funcref() -> Result<(), String> {
 }
 
 #[engine_test]
+fn table_get_type_of_function_stored_by_wasm() -> Result<(), String> {
+    let mut store = Store::default();
+    let module = Module::new(
+        &store,
+        r#"(module
+            (table (export "table") 1 funcref)
+            (elem declare func $a)
+            (func $a (export "a") (param i32) (result i32) local.get 0)
+            (func (export "store") (table.set (i32.const 0) (ref.func $a))))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let instance =
+        Instance::new(&mut store, &module, &Imports::new()).map_err(|e| format!("{e:?}"))?;
+    let store_a = instance
+        .exports
+        .get_function("store")
+        .map_err(|e| format!("{e:?}"))?;
+    store_a
+        .call(&mut store, &[])
+        .map_err(|e| format!("{e:?}"))?;
+    let table = instance
+        .exports
+        .get_table("table")
+        .map_err(|e| format!("{e:?}"))?;
+
+    // "a" is never looked up as an export.
+    let Some(Value::FuncRef(Some(function))) = table.get(&mut store, 0) else {
+        return Err("no function in the table".into());
+    };
+    assert_eq!(
+        function.ty(&store),
+        FunctionType::new(vec![Type::I32], vec![Type::I32])
+    );
+
+    Ok(())
+}
+
+#[engine_test]
 fn table_get_function_types() -> Result<(), String> {
     let mut store = Store::default();
     let module = Module::new(

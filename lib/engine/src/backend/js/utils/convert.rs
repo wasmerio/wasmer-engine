@@ -306,13 +306,13 @@ impl AsJs for Function {
     /// Takes the form of an async host function that `as_jsvalue` gives for
     /// that function.
     fn from_jsvalue(
-        store: &mut impl AsStoreMut,
+        _store: &mut impl AsStoreMut,
         function_type: &Self::DefinitionType,
         value: &JsValue,
     ) -> Result<Self, JsError> {
         #[cfg(feature = "async")]
         let value = &crate::js::jspi::host_of(value);
-        Self::from_js_function(store, function_type, value)
+        Self::from_js_function(function_type, value)
     }
 }
 
@@ -321,28 +321,28 @@ impl Function {
     /// it: given as it is, but for the public form of an async host function,
     /// which is taken for that function.
     pub(crate) fn from_export_jsvalue(
-        store: &mut impl AsStoreMut,
         function_type: &crate::FunctionType,
         value: &JsValue,
     ) -> Result<Self, JsError> {
         #[cfg(feature = "async")]
         let value = &crate::js::jspi::host_of(value);
-        Self::from_js_function(store, function_type, value)
+        Self::from_js_function(function_type, value)
     }
 
+    /// Needs no store: a `js` function keeps nothing in one.
     fn from_js_function(
-        store: &mut impl AsStoreMut,
         function_type: &crate::FunctionType,
         value: &JsValue,
     ) -> Result<Self, JsError> {
         if value.is_instance_of::<JsFunction>() {
-            Ok(Self::from_vm_extern(
-                store,
-                crate::vm::VMExternFunction::Js(VMFunction::new(
-                    value.clone().unchecked_into::<JsFunction>(),
-                    function_type.clone(),
-                )),
-            ))
+            Ok(Self(crate::BackendFunction::Js(
+                crate::backend::js::function::Function {
+                    handle: VMFunction::new(
+                        value.clone().unchecked_into::<JsFunction>(),
+                        function_type.clone(),
+                    ),
+                },
+            )))
         } else {
             Err(JsError::new(&format!(
                 "Extern expect to be of type Function, but received {value:?}",

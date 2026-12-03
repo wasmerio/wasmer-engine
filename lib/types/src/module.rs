@@ -434,39 +434,44 @@ impl ModuleInfo {
             .collect::<Vec<FunctionType>>()
     }
 
+    /// The type of the export at `index`.
+    pub fn export_type(&self, index: &ExportIndex) -> ExternType {
+        match index {
+            ExportIndex::Function(i) => {
+                let signature = self.functions.get(*i).unwrap();
+                let func_type = self.signatures.get(*signature).unwrap();
+                ExternType::Function(func_type.clone())
+            }
+            ExportIndex::Table(i) => {
+                let table_type = self.tables.get(*i).unwrap();
+                ExternType::Table(*table_type)
+            }
+            ExportIndex::Memory(i) => {
+                let memory_type = self.memories.get(*i).unwrap();
+                ExternType::Memory(*memory_type)
+            }
+            ExportIndex::Global(i) => {
+                let global_type = self.globals.get(*i).unwrap();
+                ExternType::Global(*global_type)
+            }
+            ExportIndex::Tag(i) => {
+                let signature = self.tags.get(*i).unwrap();
+                let tag_type = self.signatures.get(*signature).unwrap();
+
+                ExternType::Tag(TagType {
+                    kind: crate::types::TagKind::Exception,
+                    params: tag_type.params().into(),
+                })
+            }
+        }
+    }
+
     /// Get the export types of the module
     pub fn exports(&'_ self) -> ExportsIterator<Box<dyn Iterator<Item = ExportType> + '_>> {
-        let iter = self.exports.iter().map(move |(name, export_index)| {
-            let extern_type = match export_index {
-                ExportIndex::Function(i) => {
-                    let signature = self.functions.get(*i).unwrap();
-                    let func_type = self.signatures.get(*signature).unwrap();
-                    ExternType::Function(func_type.clone())
-                }
-                ExportIndex::Table(i) => {
-                    let table_type = self.tables.get(*i).unwrap();
-                    ExternType::Table(*table_type)
-                }
-                ExportIndex::Memory(i) => {
-                    let memory_type = self.memories.get(*i).unwrap();
-                    ExternType::Memory(*memory_type)
-                }
-                ExportIndex::Global(i) => {
-                    let global_type = self.globals.get(*i).unwrap();
-                    ExternType::Global(*global_type)
-                }
-                ExportIndex::Tag(i) => {
-                    let signature = self.tags.get(*i).unwrap();
-                    let tag_type = self.signatures.get(*signature).unwrap();
-
-                    ExternType::Tag(TagType {
-                        kind: crate::types::TagKind::Exception,
-                        params: tag_type.params().into(),
-                    })
-                }
-            };
-            ExportType::new(name, extern_type)
-        });
+        let iter = self
+            .exports
+            .iter()
+            .map(move |(name, index)| ExportType::new(name, self.export_type(index)));
         ExportsIterator::new(Box::new(iter), self.exports.len())
     }
 

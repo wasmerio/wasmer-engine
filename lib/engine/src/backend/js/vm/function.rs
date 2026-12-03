@@ -2,7 +2,7 @@ use std::{any::Any, cell::RefCell, collections::HashMap};
 
 use crate::js::utils::js_handle::JsHandle;
 use js_sys::{Array, Function as JsFunction, Reflect, Symbol};
-use wasm_bindgen::{JsCast, JsValue};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
 use wasmer_types::{FunctionType, RawValue, Type};
 
 fn type_key() -> Symbol {
@@ -52,6 +52,30 @@ fn decode_types(types: &Array) -> Option<Vec<Type>> {
         .collect()
 }
 
+// Annotating the exported functions of an instance one call at a time costs
+// more than the instantiation itself when there are thousands of them. One
+// call does it, from a table that is built once for each module.
+#[wasm_bindgen(inline_js = r#"
+const tables = new WeakMap();
+export function has_export_types(module) {
+  return tables.has(module);
+}
+export function set_export_types(module, names, types) {
+  tables.set(module, [names, types]);
+}
+export function annotate_exports(module, exports, key) {
+  const [names, types] = tables.get(module);
+  for (let i = 0; i < names.length; i++) {
+    Reflect.set(exports[names[i]], key, types[i]);
+  }
+}
+"#)]
+extern "C" {
+    fn has_export_types(module: &JsValue) -> bool;
+    fn set_export_types(module: &JsValue, names: &Array, types: &Array);
+    fn annotate_exports(module: &JsValue, exports: &JsValue, key: &Symbol);
+}
+
 /// The VM Function type
 ///
 /// What a function keeps besides its type, it keeps on its JavaScript
@@ -86,6 +110,27 @@ impl VMFunction {
 
     pub(crate) fn annotate_type(function: &JsFunction, ty: &FunctionType) {
         let _ = Reflect::set(function, type_key().as_ref(), &encode_type(ty));
+    }
+
+    /// Annotates the functions that an instance of `module` exports, as
+    /// `annotate_type` does for one. `functions` lists them by name: it is
+    /// asked once for each module.
+    pub(crate) fn annotate_exported_types<'a, I>(
+        module: &JsValue,
+        exports: &JsValue,
+        functions: impl FnOnce() -> I,
+    ) where
+        I: Iterator<Item = (&'a str, FunctionType)>,
+    {
+        if !has_export_types(module) {
+            let (names, types) = (Array::new(), Array::new());
+            for (name, ty) in functions() {
+                names.push(&name.into());
+                types.push(&encode_type(&ty));
+            }
+            set_export_types(module, &names, &types);
+        }
+        annotate_exports(module, exports, &type_key());
     }
 
     pub(crate) fn type_from_js(function: &JsFunction) -> Option<FunctionType> {

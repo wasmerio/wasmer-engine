@@ -1,4 +1,4 @@
-use std::{collections::HashMap, path::Path};
+use std::{collections::HashMap, path::Path, sync::Arc};
 
 use bytes::Bytes;
 use js_sys::{Reflect, Uint8Array, WebAssembly};
@@ -46,13 +46,13 @@ pub struct Module {
     module: SharedJsHandle,
     name: Option<String>,
     #[cfg(feature = "wasm-types-polyfill")]
-    info: ModuleInfo,
+    info: Arc<ModuleInfo>,
     // `info` was parsed from this module's bytes, so it lists the same imports and
     // exports, in the same order, as the `WebAssembly.Module`.
     #[cfg(feature = "wasm-types-polyfill")]
     parsed: bool,
     // WebAssembly type hints
-    type_hints: Option<ModuleTypeHints>,
+    type_hints: Option<Arc<ModuleTypeHints>>,
     #[cfg(feature = "js-serializable-module")]
     raw_bytes: Option<Bytes>,
 }
@@ -205,7 +205,7 @@ impl Module {
                 crate::polyfill::translate_module(&binary[..]).map_err(CompileError::Validate)?;
 
             (
-                Some(ModuleTypeHints {
+                Some(Arc::new(ModuleTypeHints {
                     imports: translated
                         .info
                         .imports()
@@ -216,7 +216,7 @@ impl Module {
                         .exports()
                         .map(|export| export.ty().clone())
                         .collect::<Vec<_>>(),
-                }),
+                })),
                 translated.info.name.clone(),
                 translated.info,
             )
@@ -229,7 +229,7 @@ impl Module {
             type_hints,
             name,
             #[cfg(feature = "wasm-types-polyfill")]
-            info: module_info,
+            info: Arc::new(module_info),
             #[cfg(feature = "wasm-types-polyfill")]
             parsed: true,
             #[cfg(feature = "js-serializable-module")]
@@ -575,8 +575,52 @@ impl Module {
                 ));
             }
         }
-        self.type_hints = Some(type_hints);
+        self.type_hints = Some(Arc::new(type_hints));
         Ok(())
+    }
+
+    /// Each export's name and whether it is a function, when this module's
+    /// types were parsed: `exports()` without making a type for each one.
+    pub(crate) fn parsed_exports(&self) -> Option<impl Iterator<Item = (&str, bool)>> {
+        let info = self.parsed_info()?;
+        let hints = self.type_hints.as_ref().map(|hints| &hints.exports);
+        Some(info.exports.iter().enumerate().map(move |(i, (name, index))| {
+            let is_function = match hints.and_then(|hints| hints.get(i)) {
+                Some(hint) => matches!(hint, ExternType::Function(_)),
+                None => matches!(index, ExportIndex::Function(_)),
+            };
+            (name.as_str(), is_function)
+        }))
+    }
+
+    /// Writes its type on every function among `exports`, the exports of an
+    /// instance of this module, so that one found in a table later is typed.
+    pub(crate) fn annotate_exported_functions(&self, exports: &js_sys::Object) {
+        let Some(info) = self.parsed_info() else {
+            return;
+        };
+        let functions = || {
+            info.exports.keys().filter_map(|name| {
+                match self.parsed_export_type(name)? {
+                    ExternType::Function(ty) => Some((name.as_str(), ty)),
+                    _ => None,
+                }
+            })
+        };
+        crate::js::vm::VMFunction::annotate_exported_types(
+            &self.local_module(),
+            exports,
+            functions,
+        );
+    }
+
+    /// The type that `exports()` gives for the export `name`, when this
+    /// module's types were parsed.
+    pub(crate) fn parsed_export_type(&self, name: &str) -> Option<ExternType> {
+        let info = self.parsed_info()?;
+        let (i, _, index) = info.exports.get_full(name)?;
+        let hint = self.type_hints.as_ref().and_then(|hints| hints.exports.get(i));
+        Some(hint.cloned().unwrap_or_else(|| info.export_type(index)))
     }
 
     pub fn exports<'a>(&'a self) -> ExportsIterator<Box<dyn Iterator<Item = ExportType> + 'a>> {
@@ -683,7 +727,7 @@ impl From<WebAssembly::Module> for Module {
             name: None,
             type_hints: None,
             #[cfg(feature = "wasm-types-polyfill")]
-            info: ModuleInfo::default(),
+            info: Arc::default(),
             #[cfg(feature = "wasm-types-polyfill")]
             parsed: false,
             #[cfg(feature = "js-serializable-module")]

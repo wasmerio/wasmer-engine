@@ -1,9 +1,12 @@
+use std::sync::Arc;
+
 use js_sys::WebAssembly;
 
 use wasmer_types::ExternType;
 
 use crate::{
     AsStoreMut, BackendInstance, Exports, Extern, Function, Imports, InstantiationError, Module,
+    exports::ExportSource,
     js::{
         utils::{convert::AsJs, js_handle::JsHandle},
         vm::VMInstance,
@@ -14,6 +17,40 @@ use crate::{
 /// A WebAssembly `instance` in `js`.
 pub struct Instance {
     pub(crate) _handle: JsHandle<VMInstance>,
+}
+
+/// The exported functions of an instance, made as they are looked up.
+struct ExportedFunctions {
+    exports: JsHandle<js_sys::Object>,
+    module: Module,
+}
+
+// As for `VMFunction`: the handle checks that it is used on its own thread.
+unsafe impl Send for ExportedFunctions {}
+unsafe impl Sync for ExportedFunctions {}
+
+impl ExportedFunctions {
+    fn get(&self, name: &str) -> wasm_bindgen::JsValue {
+        // Annotation is here to prevent spurious IDE warnings.
+        #[allow(unused_unsafe)]
+        unsafe {
+            js_sys::Reflect::get(&self.exports, &name.into()).unwrap()
+        }
+    }
+}
+
+impl ExportSource for ExportedFunctions {
+    fn make(&self, name: &str) -> Extern {
+        let Some(ExternType::Function(function_type)) =
+            self.module.as_js().parsed_export_type(name)
+        else {
+            unreachable!("only functions of a parsed type are made lazily");
+        };
+        Function::from_export_jsvalue(&function_type, &self.get(name))
+            .map(Extern::Function)
+            .map_err(wasm_bindgen::JsValue::from)
+            .unwrap()
+    }
 }
 
 // Instance can't be Send in js because it doesn't support `structuredClone`
@@ -52,29 +89,45 @@ impl Instance {
         module: &Module,
         instance: WebAssembly::Instance,
     ) -> Result<(Self, Exports), InstantiationError> {
-        let instance_exports = instance.exports();
-
-        let exports = module
-            .exports()
-            .map(|export_type| {
-                let name = export_type.name();
-                let extern_type = export_type.ty();
-                // Annotation is here to prevent spurious IDE warnings.
-                #[allow(unused_unsafe)]
-                let js_export =
-                    unsafe { js_sys::Reflect::get(&instance_exports, &name.into()).unwrap() };
-                let extern_ = match extern_type {
-                    ExternType::Function(function_type) => {
-                        Function::from_export_jsvalue(&mut *store, function_type, &js_export)
-                            .map(Extern::Function)
-                    }
-                    _ => Extern::from_jsvalue(&mut *store, extern_type, &js_export),
+        let functions = Arc::new(ExportedFunctions {
+            exports: JsHandle::new(instance.exports()),
+            module: module.clone(),
+        });
+        let extern_of = |store: &mut _, name: &str, extern_type: &ExternType| {
+            let js_export = functions.get(name);
+            match extern_type {
+                ExternType::Function(function_type) => {
+                    Function::from_export_jsvalue(function_type, &js_export).map(Extern::Function)
                 }
-                .map_err(wasm_bindgen::JsValue::from)
-                .unwrap();
-                Ok((name.to_string(), extern_))
-            })
-            .collect::<Result<Exports, InstantiationError>>()?;
+                _ => Extern::from_jsvalue(store, extern_type, &js_export),
+            }
+            .map_err(wasm_bindgen::JsValue::from)
+            .unwrap()
+        };
+
+        let js_module = module.as_js();
+        let mut exports = Exports::lazy(module.exports().len(), functions.clone());
+        match js_module.parsed_exports() {
+            // A function is made when it is first looked up: a module can
+            // export thousands of them, and few are ever used.
+            Some(parsed) => {
+                js_module.annotate_exported_functions(&functions.exports);
+                for (name, is_function) in parsed {
+                    if is_function {
+                        exports.insert_lazy(name);
+                    } else {
+                        let extern_type = js_module.parsed_export_type(name).unwrap();
+                        exports.insert(name, extern_of(&mut *store, name, &extern_type));
+                    }
+                }
+            }
+            None => {
+                for export_type in module.exports() {
+                    let name = export_type.name();
+                    exports.insert(name, extern_of(&mut *store, name, export_type.ty()));
+                }
+            }
+        }
 
         let instance = Self {
             _handle: JsHandle::new(instance),

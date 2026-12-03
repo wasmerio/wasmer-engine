@@ -4,7 +4,7 @@ use indexmap::IndexMap;
 use std::fmt;
 use std::iter::{ExactSizeIterator, FromIterator};
 use std::ops::Deref;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use thiserror::Error;
 
 /// The `ExportError` can happen when trying to get a specific
@@ -59,10 +59,40 @@ pub enum ExportError {
 /// the types of instances.
 ///
 /// TODO: add examples of using exports
-#[derive(Clone, Default, PartialEq, Eq)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
+#[derive(Clone, Default)]
 pub struct Exports {
-    map: IndexMap<String, Extern>,
+    map: IndexMap<String, OnceLock<Extern>>,
+    /// Makes the exports that are looked up before they exist.
+    source: Option<Arc<dyn ExportSource>>,
+}
+
+/// Makes the exports of an instance one at a time, as they are looked up,
+/// for a backend where making all of them up front is expensive.
+pub(crate) trait ExportSource: Send + Sync {
+    /// Makes the export called `name`.
+    fn make(&self, name: &str) -> Extern;
+}
+
+impl PartialEq for Exports {
+    fn eq(&self, other: &Self) -> bool {
+        self.len() == other.len()
+            && self
+                .iter()
+                .all(|(name, value)| other.get_extern(name) == Some(value))
+    }
+}
+
+impl Eq for Exports {}
+
+#[cfg(feature = "artifact-size")]
+impl loupe::MemoryUsage for Exports {
+    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
+        std::mem::size_of_val(self)
+            + self
+                .iter()
+                .map(|(name, value)| name.size_of_val(tracker) + value.size_of_val(tracker))
+                .sum::<usize>()
+    }
 }
 
 /// Shared, read-only exports.
@@ -93,7 +123,33 @@ impl Exports {
     pub fn with_capacity(n: usize) -> Self {
         Self {
             map: IndexMap::with_capacity(n),
+            source: None,
         }
+    }
+
+    /// Creates `Exports` whose [`insert_lazy`](Self::insert_lazy) entries
+    /// are made by `source` when they are first looked up.
+    #[cfg_attr(not(feature = "js"), allow(dead_code))]
+    pub(crate) fn lazy(n: usize, source: Arc<dyn ExportSource>) -> Self {
+        Self {
+            map: IndexMap::with_capacity(n),
+            source: Some(source),
+        }
+    }
+
+    /// Adds an export that the source makes when it is first looked up.
+    #[cfg_attr(not(feature = "js"), allow(dead_code))]
+    pub(crate) fn insert_lazy(&mut self, name: impl Into<String>) {
+        self.map.insert(name.into(), OnceLock::new());
+    }
+
+    fn force<'a>(&'a self, name: &str, slot: &'a OnceLock<Extern>) -> &'a Extern {
+        slot.get_or_init(|| {
+            self.source
+                .as_ref()
+                .expect("an export that is not made yet has a source")
+                .make(name)
+        })
     }
 
     /// Return the number of exports in the `Exports` map.
@@ -112,7 +168,7 @@ impl Exports {
         S: Into<String>,
         E: Into<Extern>,
     {
-        self.map.insert(name.into(), value.into());
+        self.map.insert(name.into(), OnceLock::from(value.into()));
     }
 
     /// Get an export given a `name`.
@@ -127,7 +183,7 @@ impl Exports {
     /// If you want to get an export dynamically handling manually
     /// type checking manually, please use `get_extern`.
     pub fn get<'a, T: Exportable<'a>>(&'a self, name: &str) -> Result<&'a T, ExportError> {
-        match self.map.get(name) {
+        match self.get_extern(name) {
             None => Err(ExportError::Missing(name.to_string())),
             Some(extern_) => T::get_self_from_extern(extern_),
         }
@@ -175,7 +231,7 @@ impl Exports {
         Rets: WasmTypeList,
         T: ExportableWithGenerics<'a, Args, Rets>,
     {
-        match self.map.get(name) {
+        match self.get_extern(name) {
             None => Err(ExportError::Missing(name.to_string())),
             Some(extern_) => T::get_self_from_extern_with_generics(extern_),
         }
@@ -183,7 +239,7 @@ impl Exports {
 
     /// Get an export as an `Extern`.
     pub fn get_extern(&self, name: &str) -> Option<&Extern> {
-        self.map.get(name)
+        self.map.get(name).map(|slot| self.force(name, slot))
     }
 
     /// Returns true if the `Exports` contains the given export name.
@@ -195,9 +251,9 @@ impl Exports {
     }
 
     /// Get an iterator over the exports.
-    pub fn iter(&self) -> ExportsIterator<'_, indexmap::map::Iter<'_, String, Extern>> {
+    pub fn iter(&self) -> ExportsIterator<'_, ExportsIter<'_>> {
         ExportsIterator {
-            iter: self.map.iter(),
+            iter: self.into_iter(),
         }
     }
 }
@@ -276,26 +332,84 @@ where
 impl FromIterator<(String, Extern)> for Exports {
     fn from_iter<I: IntoIterator<Item = (String, Extern)>>(iter: I) -> Self {
         Self {
-            map: IndexMap::from_iter(iter),
+            map: iter
+                .into_iter()
+                .map(|(name, value)| (name, OnceLock::from(value)))
+                .collect(),
+            source: None,
         }
     }
 }
 
-impl IntoIterator for Exports {
-    type IntoIter = indexmap::map::IntoIter<String, Extern>;
+/// An iterator over the names and values of [`Exports`], by value.
+pub struct ExportsIntoIter {
+    exports: indexmap::map::IntoIter<String, OnceLock<Extern>>,
+    source: Option<Arc<dyn ExportSource>>,
+}
+
+impl Iterator for ExportsIntoIter {
     type Item = (String, Extern);
 
-    fn into_iter(self) -> Self::IntoIter {
-        self.map.into_iter()
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, slot) = self.exports.next()?;
+        let value = slot.into_inner().unwrap_or_else(|| {
+            self.source
+                .as_ref()
+                .expect("an export that is not made yet has a source")
+                .make(&name)
+        });
+        Some((name, value))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.exports.size_hint()
     }
 }
 
+impl ExactSizeIterator for ExportsIntoIter {}
+
+impl IntoIterator for Exports {
+    type IntoIter = ExportsIntoIter;
+    type Item = (String, Extern);
+
+    fn into_iter(self) -> Self::IntoIter {
+        ExportsIntoIter {
+            exports: self.map.into_iter(),
+            source: self.source,
+        }
+    }
+}
+
+/// An iterator over the names and values of [`Exports`], by reference.
+pub struct ExportsIter<'a> {
+    exports: &'a Exports,
+    slots: indexmap::map::Iter<'a, String, OnceLock<Extern>>,
+}
+
+impl<'a> Iterator for ExportsIter<'a> {
+    type Item = (&'a String, &'a Extern);
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let (name, slot) = self.slots.next()?;
+        Some((name, self.exports.force(name, slot)))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.slots.size_hint()
+    }
+}
+
+impl ExactSizeIterator for ExportsIter<'_> {}
+
 impl<'a> IntoIterator for &'a Exports {
-    type IntoIter = indexmap::map::Iter<'a, String, Extern>;
+    type IntoIter = ExportsIter<'a>;
     type Item = (&'a String, &'a Extern);
 
     fn into_iter(self) -> Self::IntoIter {
-        self.map.iter()
+        ExportsIter {
+            exports: self,
+            slots: self.map.iter(),
+        }
     }
 }
 

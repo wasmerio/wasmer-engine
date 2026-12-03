@@ -78,3 +78,50 @@ fn unit_native_function_env() -> Result<(), String> {
 
     Ok(())
 }
+
+#[engine_test]
+fn exports_are_listed_in_order() -> Result<(), String> {
+    let mut store = Store::default();
+    let module = Module::new(
+        &store,
+        r#"(module
+            (func (export "one") (result i32) i32.const 1)
+            (memory (export "memory") 1)
+            (global (export "global") i32 (i32.const 7))
+            (func (export "two") (result i32) i32.const 2))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let instance =
+        Instance::new(&mut store, &module, &Imports::new()).map_err(|e| format!("{e:?}"))?;
+    let exports = &instance.exports;
+
+    assert_eq!(exports.len(), 4);
+    assert!(exports.contains("two"));
+    assert!(exports.get_function("memory").is_err());
+    assert!(exports.get_function("missing").is_err());
+
+    // A copy taken before any export was looked up lists the same exports.
+    let copy = Exports::clone(exports);
+    let names = |exports: &Exports| {
+        exports
+            .iter()
+            .map(|(name, _)| name.clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(exports), ["one", "memory", "global", "two"]);
+    assert_eq!(names(&copy), names(exports));
+    assert_eq!(exports.iter().functions().count(), 2);
+    assert!(&copy == &**exports);
+
+    for (name, expected) in [("one", 1), ("two", 2)] {
+        let function = exports.get_function(name).map_err(|e| format!("{e:?}"))?;
+        let results = function
+            .call(&mut store, &[])
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(results[0], Value::I32(expected));
+    }
+    let owned = copy.into_iter().map(|(name, _)| name).collect::<Vec<_>>();
+    assert_eq!(owned, ["one", "memory", "global", "two"]);
+
+    Ok(())
+}
