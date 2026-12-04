@@ -155,7 +155,7 @@ pub trait CompilerConfig {
 
     /// Control emission of host interrupt polls at function entry and loop headers.
     ///
-    /// Enabled by default on the built-in compilers. Disabling polls also avoids
+    /// Disabled by default on the built-in compilers. Disabled polls also avoid
     /// mapping the store's poll page for modules compiled with this setting.
     fn enable_host_interrupts(&mut self, _enable: bool) {}
 

@@ -225,9 +225,9 @@ impl Store {
     /// until all installed entries exit. A request on an idle store has no
     /// effect. A forgotten suspended call can prevent the interrupt from clearing.
     ///
-    /// Cranelift, LLVM, and Singlepass emit polls at Wasm function entry and
-    /// loop headers by default. `CompilerConfig::enable_host_interrupts(false)`
-    /// disables these polls and avoids mapping a poll page for that module.
+    /// Cranelift, LLVM, and Singlepass do not emit polls by default.
+    /// `CompilerConfig::enable_host_interrupts(true)` emits polls at Wasm
+    /// function entry and loop headers and maps a poll page for that module.
     /// An interrupt wakes a blocking `memory.atomic.wait`, even without Wasm
     /// polls, but cannot preempt straight-line Wasm or a running host import.
     /// A suspended async call can observe an interrupt on its next poll, even

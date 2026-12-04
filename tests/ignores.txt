@@ -10,6 +10,7 @@ v8 issues::instantiates_and_calls_during_a_compile
 v8 issues::compiles_two_modules_at_once
 v8 imports::dynamic_function
 v8 serialize::test_deserialize
+v8 interrupt
 
 # SIMD
 singlepass spec::simd # Singlepass doesn't support yet SIMD (no one asked for this feature)

@@ -101,7 +101,7 @@ impl Singlepass {
         Self {
             enable_nan_canonicalization: true,
             allow_experimental_unaligned_memory_accesses: false,
-            host_interrupts: true,
+            host_interrupts: false,
             debugger: None,
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
             middlewares: vec![],

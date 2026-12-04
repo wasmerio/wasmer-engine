@@ -406,11 +406,12 @@ installed entry exits, new calls are refused, including nested calls from
 an async import that has already suspended. A forgotten suspended call can
 therefore leave its store interrupted until the store is dropped.
 
-Cranelift, LLVM, and Singlepass emit polls at Wasm function entry and loop
-headers by default. All instrumented instances in a store poll the same page.
-Set `CompilerConfig::enable_host_interrupts(false)` to omit these polls. A
-module compiled without polls does not cause the store to map a poll page,
-but interrupts can still be observed at host boundaries and by suspended calls.
+Cranelift, LLVM, and Singlepass do not emit polls by default. Set
+`CompilerConfig::enable_host_interrupts(true)` to emit polls at Wasm function
+entry and loop headers; all instrumented instances in a store poll the same
+page. A module compiled without polls does not cause the store to map a poll
+page, but interrupts can still be observed at host boundaries and by suspended
+calls.
 
 ## Owning-thread execution
 

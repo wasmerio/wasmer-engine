@@ -135,7 +135,7 @@ impl Cranelift {
             allow_experimental_unaligned_memory_accesses: false,
             enable_verifier: false,
             opt_level: CraneliftOptLevel::Speed,
-            host_interrupts: true,
+            host_interrupts: false,
             enable_pic: false,
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
             num_threads: std::thread::available_parallelism().unwrap_or(NonZero::new(1).unwrap()),

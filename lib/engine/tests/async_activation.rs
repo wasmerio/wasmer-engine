@@ -148,7 +148,10 @@ struct Guest {
 
 impl Guest {
     fn new(gates: &Gates) -> Self {
-        let mut store = Store::default();
+        Self::with_store(Store::default(), gates)
+    }
+
+    fn with_store(mut store: Store, gates: &Gates) -> Self {
         let module = Module::new(&store, WAT).unwrap();
         let host_future_dropped = self::gates();
         let env = FunctionEnv::new(&mut store, ());
@@ -427,9 +430,16 @@ fn pending_import_under_nested_sync_entry() {
 #[cfg(all(unix, feature = "cranelift", not(feature = "baremetal")))]
 fn interrupt_while_another_call_is_suspended(target: &str) {
     let at_running = target == "running";
+    use wasmer_engine::sys::{CompilerConfig, Cranelift};
+    // `spin` is only interrupted at the polls the compiler emits on request.
+    let store = || {
+        let mut compiler = Cranelift::default();
+        compiler.enable_host_interrupts(true);
+        Store::new(compiler)
+    };
     let g = gates();
-    let guest_a = Guest::new(&g);
-    let guest_b = Guest::new(&g);
+    let guest_a = Guest::with_store(store(), &g);
+    let guest_b = Guest::with_store(store(), &g);
     // Aimed at B, A spins until the signal was taken. Aimed at A, it spins
     // for much longer than that takes and then returns without going back to
     // the host, where a missed interrupt would be noticed after all.

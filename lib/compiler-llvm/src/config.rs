@@ -145,7 +145,7 @@ impl LLVM {
             enable_non_volatile_memops: false,
             enable_readonly_funcref_table: false,
             enable_m0: true,
-            host_interrupts: true,
+            host_interrupts: false,
             enable_perfmap: false,
             debugger: None,
             opt_level: LLVMOptLevel::Aggressive,

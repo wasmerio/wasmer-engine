@@ -7,6 +7,8 @@
 ))]
 
 // TODO: tests for recursive function calls across different stores
+// Interrupts of running Wasm, which need compiler polls, are in
+// `tests/compilers/interrupt.rs`.
 
 use std::{
     sync::{
@@ -23,138 +25,6 @@ use wasmer_engine::{
     imports,
 };
 use wasmer_vm::TrapCode;
-
-const INFINITE_LOOP_WAT: &str = r#"
-    (module
-      (func (export "infinite")
-        loop
-          br 0
-        end
-      )
-    )"#;
-
-// TODO: VMOwnedMemory doesn't support memory.atomic.wait, otherwise the
-// memory here doesn't need to be shared
-const INFINITE_ATOMIC_WAIT_WAT: &str = r#"
-    (module
-      (memory 1 1 shared)
-      (func (export "infinite")
-        i32.const 0
-        i32.const 0
-        i64.const -1
-        memory.atomic.wait32
-        drop
-      )
-    )"#;
-
-#[test]
-fn test_interrupt_hot_loop() -> Result<()> {
-    test_interruptible(INFINITE_LOOP_WAT)
-}
-
-#[test]
-fn test_interrupt_memory_wait() -> Result<()> {
-    test_interruptible(INFINITE_ATOMIC_WAIT_WAT)
-}
-
-// TODO: update/fix this as we implement more of the feature
-fn test_interruptible(wat: &'static str) -> Result<()> {
-    let barrier = Arc::new(Barrier::new(2));
-    let interrupter_slot = Arc::new(Mutex::new(None));
-
-    let worker = thread::spawn({
-        let barrier = barrier.clone();
-        let interrupter_slot = interrupter_slot.clone();
-        move || {
-            let wasm = wat::parse_str(wat)?;
-
-            let mut store = Store::default();
-            let interrupter = store.interrupter();
-            interrupter_slot.lock().unwrap().replace(interrupter);
-            let module = Module::new(&store, &wasm)?;
-            let imports = imports! {};
-            let instance = Instance::new(&mut store, &module, &imports)?;
-            let f = instance
-                .exports
-                .get_typed_function::<(), ()>(&store, "infinite")?;
-
-            barrier.wait();
-            anyhow::Ok(f.call(&mut store))
-        }
-    });
-
-    barrier.wait();
-    // Make absolutely sure the function is running WASM when we raise the signal
-    thread::sleep(Duration::from_millis(500));
-
-    interrupter_slot
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .interrupt();
-    let result = worker.join().unwrap().unwrap().unwrap_err();
-    assert_eq!(result.to_trap().unwrap(), TrapCode::HostInterrupt);
-
-    Ok(())
-}
-
-#[test]
-fn correct_store_is_interrupted_only() -> Result<()> {
-    let barrier = Arc::new(Barrier::new(2));
-    let finished = Arc::new(AtomicBool::new(false));
-    let interrupter_slot = Arc::new(Mutex::new(None));
-
-    let worker = thread::spawn({
-        let barrier = barrier.clone();
-        let finished = finished.clone();
-        let interrupter_slot = interrupter_slot.clone();
-        move || {
-            let wasm = wat::parse_str(INFINITE_LOOP_WAT)?;
-
-            let mut store = Store::default();
-            let interrupter = store.interrupter();
-            interrupter_slot.lock().unwrap().replace(interrupter);
-            let module = Module::new(&store, &wasm)?;
-            let imports = imports! {};
-            let instance = Instance::new(&mut store, &module, &imports)?;
-            let f = instance
-                .exports
-                .get_typed_function::<(), ()>(&store, "infinite")?;
-
-            barrier.wait();
-            let res = f.call(&mut store);
-            finished.store(true, Ordering::SeqCst);
-            anyhow::Ok(res)
-        }
-    });
-
-    let store2 = Store::default();
-    let interrupter2 = store2.interrupter();
-
-    barrier.wait();
-    // Make absolutely sure the function is running WASM when we raise the signal
-    thread::sleep(Duration::from_millis(500));
-
-    // Interrupt store2; this should have no effect
-    interrupter2.interrupt();
-    // Joining at this point will deadlock, wait for some time instead...
-    thread::sleep(Duration::from_millis(500));
-    // ... and make sure the code wasn't interrupted by checking the atomic
-    assert!(!finished.load(Ordering::SeqCst));
-
-    interrupter_slot
-        .lock()
-        .unwrap()
-        .as_ref()
-        .unwrap()
-        .interrupt();
-    let result = worker.join().unwrap().unwrap().unwrap_err();
-    assert!(finished.load(Ordering::SeqCst));
-    assert_eq!(result.to_trap().unwrap(), TrapCode::HostInterrupt);
-
-    Ok(())
-}
 
 #[test]
 fn interrupted_store_cant_be_entered_again() -> Result<()> {
