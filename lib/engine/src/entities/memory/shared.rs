@@ -13,6 +13,10 @@ use crate::{
 pub struct SharedMemory {
     pub(crate) memory: VMSharedMemory,
     ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>>,
+    /// The memory's own `LinearMemory`, which may be an embedder's wrapper,
+    /// reattached instead of `memory` so that it sees every operation.
+    #[cfg(feature = "sys")]
+    native_owner: Option<Arc<wasmer_vm::VMMemory>>,
 }
 
 /// Shared memory operations that do not hold the underlying memory alive.
@@ -41,6 +45,8 @@ impl Clone for SharedMemory {
         Self {
             memory: self.memory.clone(),
             ops: self.ops.clone(),
+            #[cfg(feature = "sys")]
+            native_owner: self.native_owner.clone(),
         }
     }
 }
@@ -48,7 +54,12 @@ impl Clone for SharedMemory {
 impl SharedMemory {
     /// Create a new shared memory.
     pub(crate) fn new(memory: VMSharedMemory) -> Self {
-        Self { memory, ops: None }
+        Self {
+            memory,
+            ops: None,
+            #[cfg(feature = "sys")]
+            native_owner: None,
+        }
     }
 
     /// Create a new shared memory with memory operations.
@@ -59,7 +70,26 @@ impl SharedMemory {
         Self {
             memory,
             ops: Some(ops),
+            #[cfg(feature = "sys")]
+            native_owner: None,
         }
+    }
+
+    /// Create a shared memory that keeps `owner`, the native memory it was
+    /// made from, so that attaching it keeps a custom `LinearMemory` (such as
+    /// an accounting wrapper) instead of flattening it to `memory`.
+    #[cfg(feature = "sys")]
+    pub(crate) fn new_native(
+        memory: VMSharedMemory,
+        owner: wasmer_vm::VMMemory,
+        ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>>,
+    ) -> Self {
+        let mut shared = match ops {
+            Some(ops) => Self::new_with_ops(memory, ops),
+            None => Self::new(memory),
+        };
+        shared.native_owner = Some(Arc::new(owner));
+        shared
     }
 
     /// Attach this shared memory to the provided store.
@@ -75,8 +105,19 @@ impl SharedMemory {
     ///
     /// On the `js` backend this fails if the memory has not been delivered to
     /// the current worker (see `wasmer_engine::js::receive_shared_object_message`).
-    /// Other backends always succeed.
+    /// A custom native `LinearMemory` may reject cloning for a new attachment.
     pub fn try_attach(self, store: &mut impl AsStoreMut) -> Result<Memory, MemoryError> {
+        #[cfg(feature = "sys")]
+        if let Some(owner) = self.native_owner {
+            let memory = match Arc::try_unwrap(owner) {
+                Ok(memory) => memory,
+                Err(owner) => owner.try_clone()?,
+            };
+            return Ok(Memory::new_from_existing(
+                store,
+                crate::vm::VMMemory::Sys(memory),
+            ));
+        }
         let memory = self.memory.try_into_vm_memory(store)?;
         Ok(Memory::new_from_existing(store, memory))
     }
@@ -265,9 +306,11 @@ mod tests {
         use wasmer_types::{MemoryStyle, MemoryType};
         use wasmer_vm::LinearMemory as _;
         let count = |count: &AtomicUsize| count.load(Ordering::SeqCst);
-        let raw =
-            wasmer_vm::VMSharedMemory::new(&MemoryType::new(1, Some(4), true), &MemoryStyle::Static)
-                .unwrap();
+        let raw = wasmer_vm::VMSharedMemory::new(
+            &MemoryType::new(1, Some(4), true),
+            &MemoryStyle::Static,
+        )
+        .unwrap();
         let counts = Arc::<Counts>::default();
         let custom = Counting {
             memory: raw.clone(),
@@ -296,7 +339,11 @@ mod tests {
         );
         attached.grow(&mut other, 1).unwrap();
         last.grow(&mut other, 1).unwrap();
-        assert_eq!(count(&counts.grows), 2, "growth goes through the custom memory");
+        assert_eq!(
+            count(&counts.grows),
+            2,
+            "growth goes through the custom memory"
+        );
         assert_eq!(raw.size().0, 3);
 
         let copy = memory.copy(&store).unwrap();
