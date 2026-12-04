@@ -321,6 +321,10 @@ harness = false
 required-features = ["wat", "cranelift"]
 
 [[bench]]
+name = "memory_view"
+harness = false
+
+[[bench]]
 name = "async_import"
 harness = false
 required-features = ["wat", "async"]
