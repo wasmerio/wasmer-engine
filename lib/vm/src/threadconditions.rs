@@ -24,6 +24,8 @@ pub enum WaiterError {
     AtomicsDisabled,
     /// The wait was interrupted through [`Waiter::interrupt`].
     Interrupted,
+    /// The address is out of bounds, or not aligned to the size of the value.
+    InvalidAddress,
 }
 
 impl std::fmt::Display for WaiterError {

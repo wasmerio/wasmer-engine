@@ -496,9 +496,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         calling_convention: CallingConvention,
     ) -> Result<Vec<Location<M::GPR, M::SIMD>>, CompileError> {
         // How many machine stack slots will all the locals use?
-        let num_mem_slots = (0..n)
-            .filter(|&x| self.machine.is_local_on_stack(x))
-            .count();
+        let num_mem_slots = (0..n).filter(|&x| x >= M::LOCAL_GPRS.len()).count();
 
         // Total size (in bytes) of the pre-allocated "static area" for this function's
         // locals and callee-saved registers.
@@ -508,7 +506,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Keep this consistent with the "Save callee-saved registers" code below.
         for i in 0..n {
             // If a local is not stored on stack, then it is allocated to a callee-saved register.
-            if !self.machine.is_local_on_stack(i) {
+            if i < M::LOCAL_GPRS.len() {
                 static_area_size += 8;
             }
         }
@@ -558,6 +556,16 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Locals are allocated on the stack from higher address to lower address,
         // so we won't skip the stack guard page here.
         let mut stack_offset: usize = 0;
+        let param_types = iter::once(Type::I64)
+            .chain(sig.params().iter().copied())
+            .collect_vec();
+        let param_locations = self.machine.get_typed_param_locations(
+            &param_types,
+            sig.results().len(),
+            true,
+            &mut stack_offset,
+            calling_convention,
+        )?;
         for (i, param) in sig.params().iter().enumerate() {
             let sz = match *param {
                 Type::I32 | Type::F32 => Size::S32,
@@ -567,13 +575,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     codegen_error!("singlepass init_local unimplemented type: {param}")
                 }
             };
-            let loc = self.machine.get_call_param_location(
-                sig.results().len(),
-                i + 1,
-                sz,
-                &mut stack_offset,
-                calling_convention,
-            );
+            let loc = param_locations[i + 1];
             self.machine
                 .move_location_extend(sz, false, loc, Size::S64, locations[i])?;
             self.ensure_output_size_within_limit()?;
@@ -582,7 +584,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Load vmctx into it's GPR.
         self.machine.move_location(
             Size::S64,
-            Location::GPR(self.machine.get_simple_param_location(0)),
+            Location::GPR(M::PARAM_GPRS[0]),
             Location::GPR(self.machine.get_vmctx_reg()),
         )?;
 
@@ -755,8 +757,16 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             WpType::V128 => unimplemented!(),
             _ => Size::S64,
         };
-        let param_sizes = params_type.map(get_size).collect_vec();
-        let return_value_sizes = return_types.map(get_size).collect_vec();
+        let param_types = params_type.collect_vec();
+        let return_types = return_types.collect_vec();
+        let param_sizes = param_types.iter().copied().map(get_size).collect_vec();
+        let return_value_sizes = return_types.iter().copied().map(get_size).collect_vec();
+        let native_type = |ty| match ty {
+            WpType::I32 => Type::I32,
+            WpType::F32 => Type::F32,
+            WpType::F64 => Type::F64,
+            _ => Type::I64,
+        };
 
         /* We're going to reuse the memory param locations for the return values. Any extra needed slots will be allocated on stack. */
         let used_stack_params = stack_params
@@ -804,23 +814,29 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         let mut stack_offset: usize = 0;
         // Allocate space for return values relative to SP (the allocation happens in reverse order, thus start with return slots).
         let mut return_args = Vec::with_capacity(return_value_sizes.len());
-        for i in 0..return_value_sizes.len() {
-            return_args.push(self.machine.get_return_value_location(i, &mut stack_offset));
+        for (i, ty) in return_types.iter().copied().enumerate() {
+            return_args.push(if return_types.len() == 1 {
+                self.machine.get_scalar_return_location(native_type(ty))
+            } else {
+                self.machine.get_return_value_location(i, &mut stack_offset)
+            });
         }
 
         // Allocate space for arguments relative to SP.
-        let mut args = Vec::with_capacity(params.len());
-        for (i, param_size) in param_sizes.iter().enumerate() {
-            args.push(self.machine.get_param_location(
-                match call_type {
-                    NativeCallType::IncludeVMCtxArgument => 1,
-                    NativeCallType::Unreachable => 0,
-                } + i,
-                *param_size,
-                &mut stack_offset,
-                calling_convention,
-            ));
+        let include_vmctx = matches!(call_type, NativeCallType::IncludeVMCtxArgument);
+        let mut native_params = Vec::with_capacity(param_types.len() + 1);
+        if include_vmctx {
+            native_params.push(Type::I64);
         }
+        native_params.extend(param_types.iter().copied().map(native_type));
+        let args = self.machine.get_typed_param_locations(
+            &native_params,
+            return_types.len(),
+            false,
+            &mut stack_offset,
+            calling_convention,
+        )?;
+        let args = if include_vmctx { &args[1..] } else { &args[..] };
 
         // Align stack to 16 bytes.
         let stack_unaligned = (self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT)
@@ -842,6 +858,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
 
         #[allow(clippy::type_complexity)]
         let mut call_movs = Vec::new();
+        let mut simd_movs = Vec::new();
         // Prepare register & stack parameters.
         for (i, ((param, _), param_size)) in
             (params.iter().zip(param_sizes.iter())).enumerate().rev()
@@ -851,6 +868,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 Location::GPR(x) => {
                     call_movs.push((*param, x, *param_size));
                 }
+                Location::SIMD(_) => simd_movs.push((*param, loc, *param_size)),
                 Location::Memory(_, _) => {
                     self.machine
                         .move_location_for_native(param_sizes[i], *param, loc)?;
@@ -864,8 +882,10 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }
         }
 
-        // Sort register moves so that register are not overwritten before read.
-        Self::sort_call_movs(&mut call_movs);
+        // SIMD immediates may need a temporary GPR: emit them before GPR args.
+        for (src, dst, size) in simd_movs {
+            self.machine.move_location_for_native(size, src, dst)?;
+        }
 
         // Emit register moves.
         for (loc, gpr, size) in call_movs {
@@ -882,7 +902,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             self.machine.move_location(
                 Size::S64,
                 Location::GPR(self.machine.get_vmctx_reg()),
-                Location::GPR(self.machine.get_simple_param_location(0)),
+                Location::GPR(M::PARAM_GPRS[0]),
             )?; // vmctx
         }
 
@@ -993,7 +1013,12 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Push return value slots for the function return on the stack.
         self.value_stack.extend((0..return_types.len()).map(|i| {
             (
-                self.machine.get_call_return_value_location(i),
+                if return_types.len() == 1 {
+                    self.machine
+                        .get_scalar_return_location(self.signature.results()[i])
+                } else {
+                    self.machine.get_call_return_value_location(i)
+                },
                 CanonicalizeType::None,
             )
         }));
@@ -2420,28 +2445,47 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                 }
 
-                let call_target = if function_index < self.module.num_imported_functions {
-                    CompiledKind::ImportFunctionTrampoline(
-                        FunctionIndex::new(function_index),
-                        FunctionType::default(),
-                    )
-                } else {
-                    CompiledKind::Local(
-                        LocalFunctionIndex::new(
-                            function_index - self.module.num_imported_functions,
-                        ),
-                        String::new(),
-                    )
-                };
-                let symbol = self.object.symbol_for_target(call_target);
                 self.emit_call_native(
                     |this| {
                         let offset = this
                             .machine
                             .mark_instruction_with_trap_code(TrapCode::StackOverflow);
-                        let relocations = this.machine.emit_call_with_reloc(symbol)?;
+                        if function_index < this.module.num_imported_functions {
+                            let index = FunctionIndex::new(function_index);
+                            let vmctx = this.machine.get_vmctx_reg();
+                            let target = this.machine.get_gpr_for_call();
+                            this.machine.move_location(
+                                Size::S64,
+                                Location::Memory(
+                                    vmctx,
+                                    vmctx_offset(
+                                        this.vmoffsets.vmctx_vmfunction_import_body(index),
+                                    )?,
+                                ),
+                                Location::GPR(target),
+                            )?;
+                            this.machine.move_location(
+                                Size::S64,
+                                Location::Memory(
+                                    vmctx,
+                                    vmctx_offset(
+                                        this.vmoffsets.vmctx_vmfunction_import_vmctx(index),
+                                    )?,
+                                ),
+                                Location::GPR(M::PARAM_GPRS[0]),
+                            )?;
+                            this.machine.emit_call_register(target)?;
+                        } else {
+                            let symbol = this.object.symbol_for_target(CompiledKind::Local(
+                                LocalFunctionIndex::new(
+                                    function_index - this.module.num_imported_functions,
+                                ),
+                                String::new(),
+                            ));
+                            let relocations = this.machine.emit_call_with_reloc(symbol)?;
+                            this.object.relocations.extend(relocations);
+                        }
                         this.machine.mark_instruction_address_end(offset);
-                        this.object.relocations.extend(relocations);
                         Ok(())
                     },
                     params.iter().copied(),
@@ -2667,7 +2711,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         this.machine.move_location(
                             Size::S64,
                             Location::Memory(gpr_for_call, vmcaller_checked_anyfunc_vmctx),
-                            Location::GPR(this.machine.get_simple_param_location(0)),
+                            Location::GPR(M::PARAM_GPRS[0]),
                         )?;
 
                         this.machine.emit_call_location(Location::Memory(
@@ -3845,14 +3889,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     self.machine.emit_label(frame.label)?;
                     self.finalize_locals()?;
                     self.machine.emit_function_epilog()?;
-
-                    // Make a copy of the return value in XMM0, as required by the SysV CC.
-                    #[allow(clippy::collapsible_if, reason = "hard to read otherwise")]
-                    if let Ok(&return_type) = self.signature.results().iter().exactly_one()
-                        && (return_type == Type::F32 || return_type == Type::F64)
-                    {
-                        self.machine.emit_function_return_float()?;
-                    }
                     self.machine.emit_ret()?;
                 } else {
                     let released = self.value_stack.split_off(frame.value_stack_depth_after());
@@ -6188,53 +6224,4 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             maximum_stack_usage,
         })
     }
-    // FIXME: This implementation seems to be not enough to resolve all kinds of register dependencies
-    // at call place.
-    #[allow(clippy::type_complexity)]
-    fn sort_call_movs(movs: &mut [(Location<M::GPR, M::SIMD>, M::GPR, Size)]) {
-        for i in 0..movs.len() {
-            for j in (i + 1)..movs.len() {
-                if let Location::GPR(src_gpr) = movs[j].0
-                    && src_gpr == movs[i].1
-                {
-                    movs.swap(i, j);
-                }
-            }
-        }
-    }
-
-    // Cycle detector. Uncomment this to debug possibly incorrect call-mov sequences.
-    /*
-    {
-        use std::collections::{HashMap, HashSet, VecDeque};
-        let mut mov_map: HashMap<GPR, HashSet<GPR>> = HashMap::new();
-        for mov in movs.iter() {
-            if let Location::GPR(src_gpr) = mov.0 {
-                if src_gpr != mov.1 {
-                    mov_map.entry(src_gpr).or_insert_with(|| HashSet::new()).insert(mov.1);
-                }
-            }
-        }
-
-        for (start, _) in mov_map.iter() {
-            let mut q: VecDeque<GPR> = VecDeque::new();
-            let mut black: HashSet<GPR> = HashSet::new();
-
-            q.push_back(*start);
-            black.insert(*start);
-
-            while q.len() > 0 {
-                let reg = q.pop_front().unwrap();
-                let empty_set = HashSet::new();
-                for x in mov_map.get(&reg).unwrap_or(&empty_set).iter() {
-                    if black.contains(x) {
-                        panic!("cycle detected");
-                    }
-                    q.push_back(*x);
-                    black.insert(*x);
-                }
-            }
-        }
-    }
-    */
 }

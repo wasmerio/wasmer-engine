@@ -146,18 +146,6 @@ impl WasmMmap {
         Ok(())
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.size.0 = 0;
-        // update memory definition
-        unsafe {
-            let mut md_ptr = self.vm_memory_definition.as_ptr();
-            let md = md_ptr.as_mut();
-            md.current_length = 0;
-        }
-        Ok(())
-    }
-
     /// Copies the memory
     /// (in this case it performs a copy-on-write to save memory)
     pub fn copy(&self) -> Result<Self, MemoryError> {
@@ -439,12 +427,6 @@ impl LinearMemory for VMOwnedMemory {
         self.mmap.grow_at_least(min_size, self.config.clone())
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.mmap.reset()?;
-        Ok(())
-    }
-
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
     fn vmmemory(&self) -> NonNull<VMMemoryDefinition> {
         self.mmap.vm_memory_definition.as_ptr()
@@ -556,6 +538,67 @@ impl VMSharedMemory {
             conditions: ThreadConditions::new(),
         })
     }
+
+    /// Whether the `VMMemoryDefinition` of this memory lives in the
+    /// `VMContext` of the instance that defined it.
+    ///
+    /// Such a memory reads its size through that instance, so it must not be
+    /// used once the instance is gone, even though the allocation itself is
+    /// kept alive by every handle.
+    pub fn is_instance_owned(&self) -> bool {
+        matches!(
+            self.mmap.read().unwrap().vm_memory_definition,
+            MaybeInstanceOwned::Instance(_)
+        )
+    }
+
+    /// Waits on `address` while it holds `expected`, like
+    /// `memory.atomic.wait32` and `memory.atomic.wait64` do.
+    ///
+    /// The value is compared under the lock that `notify` takes, so a notify
+    /// that follows a store of a new value is never missed. Returns `0` when
+    /// woken, `1` when the value differs and `2` on timeout.
+    ///
+    /// The address is checked against the memory's bounds and the alignment
+    /// of `expected`. The size is read from the allocation, not from the
+    /// memory definition, so this is also sound for an
+    /// [instance-owned](Self::is_instance_owned) memory whose instance is gone.
+    pub fn wait(
+        &self,
+        address: u32,
+        expected: ExpectedValue,
+        timeout: Option<Duration>,
+    ) -> Result<u32, WaiterError> {
+        // `None` sleeps unconditionally; its address is checked as a 32-bit
+        // one.
+        let width: u64 = match expected {
+            ExpectedValue::None | ExpectedValue::U32(_) => 4,
+            ExpectedValue::U64(_) => 8,
+        };
+        let memory_base = {
+            let guard = self.mmap.read().unwrap();
+            let end = u64::from(address) + width;
+            if !u64::from(address).is_multiple_of(width) || end > guard.size.bytes().0 as u64 {
+                return Err(WaiterError::InvalidAddress);
+            }
+            // Like the waits of compiled code, this relies on the memory not
+            // moving while it is shared: `MemoryStyle::Static` reserves the
+            // whole 32-bit range up front, so `grow` never moves it.
+            guard.alloc.as_ptr() as *mut u8
+        };
+        let dst = NotifyLocation {
+            address,
+            memory_base,
+        };
+        // SAFETY: the address is aligned and in bounds, and the allocation is
+        // kept alive by `self` and never shrinks or, under the static style,
+        // moves.
+        unsafe {
+            self.conditions
+                .clone()
+                .do_wait(dst, expected, timeout, &Arc::new(Waiter::new()))
+        }
+    }
 }
 
 impl LinearMemory for VMSharedMemory {
@@ -593,13 +636,6 @@ impl LinearMemory for VMSharedMemory {
     fn grow_at_least(&mut self, min_size: u64) -> Result<(), MemoryError> {
         let mut guard = self.mmap.write().unwrap();
         guard.grow_at_least(min_size, self.config.clone())
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        let mut guard = self.mmap.write().unwrap();
-        guard.reset()?;
-        Ok(())
     }
 
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
@@ -694,12 +730,6 @@ impl LinearMemory for VMMemory {
     /// for the min size then this function does nothing
     fn grow_at_least(&mut self, min_size: u64) -> Result<(), MemoryError> {
         self.0.grow_at_least(min_size)
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.0.reset()?;
-        Ok(())
     }
 
     /// Returns the memory style for this memory.
@@ -864,13 +894,6 @@ where
     fn grow_at_least(&mut self, _min_size: u64) -> Result<(), MemoryError> {
         Err(MemoryError::UnsupportedOperation {
             message: "grow_at_least() is not supported".to_string(),
-        })
-    }
-
-    /// Resets the memory back to zero length
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        Err(MemoryError::UnsupportedOperation {
-            message: "reset() is not supported".to_string(),
         })
     }
 

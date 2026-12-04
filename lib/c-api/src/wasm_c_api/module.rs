@@ -50,6 +50,99 @@ pub unsafe extern "C" fn wasm_module_new(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_module_delete(_module: Option<Box<wasm_module_t>>) {}
 
+/// A compiled module that is not tied to a store or a thread: it can be
+/// sent to another thread, obtained in any number of stores there with
+/// [`wasm_module_obtain`], and deleted on any thread.
+#[allow(non_camel_case_types)]
+pub struct wasm_shared_module_t {
+    inner: Module,
+}
+
+/// Shares a module, so that a store on another thread can obtain it with
+/// [`wasm_module_obtain`]. The module is not compiled again.
+///
+/// Returns `NULL` when `module` is `NULL`.
+///
+/// # Example
+///
+/// ```rust
+/// # use inline_c::assert_c;
+/// # fn main() {
+/// #    (assert_c! {
+/// # #include "tests/wasmer.h"
+/// #
+/// int main() {
+///     wasm_engine_t* engine = wasm_engine_new();
+///     wasm_store_t* store = wasm_store_new(engine);
+///
+///     wasm_byte_vec_t wat;
+///     wasmer_byte_vec_new_from_string(&wat, "(module (func (export \"run\")))");
+///     wasm_byte_vec_t wasm;
+///     wat2wasm(&wat, &wasm);
+///     wasm_module_t* module = wasm_module_new(store, &wasm);
+///     assert(module);
+///
+///     // Share the module, and obtain it in another store, which could be
+///     // on another thread.
+///     wasm_shared_module_t* shared = wasm_module_share(module);
+///     assert(shared);
+///     wasm_module_delete(module);
+///     wasm_store_delete(store);
+///
+///     wasm_store_t* other_store = wasm_store_new(engine);
+///     wasm_module_t* obtained = wasm_module_obtain(other_store, shared);
+///     assert(obtained);
+///     wasm_shared_module_delete(shared);
+///
+///     wasm_extern_vec_t imports = WASM_EMPTY_VEC;
+///     wasm_instance_t* instance = wasm_instance_new(other_store, obtained, &imports, NULL);
+///     assert(instance);
+///
+///     wasm_instance_delete(instance);
+///     wasm_module_delete(obtained);
+///     wasm_byte_vec_delete(&wasm);
+///     wasm_byte_vec_delete(&wat);
+///     wasm_store_delete(other_store);
+///     wasm_engine_delete(engine);
+///
+///     return 0;
+/// }
+/// #    })
+/// #    .success();
+/// # }
+/// ```
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_module_share(
+    module: Option<&wasm_module_t>,
+) -> Option<Box<wasm_shared_module_t>> {
+    Some(Box::new(wasm_shared_module_t {
+        inner: module?.inner.clone(),
+    }))
+}
+
+/// Obtains a shared module for `store`, which may be on another thread than
+/// the store the module was compiled in. `shared` stays valid, and can be
+/// obtained again.
+///
+/// As for a module made by [`wasm_module_new`] in another store, whether the
+/// engine of `store` can run it is checked when it is instantiated.
+///
+/// Returns `NULL` when `store` or `shared` is `NULL`.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_module_obtain(
+    store: Option<&mut wasm_store_t>,
+    shared: Option<&wasm_shared_module_t>,
+) -> Option<Box<wasm_module_t>> {
+    store?;
+    Some(Box::new(wasm_module_t {
+        inner: shared?.inner.clone(),
+    }))
+}
+
+/// Deletes a shared module. The modules obtained from it are not affected.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn wasm_shared_module_delete(_shared: Option<Box<wasm_shared_module_t>>) {}
+
 /// Validates a new WebAssembly module given the configuration
 /// in the [store][super::store].
 ///

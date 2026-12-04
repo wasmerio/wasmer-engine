@@ -1,10 +1,11 @@
 //! X64 structures.
 
 #![allow(clippy::upper_case_acronyms)]
-use crate::location::CombinedRegister;
+
 use crate::location::Reg as AbstractReg;
+use crate::{machine::Machine, machine_x64::MachineX86_64};
 use std::slice::Iter;
-use wasmer_types::{CompileError, Type, target::CallingConvention};
+use wasmer_types::{CompileError, Type};
 
 /// General-purpose registers.
 #[repr(u8)]
@@ -184,50 +185,39 @@ pub enum X64Register {
     XMM(XMM),
 }
 
-impl CombinedRegister for X64Register {
-    /// Convert from a GPR register
-    fn from_gpr(x: u16) -> Self {
-        X64Register::GPR(GPR::from_index(x as usize).unwrap())
-    }
-    /// Convert from an SIMD register
-    fn from_simd(x: u16) -> Self {
-        X64Register::XMM(XMM::from_index(x as usize).unwrap())
-    }
-
-    /* x86_64-abi-0.99.pdf
-     * Register Name                    | Number | Abbreviation
-     * General Purpose Register RAX     | 0      | %rax
-     * General Purpose Register RDX     | 1      | %rdx
-     * General Purpose Register RCX     | 2      | %rcx
-     * General Purpose Register RBX     | 3      | %rbx
-     * General Purpose Register RSI     | 4      | %rsi
-     * General Purpose Register RDI     | 5      | %rdi
-     * Frame Pointer Register   RBP     | 6      | %rbp
-     * Stack Pointer Register   RSP     | 7      | %rsp
-     * Extended Integer Registers 8-15  | 8-15   | %r8-%r15
-     * Return Address RA                | 16     |
-     * Vector Registers 0-7             | 17-24  | %xmm0-%xmm7
-     * Extended Vector Registers 8-15   | 25-32  | %xmm8-%xmm15
-     * Floating Point Registers 0-7     | 33-40  | %st0-%st7
-     * MMX Registers 0-7                | 41-48  | %mm0-%mm7
-     * Flag Register                    | 49     | %rFLAGS
-     * Segment Register ES              | 50     | %es
-     * Segment Register CS              | 51     | %cs
-     * Segment Register SS              | 52     | %ss
-     * Segment Register DS              | 53     | %ds
-     * Segment Register FS              | 54     | %fs
-     * Segment Register GS              | 55     | %gs
-     * Reserved                         | 56-57  |
-     * FS Base address                  | 58     | %fs.base
-     * GS Base address                  | 59     | %gs.base
-     * Reserved                         | 60-61  |
-     * Task Register                    | 62     | %tr
-     * LDT Register                     | 63     | %ldtr
-     * 128-bit Media Control and Status | 64     | %mxcsr
-     * x87 Control Word                 | 65     | %fcw
-     * x87 Status Word                  | 66     | %fsw
-     */
-}
+/* x86_64-abi-0.99.pdf
+ * Register Name                    | Number | Abbreviation
+ * General Purpose Register RAX     | 0      | %rax
+ * General Purpose Register RDX     | 1      | %rdx
+ * General Purpose Register RCX     | 2      | %rcx
+ * General Purpose Register RBX     | 3      | %rbx
+ * General Purpose Register RSI     | 4      | %rsi
+ * General Purpose Register RDI     | 5      | %rdi
+ * Frame Pointer Register   RBP     | 6      | %rbp
+ * Stack Pointer Register   RSP     | 7      | %rsp
+ * Extended Integer Registers 8-15  | 8-15   | %r8-%r15
+ * Return Address RA                | 16     |
+ * Vector Registers 0-7             | 17-24  | %xmm0-%xmm7
+ * Extended Vector Registers 8-15   | 25-32  | %xmm8-%xmm15
+ * Floating Point Registers 0-7     | 33-40  | %st0-%st7
+ * MMX Registers 0-7                | 41-48  | %mm0-%mm7
+ * Flag Register                    | 49     | %rFLAGS
+ * Segment Register ES              | 50     | %es
+ * Segment Register CS              | 51     | %cs
+ * Segment Register SS              | 52     | %ss
+ * Segment Register DS              | 53     | %ds
+ * Segment Register FS              | 54     | %fs
+ * Segment Register GS              | 55     | %gs
+ * Reserved                         | 56-57  |
+ * FS Base address                  | 58     | %fs.base
+ * GS Base address                  | 59     | %gs.base
+ * Reserved                         | 60-61  |
+ * Task Register                    | 62     | %tr
+ * LDT Register                     | 63     | %ldtr
+ * 128-bit Media Control and Status | 64     | %mxcsr
+ * x87 Control Word                 | 65     | %fcw
+ * x87 Status Word                  | 66     | %fsw
+ */
 
 /// An allocator that allocates registers for function arguments according to the System V ABI.
 #[derive(Default)]
@@ -238,27 +228,11 @@ pub struct ArgumentRegisterAllocator {
 
 impl ArgumentRegisterAllocator {
     /// Allocates a register for argument type `ty`. Returns `None` if no register is available for this type.
-    pub fn next(
-        &mut self,
-        ty: Type,
-        calling_convention: CallingConvention,
-    ) -> Result<Option<X64Register>, CompileError> {
+    pub fn next(&mut self, ty: Type) -> Result<Option<X64Register>, CompileError> {
         let ret = {
-            static GPR_SEQ: &[GPR] = &[GPR::RDI, GPR::RSI, GPR::RDX, GPR::RCX, GPR::R8, GPR::R9];
-            static XMM_SEQ: &[XMM] = &[
-                XMM::XMM0,
-                XMM::XMM1,
-                XMM::XMM2,
-                XMM::XMM3,
-                XMM::XMM4,
-                XMM::XMM5,
-                XMM::XMM6,
-                XMM::XMM7,
-            ];
             match ty {
                 Type::I32 | Type::I64 | Type::FuncRef | Type::ExternRef => {
-                    if self.n_gprs < GPR_SEQ.len() {
-                        let gpr = GPR_SEQ[self.n_gprs];
+                    if let Some(&gpr) = MachineX86_64::PARAM_GPRS.get(self.n_gprs) {
                         self.n_gprs += 1;
                         Some(X64Register::GPR(gpr))
                     } else {
@@ -266,8 +240,7 @@ impl ArgumentRegisterAllocator {
                     }
                 }
                 Type::F32 | Type::F64 => {
-                    if self.n_xmms < XMM_SEQ.len() {
-                        let xmm = XMM_SEQ[self.n_xmms];
+                    if let Some(&xmm) = MachineX86_64::PARAM_SIMDS.get(self.n_xmms) {
                         self.n_xmms += 1;
                         Some(X64Register::XMM(xmm))
                     } else {
@@ -276,7 +249,7 @@ impl ArgumentRegisterAllocator {
                 }
                 _ => {
                     return Err(CompileError::Codegen(format!(
-                        "No register available for {calling_convention:?} and type {ty}"
+                        "No System V register available for type {ty}"
                     )));
                 }
             }

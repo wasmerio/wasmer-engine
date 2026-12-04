@@ -17,8 +17,8 @@ use wasmer_compiler::{
     wasmparser::MemArg,
 };
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, TrapCode,
-    TrapInformation, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, TrapCode, TrapInformation, Type,
+    VMOffsets,
     target::{Architecture, CallingConvention, Target},
 };
 pub type Label = DynamicLabel;
@@ -70,8 +70,8 @@ pub enum UnsignedCondition {
 
 #[allow(unused)]
 pub trait Machine {
-    type GPR: Copy + Eq + Debug + Reg;
-    type SIMD: Copy + Eq + Debug + Reg;
+    type GPR: Copy + Eq + Debug + Reg + 'static;
+    type SIMD: Copy + Eq + Debug + Reg + 'static;
 
     /// A stack alignment in bytes that fulfills the ABI requirement.
     const STACK_ALIGNMENT: usize;
@@ -80,11 +80,27 @@ pub trait Machine {
     /// this backend needs to generate code.
     fn requires_features(target: &Target) -> Result<(), CompileError>;
 
+    /// General purpose registers available for local/stack/argument use.
+    const STACK_SLOT_GPRS: &'static [Self::GPR];
+    /// Callee-saved registers used to store WebAssembly locals and parameters.
+    const LOCAL_GPRS: &'static [Self::GPR];
+    /// General purpose registers used to pass incoming arguments.
+    const PARAM_GPRS: &'static [Self::GPR];
+    /// General purpose registers available for internal temporary use.
+    const TEMP_GPRS: &'static [Self::GPR];
+
+    /// SIMD registers available for WebAssembly stack values.
+    const STACK_SLOT_SIMDS: &'static [Self::SIMD];
+    /// SIMD registers available for internal temporary use.
+    const TEMP_SIMDS: &'static [Self::SIMD];
+    /// SIMD registers used to pass incoming arguments.
+    const PARAM_SIMDS: &'static [Self::SIMD];
+
     /// Get current assembler offset
     fn assembler_get_offset(&self) -> Offset;
     /// Get the GPR that hold vmctx
     fn get_vmctx_reg(&self) -> Self::GPR;
-    /// Picks an unused general purpose register for local/stack/argument use.
+    /// Picks an unused general purpose register for WebAssembly stack values.
     ///
     /// This method does not mark the register as used
     fn pick_gpr(&self) -> Option<Self::GPR>;
@@ -165,8 +181,6 @@ pub trait Machine {
         loc: Location<Self::GPR, Self::SIMD>,
         dest: Location<Self::GPR, Self::SIMD>,
     ) -> Result<(), CompileError>;
-    /// Determine whether a local should be allocated on the stack.
-    fn is_local_on_stack(&self, idx: usize) -> bool;
     /// Determine a local's location.
     fn get_local_location(
         &self,
@@ -180,8 +194,6 @@ pub trait Machine {
         stack_offset: i32,
         location: Location<Self::GPR, Self::SIMD>,
     ) -> Result<(), CompileError>;
-    /// Get registers for first N function call parameters.
-    fn get_param_registers(&self) -> &'static [Self::GPR];
     /// Get param location (to build a call, using SP for stack args)
     fn get_param_location(
         &self,
@@ -199,8 +211,18 @@ pub trait Machine {
         stack_offset: &mut usize,
         calling_convention: CallingConvention,
     ) -> Location<Self::GPR, Self::SIMD>;
-    /// Get param location (idx must point to an argument that is passed in a GPR).
-    fn get_simple_param_location(&self, idx: usize) -> Self::GPR;
+    /// Allocate typed arguments, including VMContext when present.
+    #[allow(clippy::type_complexity)]
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        calling_convention: CallingConvention,
+    ) -> Result<Vec<Location<Self::GPR, Self::SIMD>>, CompileError>;
+    /// Native register holding a scalar result.
+    fn get_scalar_return_location(&self, _ty: Type) -> Location<Self::GPR, Self::SIMD>;
     /// Adjust GPR param for calling convention ABI purpose.
     fn adjust_gpr_param_location(
         &mut self,
@@ -258,8 +280,6 @@ pub trait Machine {
     fn emit_function_prolog(&mut self) -> Result<(), CompileError>;
     /// emit native function epilog (depending on the calling Convention, like "MOV RBP, RSP / POP RBP")
     fn emit_function_epilog(&mut self) -> Result<(), CompileError>;
-    /// Handle copy to SIMD register from ret value (if needed by the arch/calling convention)
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError>;
     /// Canonicalize a NaN (or panic if not supported)
     fn canonicalize_nan(
         &mut self,
@@ -2301,15 +2321,6 @@ pub trait Machine {
         calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError>;
-    /// Singlepass calls import functions through a trampoline.
-    fn gen_import_call_trampoline(
-        &self,
-        vmoffsets: &VMOffsets,
-        index: FunctionIndex,
-        sig: &FunctionType,
-        calling_convention: CallingConvention,
-        progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Vec<u8>, CompileError>;
     /// generate eh_frame instruction (or None if not possible / supported)
     fn gen_dwarf_unwind_info(&mut self, code_len: usize) -> Option<UnwindInstructions>;
 }
@@ -2391,60 +2402,6 @@ pub fn gen_std_dynamic_import_trampoline(
         maximum_stack_usage: None,
     })
 }
-/// Singlepass calls import functions through a trampoline.
-pub fn gen_import_call_trampoline(
-    vmoffsets: &VMOffsets,
-    index: FunctionIndex,
-    sig: &FunctionType,
-    target: &Target,
-    calling_convention: CallingConvention,
-    progress_callback: Option<&CompilationProgressCallback>,
-) -> Result<CompileOutput, CompileError> {
-    let section = match target.triple().architecture {
-        Architecture::X86_64 => {
-            let machine = MachineX86_64::new(target.clone());
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        Architecture::Aarch64(_) => {
-            let machine = MachineARM64::new(Some(target.clone()));
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        Architecture::Riscv64(_) => {
-            let machine = MachineRiscv::new(Some(target.clone()), false)?;
-            machine.gen_import_call_trampoline(
-                vmoffsets,
-                index,
-                sig,
-                calling_convention,
-                progress_callback,
-            )
-        }
-        _ => Err(CompileError::UnsupportedTarget(
-            "singlepass unimplemented arch for gen_import_call_trampoline".to_owned(),
-        )),
-    }?;
-    Ok(CompileOutput {
-        object: elf::emit_import_trampoline(
-            target,
-            &CompiledKind::ImportFunctionTrampoline(index, sig.to_owned()),
-            &section,
-        )?,
-        maximum_stack_usage: None,
-    })
-}
-
 // Constants for the bounds of truncation operations. These are the least or
 // greatest exact floats in either f32 or f64 representation less-than (for
 // least) or greater-than (for greatest) the i32 or i64 or u32 or u64

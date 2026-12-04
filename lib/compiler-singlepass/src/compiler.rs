@@ -6,9 +6,7 @@ use crate::codegen::FuncGen;
 use crate::config::{self, Singlepass};
 use crate::elf::{self, CompileOutput};
 use crate::machine::Machine;
-use crate::machine::{
-    gen_import_call_trampoline, gen_std_dynamic_import_trampoline, gen_std_trampoline,
-};
+use crate::machine::{gen_std_dynamic_import_trampoline, gen_std_trampoline};
 use crate::machine_arm64::MachineARM64;
 use crate::machine_riscv::MachineRiscv;
 use crate::machine_x64::MachineX86_64;
@@ -116,30 +114,6 @@ impl SinglepassCompiler {
         let vmoffsets =
             VMOffsets::try_new(8, &compile_info.module).map_err(CompileError::Resource)?;
         let module = &compile_info.module;
-        let import_trampolines = (0..module.num_imported_functions)
-            .map(FunctionIndex::new)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|i| {
-                let signature = &module.signatures[module.functions[i]];
-                let body = gen_import_call_trampoline(
-                    &vmoffsets,
-                    i,
-                    signature,
-                    target,
-                    calling_convention,
-                    progress_callback,
-                )?;
-                if let Some(callbacks) = self.config.callbacks.as_ref() {
-                    callbacks.obj_memory_buffer(
-                        &CompiledKind::ImportFunctionTrampoline(i, signature.clone()),
-                        &module.hash_string(),
-                        &body.object,
-                    );
-                }
-                Ok(body)
-            })
-            .collect::<Result<Vec<_>, CompileError>>()?;
         let functions = function_body_inputs
             .iter()
             .collect::<Vec<(LocalFunctionIndex, &FunctionBodyData<'_>)>>()
@@ -319,7 +293,7 @@ impl SinglepassCompiler {
             target,
             &compile_info_blob,
             functions,
-            import_trampolines,
+            Vec::new(),
             function_call_trampolines,
             dynamic_function_trampolines,
             self.config
