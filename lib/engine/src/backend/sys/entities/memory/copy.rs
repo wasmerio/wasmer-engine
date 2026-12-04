@@ -23,7 +23,7 @@
 //! else can access during the call, so it is read and written normally, at any
 //! alignment.
 //!
-//! Large copies move 16 bytes per access, four at a time, with the guest side
+//! Large copies move 32 bytes per access, four at a time, with the guest side
 //! of a write and the host side of a read aligned. A store through the
 //! unaligned wrapper used for small writes goes through the stack, so larger
 //! writes are aligned to the guest memory and stored directly.
@@ -31,10 +31,10 @@
 use std::mem::size_of;
 
 /// The widest access, and the size of the large copies' steps.
-type Chunk = u128;
+type Chunk = [u8; 32];
 const CHUNK: usize = size_of::<Chunk>();
 /// What the large-copy loops move per iteration.
-const BLOCK: usize = 4 * CHUNK;
+const BLOCK: usize = 2 * CHUNK;
 
 #[repr(C, packed)]
 struct Unaligned<T>(T);
@@ -61,7 +61,7 @@ unsafe fn guest_store_unaligned<T: Copy>(src: *const u8, dst: *mut u8) {
 
 /// Copies `len` bytes of guest memory at `src` to the host buffer at `dst`.
 ///
-/// With a fixed `len` of up to 32 bytes this inlines to one or two loads.
+/// With a fixed `len` of up to 64 bytes this inlines to one or two loads.
 #[inline]
 pub(super) unsafe fn volatile_memcpy_read(src: *const u8, dst: *mut u8, len: usize) {
     unsafe {
@@ -108,6 +108,8 @@ unsafe fn read_small(src: *const u8, dst: *mut u8, len: usize) {
     unsafe {
         if len >= CHUNK {
             two!(Chunk)
+        } else if len >= 16 {
+            two!(u128)
         } else if len >= 8 {
             two!(u64)
         } else if len >= 4 {
@@ -120,22 +122,33 @@ unsafe fn read_small(src: *const u8, dst: *mut u8, len: usize) {
     }
 }
 
-/// Aligns `dst` to a block, then copies a block per iteration.
 #[inline(never)]
 unsafe fn read_large(src: *const u8, dst: *mut u8, len: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { read_large_avx2(src, dst, len) };
+    }
+    unsafe { read_large_body(src, dst, len) }
+}
+
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn read_large_avx2(src: *const u8, dst: *mut u8, len: usize) {
+    unsafe { read_large_body(src, dst, len) }
+}
+
+/// Aligns `dst` to a block, then copies a block per iteration.
+#[inline(always)]
+unsafe fn read_large_body(src: *const u8, dst: *mut u8, len: usize) {
     unsafe {
         let mut i = (dst as usize).wrapping_neg() % BLOCK;
         read_chunks(src, dst, i);
         while len - i >= BLOCK {
             let a: Chunk = guest_load(src.add(i));
             let b: Chunk = guest_load(src.add(i + CHUNK));
-            let c: Chunk = guest_load(src.add(i + 2 * CHUNK));
-            let d: Chunk = guest_load(src.add(i + 3 * CHUNK));
             let out = dst.add(i) as *mut Chunk;
             out.write(a);
             out.add(1).write(b);
-            out.add(2).write(c);
-            out.add(3).write(d);
             i += BLOCK;
         }
         read_chunks(src.add(i), dst.add(i), len - i);
@@ -144,8 +157,8 @@ unsafe fn read_large(src: *const u8, dst: *mut u8, len: usize) {
 
 /// Copies `len` bytes of the host buffer at `src` to guest memory at `dst`.
 ///
-/// With a fixed `len` below 32 bytes this inlines to a store per set bit
-/// of `len` (two for the 16).
+/// With a fixed `len` below 64 bytes this inlines to a store per set bit
+/// of `len` (two for the 32).
 #[inline]
 pub(super) unsafe fn volatile_memcpy_write(src: *const u8, dst: *mut u8, len: usize) {
     unsafe {
@@ -169,9 +182,12 @@ unsafe fn write_small(src: *const u8, dst: *mut u8, len: usize) {
         };
     }
     unsafe {
+        if len & 32 != 0 {
+            piece!(u128, 0);
+            piece!(u128, 16);
+        }
         if len & 16 != 0 {
-            piece!(u64, 0);
-            piece!(u64, 8);
+            piece!(u128, len & !31)
         }
         if len & 8 != 0 {
             piece!(u64, len & !15)
@@ -216,6 +232,9 @@ unsafe fn write_aligned(src: *const u8, dst: *mut u8, len: usize) {
         if head & 8 != 0 {
             piece!(u64, head & 7)
         }
+        if head & 16 != 0 {
+            piece!(u128, head & 15)
+        }
         let mut i = head;
         if len - i >= 2 * BLOCK {
             i += write_blocks(src.add(i), dst.add(i), len - i);
@@ -227,8 +246,11 @@ unsafe fn write_aligned(src: *const u8, dst: *mut u8, len: usize) {
         // `i` is chunk-aligned; the rest goes widest first, as in
         // `write_small`.
         let tail = len - i;
+        if tail & 16 != 0 {
+            piece!(u128, i)
+        }
         if tail & 8 != 0 {
-            piece!(u64, i)
+            piece!(u64, i + (tail & !15))
         }
         if tail & 4 != 0 {
             piece!(u32, i + (tail & !7))
@@ -257,13 +279,9 @@ unsafe fn write_blocks(src: *const u8, dst: *mut u8, len: usize) -> usize {
             let from = src.add(i) as *const Chunk;
             let a = from.read_unaligned();
             let b = from.add(1).read_unaligned();
-            let c = from.add(2).read_unaligned();
-            let d = from.add(3).read_unaligned();
             let out = dst.add(i) as *mut Chunk;
             out.write_volatile(a);
             out.add(1).write_volatile(b);
-            out.add(2).write_volatile(c);
-            out.add(3).write_volatile(d);
             i += BLOCK;
         }
         i
@@ -283,9 +301,9 @@ mod tests {
         let lengths = (0..=200).chain([255, 256, 257, 300, 383, 384, 385]);
         for len in lengths {
             for from in 0..16 {
-                for to in 0..64 {
-                    let mut read = vec![0xAAu8; 512];
-                    let mut written = vec![0xAAu8; 512];
+                for to in 0..128 {
+                    let mut read = vec![0xAAu8; 640];
+                    let mut written = vec![0xAAu8; 640];
                     unsafe {
                         let src = source.as_ptr().add(from);
                         volatile_memcpy_read(src, read.as_mut_ptr().add(to), len);
