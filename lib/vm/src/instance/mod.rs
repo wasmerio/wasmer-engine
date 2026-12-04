@@ -246,13 +246,13 @@ impl Instance {
             self.memory(local_index)
         } else {
             let import = self.imported_memory(index);
-            unsafe { *import.definition.as_ref() }
+            unsafe { VMMemoryDefinition::load(import.definition) }
         }
     }
 
     /// Return the indexed `VMMemoryDefinition`.
     fn memory(&self, index: LocalMemoryIndex) -> VMMemoryDefinition {
-        unsafe { *self.memory_ptr(index).as_ref() }
+        unsafe { VMMemoryDefinition::load(self.memory_ptr(index)) }
     }
 
     #[allow(dead_code)]
@@ -821,9 +821,9 @@ impl Instance {
         len: u32,
     ) -> Result<(), Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = unsafe { VMMemoryDefinition::load(import.definition) };
         // The following memory fill is not synchronized and is not atomic:
-        unsafe { memory_fill(memory, dst, val, len) }
+        unsafe { memory_fill(&memory, dst, val, len) }
     }
 
     /// Performs the `memory.init` operation.
@@ -853,7 +853,7 @@ impl Instance {
             .and_then(|d| d.as_deref())
             .unwrap_or(&[]);
 
-        let current_length = unsafe { memory.vmmemory().as_ref().current_length };
+        let current_length = unsafe { VMMemoryDefinition::load_current_length(memory.vmmemory()) };
         if src.checked_add(len).is_none_or(|n| n as usize > data.len())
             || dst
                 .checked_add(len)
@@ -967,7 +967,7 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         //if ! memory.shared {
         // We should trap according to spec, but official test rely on not trapping...
         //}
@@ -1024,7 +1024,7 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         //if ! memory.shared {
         // We should trap according to spec, but official test rely on not trapping...
         //}
@@ -1065,7 +1065,7 @@ impl Instance {
         count: u32,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         memory32_atomic_check_notify(memory, dst)?;
         let memory = self.get_vmmemory_mut(memory_index);
         Ok(memory.do_notify(dst, count))
@@ -1494,7 +1494,7 @@ unsafe fn get_memory_slice<'instance>(
             instance.memory(local_memory_index)
         } else {
             let import = instance.imported_memory(init.location.memory_index);
-            *import.definition.as_ref()
+            VMMemoryDefinition::load(import.definition)
         };
         slice::from_raw_parts_mut(memory.base, memory.current_length)
     }
@@ -1684,7 +1684,7 @@ fn initialize_memories(
         }
         let start = start as usize;
         unsafe {
-            let current_length = memory.vmmemory().as_ref().current_length;
+            let current_length = VMMemoryDefinition::load_current_length(memory.vmmemory());
             if start
                 .checked_add(init.data.len())
                 .is_none_or(|end| end > current_length)

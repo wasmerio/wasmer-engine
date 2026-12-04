@@ -10,7 +10,7 @@
 //! # Lifetime of the data
 //!
 //! The data of a shared memory is never moved, also when the memory grows
-//! (the C API reserves every memory's whole 32-bit range up front),
+//! (a shared memory reserves its maximum size up front),
 //! and it stays allocated for as long as a `wasm_memory_t` or a
 //! `wasm_shared_memory_t` of the memory exists, even after the store that
 //! created it is deleted. So the pointer [`wasm_memory_data`] returns for a
