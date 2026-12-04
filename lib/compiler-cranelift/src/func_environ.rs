@@ -27,8 +27,8 @@ use target_lexicon::Architecture;
 use wasmer_compiler::abi::ReturnAbi;
 use wasmer_compiler::wasmparser::HeapType;
 use wasmer_types::{
-    CompileError, FunctionIndex, GlobalIndex, LocalFunctionIndex, MemoryIndex, MemoryStyle,
-    ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TableStyle, TagIndex,
+    CompileError, FunctionIndex, GlobalIndex, LocalFunctionIndex, LocalMemoryIndex, MemoryIndex,
+    MemoryStyle, ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TableStyle, TagIndex,
     Type as WasmerType, VMBuiltinFunctionIndex, VMOffsets, WasmError, WasmResult,
     entity::{EntityRef, PrimaryMap, SecondaryMap},
     vmctx_offset,
@@ -1541,6 +1541,28 @@ impl FuncEnvironment<'_> {
         unreachable!("we don't make any custom globals")
     }
 
+    /// The local memory whose `VMMemoryDefinition` is stored inline in the
+    /// `VMContext`: a memory that is defined by this module and not shared.
+    ///
+    /// A shared memory owns its definition so that it can outlive the
+    /// instance, and is reached through a pointer like an imported memory
+    /// (see [`Self::memory_definition_pointer_offset`]).
+    fn inline_memory_definition(&self, index: MemoryIndex) -> Option<LocalMemoryIndex> {
+        self.module
+            .local_memory_index(index)
+            .filter(|_| !self.module.memories[index].shared)
+    }
+
+    /// The `VMContext` offset of the pointer to the `VMMemoryDefinition` of a
+    /// memory that is not stored inline: an imported memory, or a shared
+    /// memory defined by this module, whose slot holds the pointer.
+    fn memory_definition_pointer_offset(&self, index: MemoryIndex) -> u32 {
+        match self.module.local_memory_index(index) {
+            Some(local) => self.offsets.vmctx_vmmemory_definition(local),
+            None => self.offsets.vmctx_vmmemory_import_definition(index),
+        }
+    }
+
     pub(crate) fn make_heap(
         &mut self,
         func: &mut ir::Function,
@@ -1550,7 +1572,7 @@ impl FuncEnvironment<'_> {
 
         let (ptr, base_offset, current_length_offset) = {
             let vmctx = self.vmctx(func);
-            if let Some(def_index) = self.module.local_memory_index(index) {
+            if let Some(def_index) = self.inline_memory_definition(index) {
                 let base_offset =
                     vmctx_offset(self.offsets.vmctx_vmmemory_definition_base(def_index))?;
                 let current_length_offset = vmctx_offset(
@@ -1559,7 +1581,7 @@ impl FuncEnvironment<'_> {
                 )?;
                 (vmctx, base_offset, current_length_offset)
             } else {
-                let from_offset = self.offsets.vmctx_vmmemory_import_definition(index);
+                let from_offset = self.memory_definition_pointer_offset(index);
                 let flags = insert_mem_flags(func, ir::MemFlagsData::trusted().with_readonly(true));
                 let memory = func.create_global_value(ir::GlobalValueData::Load {
                     base: vmctx,
@@ -2124,13 +2146,13 @@ impl FuncEnvironment<'_> {
         let pointer_type = self.pointer_type();
         let vmctx = self.vmctx(pos.func);
         let vmctx = materialize_global_value(&mut pos, pointer_type, vmctx);
-        let (definition, offset) = if let Some(local) = self.module.local_memory_index(index) {
+        let (definition, offset) = if let Some(local) = self.inline_memory_definition(index) {
             (
                 vmctx,
                 vmctx_offset(self.offsets.vmctx_vmmemory_definition_current_length(local))?,
             )
         } else {
-            let offset = vmctx_offset(self.offsets.vmctx_vmmemory_import_definition(index))?;
+            let offset = vmctx_offset(self.memory_definition_pointer_offset(index))?;
             let flags = MemFlagsData::trusted().with_readonly(true);
             let definition = pos.ins().load(pointer_type, flags, vmctx, offset);
             (

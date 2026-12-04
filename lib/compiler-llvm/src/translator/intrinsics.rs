@@ -1660,49 +1660,60 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
         match cached_memories.get(&index) {
             Some(r) => Ok(*r),
             None => {
-                let memory_definition_ptr =
-                    if let Some(local_memory_index) = wasm_module.local_memory_index(index) {
-                        let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
-                        let offset = intrinsics.i32_ty.const_int(offset.into(), false);
-                        unsafe {
-                            err!(cache_builder.build_gep(
-                                intrinsics.i8_ty,
-                                ctx_ptr_value,
-                                &[offset],
-                                ""
-                            ))
-                        }
-                    } else {
-                        let offset = offsets.vmctx_vmmemory_import(index);
-                        let offset = intrinsics.i32_ty.const_int(offset.into(), false);
-                        let memory_definition_ptr_ptr = unsafe {
-                            err!(cache_builder.build_gep(
-                                intrinsics.i8_ty,
-                                ctx_ptr_value,
-                                &[offset],
-                                ""
-                            ))
-                        };
-                        let memory_definition_ptr_ptr = err!(cache_builder.build_bit_cast(
-                            memory_definition_ptr_ptr,
-                            intrinsics.ptr_ty,
-                            "",
-                        ))
-                        .into_pointer_value();
-                        let memory_definition_ptr = err!(cache_builder.build_load(
-                            intrinsics.ptr_ty,
-                            memory_definition_ptr_ptr,
+                // The definition of a local memory is stored inline in the
+                // vmctx, unless it is shared: a shared memory owns its
+                // definition so that it can outlive the instance, and its
+                // slot holds a pointer to it, like an imported memory.
+                let local_memory_index = wasm_module.local_memory_index(index);
+                let inline_memory_index =
+                    local_memory_index.filter(|_| !wasm_module.memories[index].shared);
+                let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
+                    let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
+                    let offset = intrinsics.i32_ty.const_int(offset.into(), false);
+                    unsafe {
+                        err!(cache_builder.build_gep(
+                            intrinsics.i8_ty,
+                            ctx_ptr_value,
+                            &[offset],
                             ""
                         ))
-                        .into_pointer_value();
-                        tbaa_label(
-                            module,
-                            intrinsics,
-                            format!("memory {} definition", index.as_u32()),
-                            memory_definition_ptr.as_instruction_value().unwrap(),
-                        );
-                        memory_definition_ptr
+                    }
+                } else {
+                    let offset = match local_memory_index {
+                        Some(local_memory_index) => {
+                            offsets.vmctx_vmmemory_definition(local_memory_index)
+                        }
+                        None => offsets.vmctx_vmmemory_import(index),
                     };
+                    let offset = intrinsics.i32_ty.const_int(offset.into(), false);
+                    let memory_definition_ptr_ptr = unsafe {
+                        err!(cache_builder.build_gep(
+                            intrinsics.i8_ty,
+                            ctx_ptr_value,
+                            &[offset],
+                            ""
+                        ))
+                    };
+                    let memory_definition_ptr_ptr = err!(cache_builder.build_bit_cast(
+                        memory_definition_ptr_ptr,
+                        intrinsics.ptr_ty,
+                        "",
+                    ))
+                    .into_pointer_value();
+                    let memory_definition_ptr = err!(cache_builder.build_load(
+                        intrinsics.ptr_ty,
+                        memory_definition_ptr_ptr,
+                        ""
+                    ))
+                    .into_pointer_value();
+                    tbaa_label(
+                        module,
+                        intrinsics,
+                        format!("memory {} definition", index.as_u32()),
+                        memory_definition_ptr.as_instruction_value().unwrap(),
+                    );
+                    memory_definition_ptr
+                };
                 let memory_definition_ptr = err!(cache_builder.build_bit_cast(
                     memory_definition_ptr,
                     intrinsics.ptr_ty,

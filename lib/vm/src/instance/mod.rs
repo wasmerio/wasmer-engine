@@ -264,9 +264,30 @@ impl Instance {
     }
 
     /// Return the indexed `VMMemoryDefinition`.
+    ///
+    /// The definition of a local memory is stored inline in the `VMContext`,
+    /// unless the memory is shared: a shared memory owns its definition so
+    /// that it can outlive this instance, and its slot holds a pointer to it,
+    /// like an imported memory (see [`Self::is_local_memory_shared`]).
     fn memory_ptr(&self, index: LocalMemoryIndex) -> NonNull<VMMemoryDefinition> {
+        let slot = self.memory_slot_ptr(index);
+        if self.is_local_memory_shared(index) {
+            unsafe { *slot.cast::<NonNull<VMMemoryDefinition>>().as_ptr() }
+        } else {
+            slot
+        }
+    }
+
+    /// Return the `VMContext` slot of the indexed local memory.
+    fn memory_slot_ptr(&self, index: LocalMemoryIndex) -> NonNull<VMMemoryDefinition> {
         let index = usize::try_from(index.as_u32()).unwrap();
         NonNull::new(unsafe { self.memories_ptr().add(index) }).unwrap()
+    }
+
+    /// Whether the indexed local memory is shared, so that its `VMContext`
+    /// slot holds a pointer to its definition rather than the definition.
+    fn is_local_memory_shared(&self, index: LocalMemoryIndex) -> bool {
+        self.module.memories[self.module.memory_index(index)].shared
     }
 
     /// Return a pointer to the `VMMemoryDefinition`s.
@@ -424,14 +445,11 @@ impl Instance {
 
     /// Return the memory index for the given `VMMemoryDefinition`.
     pub(crate) fn memory_index(&self, memory: &VMMemoryDefinition) -> LocalMemoryIndex {
-        let begin: *const VMMemoryDefinition = self.memories_ptr() as *const _;
-        let end: *const VMMemoryDefinition = memory;
-        // TODO: Use `offset_from` once it stabilizes.
-        let index = LocalMemoryIndex::new(
-            (end as usize - begin as usize) / mem::size_of::<VMMemoryDefinition>(),
-        );
-        assert_lt!(index.index(), self.memories.len());
-        index
+        let memory: *const VMMemoryDefinition = memory;
+        (0..self.memories.len())
+            .map(LocalMemoryIndex::new)
+            .find(|&index| ptr::eq(self.memory_ptr(index).as_ptr(), memory))
+            .expect("the memory definition does not belong to this instance")
     }
 
     /// Grow memory by the specified amount of pages.
@@ -1221,6 +1239,23 @@ impl VMInstance {
                 instance.imported_globals_ptr(),
                 imports.globals.len(),
             );
+            // A shared memory owns its definition, so that it stays valid for
+            // every store the memory is attached to after this instance is
+            // gone; compiled code reaches it through a pointer in the slot.
+            for (index, memory) in instance.memories.iter() {
+                if instance.is_local_memory_shared(index) {
+                    let slot = instance.memory_slot_ptr(index);
+                    let definition = memory.get(instance.context()).vmmemory();
+                    assert_ne!(
+                        slot, definition,
+                        "a shared memory must own its `VMMemoryDefinition`"
+                    );
+                    ptr::write(
+                        slot.cast::<NonNull<VMMemoryDefinition>>().as_ptr(),
+                        definition,
+                    );
+                }
+            }
             // these should already be set, add asserts here? for:
             // - instance.tables_ptr() as *mut VMTableDefinition
             // - instance.memories_ptr() as *mut VMMemoryDefinition

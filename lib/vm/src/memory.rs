@@ -378,7 +378,18 @@ impl VMOwnedMemory {
     }
 
     /// Converts this owned memory into shared memory
-    pub fn to_shared(self) -> VMSharedMemory {
+    ///
+    /// A shared memory can outlive any instance that uses it, so it always
+    /// owns its `VMMemoryDefinition`: a definition kept in an instance's
+    /// `VMContext` is copied out of it.
+    pub fn to_shared(mut self) -> VMSharedMemory {
+        if let MaybeInstanceOwned::Instance(definition) = self.mmap.vm_memory_definition {
+            // SAFETY: an instance-owned definition points to a valid
+            // location in VM memory while this memory exists.
+            let definition = unsafe { *definition.as_ptr() };
+            self.mmap.vm_memory_definition =
+                MaybeInstanceOwned::Host(Box::new(UnsafeCell::new(definition)));
+        }
         VMSharedMemory {
             mmap: Arc::new(RwLock::new(self.mmap)),
             config: self.config,
@@ -484,48 +495,46 @@ impl VMSharedMemory {
         Ok(VMOwnedMemory::new_with_file(memory, style, backing_file, memory_type)?.to_shared())
     }
 
-    /// Create a new linear memory instance with specified minimum and maximum number of wasm pages.
+    /// Create a new linear memory instance with specified minimum and maximum number of wasm pages,
+    /// to be used as a local memory of an instance.
     ///
-    /// This creates a `Memory` with metadata owned by a VM, pointed to by
-    /// `vm_memory_location`: this can be used to create a local memory.
+    /// Unlike [`VMOwnedMemory::from_definition`], the memory owns its
+    /// `VMMemoryDefinition` and does not write to `vm_memory_location`: a
+    /// shared memory can outlive the instance that defined it, so the instance
+    /// stores a pointer to [`LinearMemory::vmmemory`] in that slot instead, as
+    /// it does for an imported memory.
     ///
     /// # Safety
     /// - `vm_memory_location` must point to a valid location in VM memory.
     pub unsafe fn from_definition(
         memory: &MemoryType,
         style: &MemoryStyle,
-        vm_memory_location: NonNull<VMMemoryDefinition>,
+        _vm_memory_location: NonNull<VMMemoryDefinition>,
     ) -> Result<Self, MemoryError> {
-        unsafe {
-            Ok(VMOwnedMemory::from_definition(memory, style, vm_memory_location)?.to_shared())
-        }
+        Self::new(memory, style)
     }
 
     /// Create a new linear memory instance with specified minimum and maximum number of wasm pages
     /// that is backed by a file. When set to private the file will be remaining in memory and
     /// never flush to disk, when set to shared the memory will be flushed to disk.
     ///
-    /// This creates a `Memory` with metadata owned by a VM, pointed to by
-    /// `vm_memory_location`: this can be used to create a local memory.
+    /// Like [`Self::from_definition`], the memory owns its
+    /// `VMMemoryDefinition` and does not write to `vm_memory_location`.
     ///
     /// # Safety
     /// - `vm_memory_location` must point to a valid location in VM memory.
     pub unsafe fn from_definition_with_file(
         memory: &MemoryType,
         style: &MemoryStyle,
-        vm_memory_location: NonNull<VMMemoryDefinition>,
+        _vm_memory_location: NonNull<VMMemoryDefinition>,
         backing_file: Option<std::path::PathBuf>,
         memory_type: MmapType,
     ) -> Result<Self, MemoryError> {
         unsafe {
-            Ok(VMOwnedMemory::from_definition_with_file(
-                memory,
-                style,
-                vm_memory_location,
-                backing_file,
-                memory_type,
-            )?
-            .to_shared())
+            Ok(
+                VMOwnedMemory::new_internal(memory, style, None, backing_file, memory_type)?
+                    .to_shared(),
+            )
         }
     }
 
