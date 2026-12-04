@@ -120,9 +120,43 @@ unsafe fn read_small(src: *const u8, dst: *mut u8, len: usize) {
     }
 }
 
-/// Aligns `dst` to a block, then copies a block per iteration.
 #[inline(never)]
 unsafe fn read_large(src: *const u8, dst: *mut u8, len: usize) {
+    #[cfg(target_arch = "x86_64")]
+    if std::is_x86_feature_detected!("avx2") {
+        return unsafe { read_large_avx2(src, dst, len) };
+    }
+    unsafe { read_large_generic(src, dst, len) }
+}
+
+/// [`read_large_generic`] with 32-byte chunks, two per block.
+#[cfg(target_arch = "x86_64")]
+#[target_feature(enable = "avx2")]
+unsafe fn read_large_avx2(src: *const u8, dst: *mut u8, len: usize) {
+    // The chunk must be a 32-byte type so that LLVM can map each volatile
+    // access to a single 256-bit vector register.
+    // On CPUs with AVX2, the vector load/store units can perform faster than
+    // an equivalent (unrolled) scalar loop.
+    type Chunk = [u8; 32];
+    const CHUNK_SIZE: usize = size_of::<Chunk>();
+    unsafe {
+        let mut i = (dst as usize).wrapping_neg() % BLOCK;
+        read_chunks(src, dst, i);
+        while len - i >= 2 * CHUNK_SIZE {
+            let a: Chunk = guest_load(src.add(i));
+            let b: Chunk = guest_load(src.add(i + CHUNK));
+            let out = dst.add(i) as *mut Chunk;
+            out.write(a);
+            out.add(1).write(b);
+            i += 2 * CHUNK_SIZE;
+        }
+        read_chunks(src.add(i), dst.add(i), len - i);
+    }
+}
+
+/// Aligns `dst` to a block, then copies a block per iteration.
+#[inline(always)]
+unsafe fn read_large_generic(src: *const u8, dst: *mut u8, len: usize) {
     unsafe {
         let mut i = (dst as usize).wrapping_neg() % BLOCK;
         read_chunks(src, dst, i);

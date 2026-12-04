@@ -9,6 +9,8 @@
 //!
 //!   * `frame` copies 3.7 MB (a 1280x720 RGBA frame) at an unaligned offset,
 //!     moving through a 128 MiB memory so that the guest side is out of cache.
+//!     `frame/memcpy-read` and `frame/memcpy-write` do the same copies with a
+//!     plain `memcpy`, as a baseline for `read` and `write`.
 //!   * `small/<len>` copies a few bytes to a few KiB at an unaligned offset,
 //!     in cache, which is what most host functions do.
 
@@ -46,6 +48,34 @@ fn memory_view(c: &mut Criterion) {
         b.iter(|| {
             i += 1;
             view.write(offset(i), black_box(&buffer[1..])).unwrap();
+        })
+    });
+    let data = view.data_ptr();
+    group.bench_function("memcpy-read", |b| {
+        b.iter(|| {
+            i += 1;
+            // SAFETY: the frame is within the memory and doesn't overlap the buffer.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    data.add(offset(i) as usize),
+                    buffer[1..].as_mut_ptr(),
+                    FRAME,
+                );
+            }
+            black_box(&mut buffer);
+        })
+    });
+    group.bench_function("memcpy-write", |b| {
+        b.iter(|| {
+            i += 1;
+            // SAFETY: the frame is within the memory and doesn't overlap the buffer.
+            unsafe {
+                std::ptr::copy_nonoverlapping(
+                    black_box(&buffer[1..]).as_ptr(),
+                    data.add(offset(i) as usize),
+                    FRAME,
+                );
+            }
         })
     });
     group.finish();
