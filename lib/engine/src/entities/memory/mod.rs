@@ -215,6 +215,11 @@ impl Memory {
     /// Only returns `Some(_)` if the memory is shared, and if the target
     /// backend supports shared memory operations.
     ///
+    /// The handle keeps the memory's storage alive and can be sent to other
+    /// threads. A memory that a WebAssembly module defines, rather than
+    /// imports, can only be attached back to this store; see
+    /// [`SharedMemory::can_attach`].
+    ///
     /// See [`SharedMemory`] and its methods for more information.
     pub fn as_shared(&self, store: &impl AsStoreRef) -> Option<SharedMemory> {
         self.0.as_shared(store)

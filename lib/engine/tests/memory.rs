@@ -115,6 +115,110 @@ fn test_shared_memory_copy_is_independent() {
     assert_eq!(&buf, b"before");
 }
 
+#[cfg(feature = "sys")]
+#[test]
+fn test_shared_memory_created_by_the_host_outlives_its_store() {
+    let mut store = Store::default();
+    let memory = Memory::new(&mut store, MemoryType::new(1, Some(2), true)).unwrap();
+    memory.view(&store).write(8, b"kept").unwrap();
+    let shared = memory.as_shared(&store).unwrap();
+    let engine = store.engine().clone();
+    drop(store);
+
+    let mut other_store = Store::new(engine);
+    assert!(shared.can_attach(&other_store));
+    let attached = shared.attach(&mut other_store);
+    assert_eq!(attached.view(&other_store).data_size(), 65536);
+    let mut buf = [0; 4];
+    attached.view(&other_store).read(8, &mut buf).unwrap();
+    assert_eq!(&buf, b"kept");
+}
+
+// A memory that a module defines reads its size through the instance's
+// `VMContext`. Attaching it to another store would let that store read it
+// after the instance is freed.
+#[cfg(feature = "sys")]
+#[test]
+fn test_shared_memory_defined_by_an_instance_stays_in_its_store() {
+    use wasmer_engine::AtomicsError;
+
+    let mut store = Store::default();
+    let module = Module::new(&store, r#"(module (memory (export "memory") 1 2 shared))"#).unwrap();
+    let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
+    let memory = instance.exports.get_memory("memory").unwrap().clone();
+    let shared = memory.as_shared(&store).unwrap();
+
+    let mut other_store = Store::new(store.engine().clone());
+    assert!(!shared.can_attach(&other_store));
+    assert!(shared.clone().try_attach(&mut other_store).is_err());
+    #[allow(deprecated)]
+    let shared_in_store = memory.share_in_store(&store, &mut other_store);
+    assert!(shared_in_store.is_err());
+
+    assert!(shared.can_attach(&store));
+    let again = shared.clone().attach(&mut store);
+    assert_eq!(again.view(&store).data_size(), 65536);
+
+    // The handle keeps the allocation, and waits check bounds against it
+    // rather than against the freed definition.
+    drop((instance, memory, again, store));
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(0), 1, None).unwrap(),
+        1
+    );
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(65536), 0, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+}
+
+#[cfg(feature = "sys")]
+#[test]
+fn test_shared_memory_wait_compares_the_value() {
+    use std::time::Duration;
+    use wasmer_engine::AtomicsError;
+
+    let mut store = Store::default();
+    let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), true)).unwrap();
+    memory.view(&store).write(16, &7u64.to_le_bytes()).unwrap();
+    let shared = memory.as_shared(&store).unwrap();
+
+    // Not equal, and timed out.
+    assert_eq!(shared.wait32(MemoryLocation::new_32(16), 6, None), Ok(1));
+    assert_eq!(shared.wait64(MemoryLocation::new_32(16), 6, None), Ok(1));
+    assert_eq!(
+        shared.wait32(
+            MemoryLocation::new_32(16),
+            7,
+            Some(Duration::from_millis(1))
+        ),
+        Ok(2)
+    );
+    // Misaligned, and out of bounds.
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(18), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+    assert_eq!(
+        shared.wait64(MemoryLocation::new_32(20), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+    assert_eq!(
+        shared.wait64(MemoryLocation::new_32(65536 - 4), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+
+    // Woken by a notify.
+    let waiter = {
+        let shared = shared.clone();
+        std::thread::spawn(move || shared.wait32(MemoryLocation::new_32(16), 7, None))
+    };
+    while shared.notify(MemoryLocation::new_32(16), 1).unwrap() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(waiter.join().unwrap(), Ok(0));
+}
+
 #[engine_test]
 fn test_non_shared_memory_copy_is_rejected() -> Result<(), String> {
     let mut store = Store::default();
