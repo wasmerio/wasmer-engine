@@ -309,16 +309,24 @@ impl FuncTrampoline {
 
             // load mem
             let memory_index = wasmer_types::MemoryIndex::from_u32(0);
-            let memory_definition_ptr = if let Some(local_memory_index) =
-                wasm_module.local_memory_index(memory_index)
-            {
+            // A shared local memory is reached through a pointer in its slot,
+            // like an imported memory (see `CtxType::memory`).
+            let local_memory_index = wasm_module.local_memory_index(memory_index);
+            let inline_memory_index =
+                local_memory_index.filter(|_| !wasm_module.memories[memory_index].shared);
+            let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
                 let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
                 let offset = intrinsics.i32_ty.const_int(offset.into(), false);
                 unsafe {
                     err!(builder.build_gep(intrinsics.i8_ty, callee_vmctx_ptr_value, &[offset], ""))
                 }
             } else {
-                let offset = offsets.vmctx_vmmemory_import(memory_index);
+                let offset = match local_memory_index {
+                    Some(local_memory_index) => {
+                        offsets.vmctx_vmmemory_definition(local_memory_index)
+                    }
+                    None => offsets.vmctx_vmmemory_import(memory_index),
+                };
                 let offset = intrinsics.i32_ty.const_int(offset.into(), false);
                 let memory_definition_ptr_ptr = unsafe {
                     err!(builder.build_gep(intrinsics.i8_ty, callee_vmctx_ptr_value, &[offset], ""))

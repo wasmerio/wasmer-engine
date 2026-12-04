@@ -15,7 +15,7 @@ use crate::{VMBuiltinFunctionIndex, VMFunction};
 use std::convert::TryFrom;
 use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use wasmer_types::RawValue;
 
 /// Union representing the first parameter passed when calling a function.
@@ -865,6 +865,52 @@ pub struct VMMemoryDefinition {
 
     /// The current logical size of this linear memory in bytes.
     pub current_length: usize,
+}
+
+impl VMMemoryDefinition {
+    /// Returns a copy of the definition at `definition`, whose
+    /// `current_length` is loaded atomically.
+    ///
+    /// The `current_length` of a shared memory changes while other threads
+    /// read it, so it is only ever accessed atomically, like compiled code's
+    /// `memory.size` of a shared memory does. Its `base` never changes, so
+    /// it is read as is.
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`.
+    pub unsafe fn load(definition: NonNull<Self>) -> Self {
+        unsafe {
+            Self {
+                base: (*definition.as_ptr()).base,
+                current_length: Self::load_current_length(definition),
+            }
+        }
+    }
+
+    /// Atomically loads the `current_length` of the definition at
+    /// `definition`. See [`Self::load`].
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`.
+    pub unsafe fn load_current_length(definition: NonNull<Self>) -> usize {
+        unsafe {
+            AtomicUsize::from_ptr(&raw mut (*definition.as_ptr()).current_length)
+                .load(Ordering::Acquire)
+        }
+    }
+
+    /// Atomically stores the `current_length` of the definition at
+    /// `definition`, after the memory has grown to it. See [`Self::load`].
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`, and the
+    /// memory must be accessible up to `current_length`.
+    pub(crate) unsafe fn store_current_length(definition: NonNull<Self>, current_length: usize) {
+        unsafe {
+            AtomicUsize::from_ptr(&raw mut (*definition.as_ptr()).current_length)
+                .store(current_length, Ordering::SeqCst)
+        }
+    }
 }
 
 /// # Safety
