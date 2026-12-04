@@ -111,6 +111,9 @@ pub struct VMSharedMemory {
     ty: MemoryType,
 }
 
+/// What a [`crate::SharedMemory`] holds on this backend.
+pub(crate) type VMDetachedMemory = VMSharedMemory;
+
 impl TryFrom<VMMemory> for VMSharedMemory {
     type Error = MemoryError;
 

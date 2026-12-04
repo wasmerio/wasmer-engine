@@ -48,7 +48,7 @@ impl VMSharedMemory {
     ) -> Result<VMMemory, wasmer_types::MemoryError> {
         Ok(match self {
             #[cfg(feature = "sys")]
-            Self::Sys(s) => VMMemory::Sys(s.into()),
+            Self::Sys(s) => VMMemory::Sys(s.into_vm_memory()?),
             #[cfg(feature = "v8")]
             Self::V8(s) => {
                 let store = store.as_store_mut();
