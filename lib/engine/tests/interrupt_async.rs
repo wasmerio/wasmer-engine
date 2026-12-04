@@ -249,9 +249,11 @@ fn an_interrupt_wakes_a_waker_that_polls_at_once() -> Result<()> {
 /// cannot resume once its thread is gone.
 #[test]
 fn a_forgotten_call_on_an_exited_thread_is_not_interruptible() -> Result<()> {
-    let id = thread::spawn(|| -> Result<_> {
-        let (store, waits, _) = waiting_guest()?;
-        let id = store.id();
+    let handle = thread::spawn(|| -> Result<_> {
+        let (mut store, waits, _) = waiting_guest()?;
+        let handle = wasmer_engine::AsStoreMut::objects_mut(&mut store)
+            .as_sys()
+            .interrupt_handle();
         let mut store = store.into_shared();
         let mut call = Box::pin(waits.call_async(&mut store, &[]));
         assert!(
@@ -260,12 +262,12 @@ fn a_forgotten_call_on_an_exited_thread_is_not_interruptible() -> Result<()> {
                 .is_pending()
         );
         std::mem::forget(call);
-        Ok(id)
+        Ok(handle)
     })
     .join()
     .unwrap()?;
     assert!(matches!(
-        interrupt_registry::interrupt(id),
+        handle.interrupt(),
         Err(interrupt_registry::InterruptError::StoreNotRunning)
     ));
     Ok(())

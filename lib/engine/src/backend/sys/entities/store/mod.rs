@@ -94,21 +94,25 @@ impl crate::BackendStore {
 #[cfg(all(unix, not(feature = "baremetal")))]
 #[derive(Clone)]
 pub struct Interrupter {
+    handle: wasmer_vm::interrupt_registry::InterruptHandle,
+    #[cfg(feature = "async")]
     store_id: StoreId,
 }
 
 #[cfg(all(unix, not(feature = "baremetal")))]
 impl Interrupter {
     /// Builds a new interrupter.
-    pub fn new(store_id: StoreId) -> Self {
-        Self { store_id }
+    pub fn new(objects: &wasmer_vm::StoreObjects) -> Self {
+        Self {
+            handle: objects.interrupt_handle(),
+            #[cfg(feature = "async")]
+            store_id: objects.id(),
+        }
     }
 
     /// Interrupts running WASM instances from the owning `Store`.
     pub fn interrupt(&self) {
-        use wasmer_vm::interrupt_registry;
-
-        if interrupt_registry::interrupt(self.store_id).is_ok() {
+        if self.handle.interrupt().is_ok() {
             #[cfg(feature = "async")]
             crate::backend::sys::async_runtime::notify_pending_futures_of_interrupt(self.store_id);
         }

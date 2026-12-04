@@ -76,7 +76,6 @@ pub(crate) struct StoreTeardown(pub(crate) StoreId);
 impl Drop for StoreTeardown {
     fn drop(&mut self) {
         let wakers = ASYNC_CALL_FUTURE_WAKERS.remove(&self.0);
-        super::vm::interrupt_registry::release_store(self.0);
         // Last, and after the map's lock is released: dropping a waker is
         // user code.
         drop(wakers);
@@ -229,7 +228,10 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
 
     #[cfg(all(unix, not(feature = "baremetal")))]
     fn interrupted(&self) -> bool {
-        super::vm::interrupt_registry::is_interrupted(self.store.id())
+        // A call that has not started is refused when it installs.
+        self.suspended
+            .as_ref()
+            .is_some_and(|suspended| suspended._interrupt_guard.is_interrupted())
     }
 
     /// Ends the call as an interrupt of its store does.

@@ -78,7 +78,7 @@ impl StoreObjects {
         #[allow(unreachable_patterns)]
         match self {
             Self::Sys(s) => Interrupter(InterrupterInner::Sys(
-                crate::backend::sys::store::Interrupter::new(s.id()),
+                crate::backend::sys::store::Interrupter::new(s),
             )),
             _ => panic!("Interrupters can only be built for stores from the sys backend"),
         }

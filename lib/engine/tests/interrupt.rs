@@ -31,7 +31,7 @@ fn interrupted_store_cant_be_entered_again() -> Result<()> {
     let objects = wasmer_vm::StoreObjects::default();
 
     let interrupt_guard = wasmer_vm::interrupt_registry::install(&objects)?;
-    wasmer_vm::interrupt_registry::interrupt(objects.id())?;
+    objects.interrupt_handle().interrupt()?;
     assert!(matches!(
         wasmer_vm::interrupt_registry::install(&objects),
         Err(wasmer_vm::interrupt_registry::InstallError::AlreadyInterrupted)

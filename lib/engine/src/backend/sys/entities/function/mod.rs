@@ -1153,7 +1153,7 @@ unsafe fn finish_typed_host_call<Rets: WasmTypeList>(
     // See: https://github.com/wasmerio/wasmer/pull/5700
     match result {
         Ok(InvocationResult::Success((rets, store))) => unsafe {
-            if interrupt_registry::is_interrupted(store_id) {
+            if interrupt_registry::is_interrupted((*store).objects.as_sys()) {
                 raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
             }
             // Safety: the pointer of the active entry, which nothing has
@@ -1168,7 +1168,7 @@ unsafe fn finish_typed_host_call<Rets: WasmTypeList>(
             // `is_interrupted`.
             let store_wrapper = StoreContext::get_current_transient(store_id);
             let store = store_wrapper.as_mut().unwrap();
-            if interrupt_registry::is_interrupted(store.objects.id()) {
+            if interrupt_registry::is_interrupted(store.objects.as_sys()) {
                 raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
             }
             wasmer_vm::libcalls::throw(
@@ -1278,11 +1278,13 @@ where
         match result {
             // The results are in `values_vec` already, so the store is not
             // looked up again.
-            Ok(InvocationResult::Success(())) => {
-                if interrupt_registry::is_interrupted(this.ctx.store_id) {
-                    unsafe { raise_lib_trap(Trap::lib(TrapCode::HostInterrupt)) }
+            Ok(InvocationResult::Success(())) => unsafe {
+                // Safety: the pointer is only used for the check.
+                let store = StoreContext::get_current_transient(this.ctx.store_id);
+                if interrupt_registry::is_interrupted((*store).objects.as_sys()) {
+                    raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
                 }
-            }
+            },
             Ok(InvocationResult::Exception(exception)) => unsafe {
                 // Note: can't acquire a proper ref-counted context ref here, since we can switch
                 // away from the WASM stack at any time.
@@ -1290,7 +1292,7 @@ where
                 // `is_interrupted`.
                 let store_wrapper = StoreContext::get_current_transient(this.ctx.store_id);
                 let store = store_wrapper.as_mut().unwrap();
-                if interrupt_registry::is_interrupted(store.objects.id()) {
+                if interrupt_registry::is_interrupted(store.objects.as_sys()) {
                     raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
                 }
                 wasmer_vm::libcalls::throw(

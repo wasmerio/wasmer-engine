@@ -143,7 +143,7 @@ struct Guest {
     #[cfg(all(unix, not(feature = "baremetal")))]
     interrupter: wasmer_engine::Interrupter,
     #[cfg(all(unix, not(feature = "baremetal")))]
-    id: wasmer_types::StoreId,
+    handle: wasmer_vm::interrupt_registry::InterruptHandle,
 }
 
 impl Guest {
@@ -205,7 +205,9 @@ impl Guest {
             #[cfg(all(unix, not(feature = "baremetal")))]
             interrupter: store.interrupter(),
             #[cfg(all(unix, not(feature = "baremetal")))]
-            id: store.id(),
+            handle: wasmer_engine::AsStoreMut::objects_mut(&mut store)
+                .as_sys()
+                .interrupt_handle(),
             #[cfg(all(unix, not(feature = "baremetal")))]
             spin,
             store: store.into_shared(),
@@ -494,7 +496,7 @@ fn suspended_call_dropped_as_its_thread_exits() {
     thread_local! {
         static KEPT: RefCell<Option<CallFuture<'static>>> = const { RefCell::new(None) };
     }
-    let _id = std::thread::spawn(|| {
+    let _handle = std::thread::spawn(|| {
         KEPT.with(|_| ());
         let g = gates();
         let guest = Guest::new(&g);
@@ -502,13 +504,13 @@ fn suspended_call_dropped_as_its_thread_exits() {
         expect_pending("call", &mut call);
         KEPT.set(Some(call));
         #[cfg(all(unix, not(feature = "baremetal")))]
-        guest.id
+        guest.handle.clone()
     })
     .join()
     .unwrap();
     #[cfg(all(unix, not(feature = "baremetal")))]
     assert!(matches!(
-        wasmer_vm::interrupt_registry::interrupt(_id),
+        _handle.interrupt(),
         Err(wasmer_vm::interrupt_registry::InterruptError::StoreNotRunning)
     ));
 }

@@ -3,8 +3,6 @@ use crate::{
     VMTable, VMTag,
 };
 use core::slice::Iter;
-#[cfg(all(unix, not(feature = "baremetal")))]
-use std::sync::Arc;
 use std::{cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull};
 use wasmer_types::StoreId;
 
@@ -55,9 +53,7 @@ pub struct StoreObjects {
     functions: Vec<VMFunction>,
     instances: Vec<VMInstance>,
     #[cfg(all(unix, not(feature = "baremetal")))]
-    pub(crate) interrupt_page: Arc<crate::interrupt_registry::InterruptPage>,
-    #[cfg(all(unix, not(feature = "baremetal")))]
-    pub(crate) interrupt_waiter: Arc<crate::interrupt_registry::WaiterSlot>,
+    interrupts: crate::interrupt_registry::StoreInterrupts,
     extern_objs: Vec<VMExternObj>,
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
@@ -87,9 +83,7 @@ impl StoreObjects {
             functions,
             instances,
             #[cfg(all(unix, not(feature = "baremetal")))]
-            interrupt_page: Arc::default(),
-            #[cfg(all(unix, not(feature = "baremetal")))]
-            interrupt_waiter: Arc::default(),
+            interrupts: Default::default(),
             extern_objs,
             function_environments,
             exceptions,
@@ -105,7 +99,7 @@ impl StoreObjects {
         }
         #[cfg(all(unix, not(feature = "baremetal")))]
         {
-            self.interrupt_page.as_ptr()
+            self.interrupts.page().as_ptr()
         }
         #[cfg(not(all(unix, not(feature = "baremetal"))))]
         {
@@ -113,6 +107,18 @@ impl StoreObjects {
             static READABLE_BYTE: u8 = 0;
             Ok(&raw const READABLE_BYTE)
         }
+    }
+
+    /// The interrupt state of this store.
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub(crate) fn interrupts(&self) -> &crate::interrupt_registry::StoreInterrupts {
+        &self.interrupts
+    }
+
+    /// A handle that can interrupt this store from any thread.
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub fn interrupt_handle(&self) -> crate::interrupt_registry::InterruptHandle {
+        self.interrupts.handle()
     }
 
     /// Returns the ID of this context.
