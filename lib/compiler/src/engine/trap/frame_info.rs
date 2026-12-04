@@ -131,9 +131,13 @@ impl GlobalFrameInfo {
 
 impl Drop for GlobalFrameInfoRegistration {
     fn drop(&mut self) {
-        if let Ok(mut info) = FRAME_INFO.write() {
-            info.ranges.remove(&self.key);
-        }
+        // Drop the removed entry (its lazily built debug info and image copy)
+        // after releasing the lock, so traps on other threads do not wait for it.
+        let removed = FRAME_INFO
+            .write()
+            .ok()
+            .and_then(|mut info| info.ranges.remove(&self.key));
+        drop(removed);
     }
 }
 
