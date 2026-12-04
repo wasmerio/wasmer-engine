@@ -15,7 +15,10 @@ use wasmer_vm::{
 
 use crate::{
     BackendMemory, MemoryAccessError, SharedMemory,
-    backend::sys::entities::{engine::NativeEngineExt, memory::MemoryView},
+    backend::sys::{
+        entities::{engine::NativeEngineExt, memory::MemoryView},
+        vm::VMDetachedMemory,
+    },
     entities::store::{AsStoreMut, AsStoreRef},
     location::{MemoryLocation, SharedMemoryOps},
     vm::{VMExtern, VMExternMemory},
@@ -110,7 +113,7 @@ impl Memory {
             let ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>> = copied
                 .thread_conditions()
                 .map(|conditions| Arc::new(conditions.downgrade()) as Arc<_>);
-            let memory = crate::vm::VMMemory::Sys(SysVMMemory::from(copied)).as_shared()?;
+            let memory = crate::vm::VMSharedMemory::Sys(VMDetachedMemory::new(copied.into())?);
 
             Ok(match ops {
                 Some(ops) => SharedMemory::new_with_ops(memory, ops),
@@ -128,7 +131,7 @@ impl Memory {
             .ok_or(MemoryError::MemoryNotShared)?
             .downgrade();
         let cloned = mem.try_clone()?;
-        let memory = crate::vm::VMMemory::Sys(cloned).as_shared()?;
+        let memory = crate::vm::VMSharedMemory::Sys(VMDetachedMemory::new(cloned)?);
 
         Ok(SharedMemory::new_with_ops(memory, Arc::new(conds)))
     }
@@ -297,5 +300,131 @@ impl crate::Memory {
             BackendMemory::Sys(ref mut s) => s,
             _ => panic!("Not a `sys` memory!"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+    use wasmer_types::{MemoryStyle, MemoryType, Pages};
+    use wasmer_vm::{
+        LinearMemory, MemoryError, ThreadConditions, VMMemory, VMMemoryDefinition, VMSharedMemory,
+    };
+
+    use crate::{Memory, Store, backend::sys::entities::engine::default_engine};
+
+    /// A store of this backend, whichever backend `Store::default` picks: the
+    /// Windows test lane makes V8 the default.
+    fn sys_store() -> Store {
+        Store::new(default_engine())
+    }
+
+    /// A custom memory, as an embedder's `Tunables` makes to account for
+    /// memory, that counts the operations that must go through it.
+    #[derive(Debug)]
+    struct Counting {
+        memory: VMSharedMemory,
+        counts: Arc<Counts>,
+    }
+
+    #[derive(Debug, Default)]
+    struct Counts {
+        clones: AtomicUsize,
+        copies: AtomicUsize,
+        grows: AtomicUsize,
+    }
+
+    impl LinearMemory for Counting {
+        fn ty(&self) -> MemoryType {
+            self.memory.ty()
+        }
+        fn size(&self) -> Pages {
+            self.memory.size()
+        }
+        fn style(&self) -> MemoryStyle {
+            self.memory.style()
+        }
+        fn grow(&mut self, delta: Pages) -> Result<Pages, MemoryError> {
+            self.counts.grows.fetch_add(1, Ordering::SeqCst);
+            self.memory.grow(delta)
+        }
+        fn vmmemory(&self) -> std::ptr::NonNull<VMMemoryDefinition> {
+            self.memory.vmmemory()
+        }
+        fn try_clone(&self) -> Result<Box<dyn LinearMemory + Send + Sync>, MemoryError> {
+            self.counts.clones.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Self {
+                memory: self.memory.clone(),
+                counts: self.counts.clone(),
+            }))
+        }
+        fn copy(&self) -> Result<Box<dyn LinearMemory + Send + Sync>, MemoryError> {
+            self.counts.copies.fetch_add(1, Ordering::SeqCst);
+            Ok(Box::new(Self {
+                memory: self.memory.copy()?,
+                counts: self.counts.clone(),
+            }))
+        }
+        fn as_shared(&self) -> Result<VMSharedMemory, MemoryError> {
+            Ok(self.memory.clone())
+        }
+        fn thread_conditions(&self) -> Option<&ThreadConditions> {
+            self.memory.thread_conditions()
+        }
+    }
+
+    // `Memory::as_shared` and `Memory::copy` keep a custom memory, and
+    // `SharedMemory::try_attach` reattaches it, instead of flattening it to the
+    // plain shared allocation. Otherwise a memory shared with another store
+    // (a thread) grows without the custom memory seeing it.
+    #[test]
+    fn shared_memory_keeps_a_custom_memory() {
+        let count = |count: &AtomicUsize| count.load(Ordering::SeqCst);
+        let raw =
+            VMSharedMemory::new(&MemoryType::new(1, Some(4), true), &MemoryStyle::Static).unwrap();
+        let counts = Arc::<Counts>::default();
+        let custom = Counting {
+            memory: raw.clone(),
+            counts: counts.clone(),
+        };
+        let mut store = sys_store();
+        let memory = Memory::new_from_existing(
+            &mut store,
+            crate::vm::VMMemory::Sys(VMMemory(Box::new(custom))),
+        );
+
+        let shared = memory.as_shared(&store).unwrap();
+        assert_eq!(count(&counts.clones), 1);
+        let mut other = sys_store();
+        let attached = shared.clone().try_attach(&mut other).unwrap();
+        assert_eq!(
+            count(&counts.clones),
+            2,
+            "attaching a clone clones the custom memory"
+        );
+        let last = shared.try_attach(&mut other).unwrap();
+        assert_eq!(
+            count(&counts.clones),
+            2,
+            "the last handle reattaches its own"
+        );
+        attached.grow(&mut other, 1).unwrap();
+        last.grow(&mut other, 1).unwrap();
+        assert_eq!(
+            count(&counts.grows),
+            2,
+            "growth goes through the custom memory"
+        );
+        assert_eq!(raw.size().0, 3);
+
+        let copy = memory.copy(&store).unwrap();
+        assert_eq!(count(&counts.copies), 1);
+        let copy = copy.try_attach(&mut other).unwrap();
+        copy.grow(&mut other, 1).unwrap();
+        assert_eq!(count(&counts.grows), 3);
+        assert_eq!(raw.size().0, 3, "the copy is a separate allocation");
     }
 }

@@ -85,7 +85,8 @@ impl SharedMemory {
     ///
     /// On the `js` backend this fails if the memory has not been delivered to
     /// the current worker (see `wasmer_engine::js::receive_shared_object_message`).
-    /// Other backends always succeed.
+    /// On the `sys` backend this fails if a custom `LinearMemory` cannot be
+    /// cloned for another attachment. Other backends always succeed.
     pub fn try_attach(self, store: &mut impl AsStoreMut) -> Result<Memory, MemoryError> {
         if !self.can_attach(store) {
             return Err(MemoryError::InvalidMemory {
