@@ -314,7 +314,13 @@ mod tests {
         LinearMemory, MemoryError, ThreadConditions, VMMemory, VMMemoryDefinition, VMSharedMemory,
     };
 
-    use crate::{Memory, Store};
+    use crate::{Memory, Store, backend::sys::entities::engine::default_engine};
+
+    /// A store of this backend, whichever backend `Store::default` picks: the
+    /// Windows test lane makes V8 the default.
+    fn sys_store() -> Store {
+        Store::new(default_engine())
+    }
 
     /// A custom memory, as an embedder's `Tunables` makes to account for
     /// memory, that counts the operations that must go through it.
@@ -384,7 +390,7 @@ mod tests {
             memory: raw.clone(),
             counts: counts.clone(),
         };
-        let mut store = Store::default();
+        let mut store = sys_store();
         let memory = Memory::new_from_existing(
             &mut store,
             crate::vm::VMMemory::Sys(VMMemory(Box::new(custom))),
@@ -392,7 +398,7 @@ mod tests {
 
         let shared = memory.as_shared(&store).unwrap();
         assert_eq!(count(&counts.clones), 1);
-        let mut other = Store::default();
+        let mut other = sys_store();
         let attached = shared.clone().try_attach(&mut other).unwrap();
         assert_eq!(
             count(&counts.clones),
