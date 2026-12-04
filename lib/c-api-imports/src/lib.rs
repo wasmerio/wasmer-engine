@@ -1,12 +1,21 @@
 use anyhow::{Context, Result, bail};
-use std::{collections::HashMap, fmt::Display, mem::size_of, num::NonZeroI32, slice, sync::Arc};
+use std::{
+    collections::HashMap,
+    fmt::Display,
+    mem::size_of,
+    num::NonZeroI32,
+    slice,
+    sync::{Arc, Mutex, MutexGuard},
+};
 
 use wasmer_api::{
     Engine, Extern, ExternRef, ExternType, Function, Function as WasmerFunction, FunctionEnv,
     FunctionEnvMut, FunctionType, Global, GlobalType, Imports, Instance, Memory, Memory32,
-    MemoryType, Module, Mutability, Pages, RuntimeError, StoreMut, Table, TableType, Type,
-    TypedFunction, Value, WasmPtr, namespace,
+    MemoryType, Module, Mutability, Pages, RuntimeError, SharedMemory, StoreMut, Table, TableType,
+    Type, TypedFunction, Value, WasmPtr, namespace,
 };
+
+pub mod host_memory;
 
 /// Import module name used for host-provided WebAssembly C API bindings.
 pub const WASM_C_API_MODULE_NAME: &str = "wasm_c_api_v0";
@@ -83,11 +92,16 @@ struct WasmCapiSession {
     imported_memory_type: Option<MemoryType>,
     imported_table_type: Option<wasmer_api::TableType>,
     resolve_module_sync: Option<ResolveModuleSync>,
+    shared_objects: SharedObjects,
     func_env: Option<FunctionEnv<WasmCapiEnv>>,
 }
 
 impl WasmCapiSession {
-    fn new(module: &Module, resolve_module_sync: Option<ResolveModuleSync>) -> Self {
+    fn new(
+        module: &Module,
+        resolve_module_sync: Option<ResolveModuleSync>,
+        shared_objects: SharedObjects,
+    ) -> Self {
         let imported_memory_type = module.imports().find_map(|import| {
             if import.module() == "env"
                 && import.name() == "memory"
@@ -113,6 +127,7 @@ impl WasmCapiSession {
             imported_memory_type,
             imported_table_type,
             resolve_module_sync,
+            shared_objects,
             func_env: None,
         }
     }
@@ -140,6 +155,7 @@ impl WasmCapiSession {
             &mut *store,
             WasmCapiEnv {
                 resolve_module_sync: self.resolve_module_sync.clone(),
+                shared_objects: self.shared_objects.clone(),
                 ..WasmCapiEnv::default()
             },
         );
@@ -293,14 +309,21 @@ impl WasmCapiInstantiationState {
 }
 
 /// Runtime hooks that provide `wasm_c_api_v0` imports for guests.
+///
+/// What a guest shares with `wasm_module_share` or `wasm_memory_share` can be
+/// obtained by every guest instantiated with these hooks or a clone of them,
+/// on any thread: that is how a guest hands a module or a shared memory to
+/// its threads. Give guests that must not reach each other's shared objects
+/// hooks of their own, made with [`WasmCapiRuntimeHooks::new`].
 // The import phase creates a per-instantiation session holding the function
 // env backing the imported host functions, and hands it to the caller as
-// opaque state. The hooks themselves are stateless, so concurrent
-// instantiations — same module or not, same store or not — cannot receive
-// each other's sessions.
+// opaque state, so concurrent instantiations — same module or not, same store
+// or not — cannot receive each other's sessions. Only the objects shared
+// through the share and obtain imports outlive a session.
 #[derive(Clone, Default)]
 pub struct WasmCapiRuntimeHooks {
     resolve_module_sync: Option<ResolveModuleSync>,
+    shared_objects: SharedObjects,
 }
 
 impl std::fmt::Debug for WasmCapiRuntimeHooks {
@@ -310,6 +333,7 @@ impl std::fmt::Debug for WasmCapiRuntimeHooks {
                 "resolve_module_sync",
                 &self.resolve_module_sync.as_ref().map(|_| ".."),
             )
+            .field("shared_objects", &self.shared_objects.len())
             .finish()
     }
 }
@@ -355,7 +379,11 @@ impl WasmCapiRuntimeHooks {
         store: &mut StoreMut<'_>,
         imports: &mut Imports,
     ) -> Result<WasmCapiInstantiationState> {
-        let mut session = WasmCapiSession::new(module, self.resolve_module_sync.clone());
+        let mut session = WasmCapiSession::new(
+            module,
+            self.resolve_module_sync.clone(),
+            self.shared_objects.clone(),
+        );
         if !session.needs_imports() {
             return Ok(WasmCapiInstantiationState { session: None });
         }
@@ -412,6 +440,9 @@ struct WasmCapiEnv {
     table: Option<Table>,
     /// Host-side object and shadow-memory handles visible to the guest as i32s.
     state: WasmCapiState,
+    /// What guests of the same hooks shared, visible to the guest as the
+    /// handles of `wasm_shared_module_t` and `wasm_shared_memory_t`.
+    shared_objects: SharedObjects,
     /// Self-reference needed when creating host functions that call guest callbacks.
     func_env: Option<FunctionEnv<WasmCapiEnv>>,
 }
@@ -476,6 +507,66 @@ enum WasmObject {
     /// `wasm_ref_t*` handle.
     Ref(Value),
     Trap(String),
+}
+
+/// A module or memory that a guest shared.
+#[derive(Clone)]
+enum SharedObject {
+    Module(Module),
+    Memory(SharedMemory),
+}
+
+/// The objects guests shared, by the handles they got for them. Clones share
+/// the objects.
+#[derive(Clone, Default)]
+struct SharedObjects(Arc<Mutex<SharedObjectsState>>);
+
+struct SharedObjectsState {
+    /// Next positive i32 handle to give out. Handles are never reused.
+    next_handle: i32,
+    objects: HashMap<i32, SharedObject>,
+}
+
+impl Default for SharedObjectsState {
+    fn default() -> Self {
+        Self {
+            next_handle: 1,
+            objects: HashMap::new(),
+        }
+    }
+}
+
+impl SharedObjects {
+    fn lock(&self) -> MutexGuard<'_, SharedObjectsState> {
+        // Nothing panics while holding the lock, and the map stays
+        // consistent if something did.
+        self.0
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn insert(&self, object: SharedObject) -> i32 {
+        let mut state = self.lock();
+        let handle = state.next_handle;
+        if handle <= INVALID_HANDLE {
+            return INVALID_HANDLE;
+        }
+        state.next_handle = handle.checked_add(1).unwrap_or(INVALID_HANDLE);
+        state.objects.insert(handle, object);
+        handle
+    }
+
+    fn get(&self, handle: i32) -> Option<SharedObject> {
+        self.lock().objects.get(&handle).cloned()
+    }
+
+    fn remove(&self, handle: i32) {
+        self.lock().objects.remove(&handle);
+    }
+
+    fn len(&self) -> usize {
+        self.lock().objects.len()
+    }
 }
 
 /// A guest-visible shadow of a Wasmer memory data pointer.
@@ -775,7 +866,7 @@ impl<'env, 'store> GuestAllocation<'env, 'store> {
     }
 
     fn copy_from_wasmer_memory(&mut self, memory: &Memory, len: usize) -> bool {
-        copy_wasmer_memory_to_guest(self.env, memory, self.ptr, len)
+        copy_wasmer_memory_to_guest(self.env, memory, 0, self.ptr, len)
     }
 
     fn into_raw(mut self) -> i32 {
@@ -1330,6 +1421,183 @@ fn wasm_memory_grow(mut env: FunctionEnvMut<WasmCapiEnv>, memory_handle: i32, de
     }
 }
 
+fn wasm_module_share(env: FunctionEnvMut<WasmCapiEnv>, module_handle: i32) -> i32 {
+    let module = match env.data().state.get(module_handle) {
+        Some(WasmObject::Module(module)) => module.clone(),
+        _ => return INVALID_HANDLE,
+    };
+    env.data()
+        .shared_objects
+        .insert(SharedObject::Module(module))
+}
+
+fn wasm_module_obtain(
+    mut env: FunctionEnvMut<WasmCapiEnv>,
+    _store: i32,
+    shared_handle: i32,
+) -> i32 {
+    match env.data().shared_objects.get(shared_handle) {
+        Some(SharedObject::Module(module)) => insert(&mut env, WasmObject::Module(module)),
+        _ => INVALID_HANDLE,
+    }
+}
+
+fn wasm_shared_module_delete(env: FunctionEnvMut<WasmCapiEnv>, shared_handle: i32) {
+    if let Some(SharedObject::Module(_)) = env.data().shared_objects.get(shared_handle) {
+        env.data().shared_objects.remove(shared_handle);
+    }
+}
+
+fn wasm_shared_memorytype_new(mut env: FunctionEnvMut<WasmCapiEnv>, limits_ptr: i32) -> i32 {
+    let Some((min, max)) = read_limits(&mut env, limits_ptr) else {
+        return INVALID_HANDLE;
+    };
+    match host_memory::shared_memory_type(min, max) {
+        Some(ty) => insert(&mut env, WasmObject::MemoryType(ty)),
+        None => INVALID_HANDLE,
+    }
+}
+
+fn wasm_memorytype_is_shared(env: FunctionEnvMut<WasmCapiEnv>, type_handle: i32) -> i32 {
+    match env.data().state.get(type_handle) {
+        Some(WasmObject::MemoryType(ty)) if ty.shared => BOOL_TRUE,
+        _ => BOOL_FALSE,
+    }
+}
+
+fn wasm_memory_type(mut env: FunctionEnvMut<WasmCapiEnv>, memory_handle: i32) -> i32 {
+    let Some(memory) = memory_from_handle(&env, memory_handle) else {
+        return INVALID_HANDLE;
+    };
+    let ty = memory.ty(&env);
+    insert(&mut env, WasmObject::MemoryType(ty))
+}
+
+fn wasm_memory_share(env: FunctionEnvMut<WasmCapiEnv>, memory_handle: i32) -> i32 {
+    let Some(memory) = memory_from_handle(&env, memory_handle) else {
+        return INVALID_HANDLE;
+    };
+    let Some(shared) = memory.as_shared(&env) else {
+        return INVALID_HANDLE;
+    };
+    env.data()
+        .shared_objects
+        .insert(SharedObject::Memory(shared))
+}
+
+fn wasm_memory_obtain(
+    mut env: FunctionEnvMut<WasmCapiEnv>,
+    _store: i32,
+    shared_handle: i32,
+) -> i32 {
+    let Some(SharedObject::Memory(shared)) = env.data().shared_objects.get(shared_handle) else {
+        return INVALID_HANDLE;
+    };
+    match shared.try_attach(&mut env) {
+        Ok(memory) => insert(&mut env, WasmObject::Memory(memory)),
+        Err(_) => INVALID_HANDLE,
+    }
+}
+
+fn wasm_shared_memory_delete(env: FunctionEnvMut<WasmCapiEnv>, shared_handle: i32) {
+    if let Some(SharedObject::Memory(_)) = env.data().shared_objects.get(shared_handle) {
+        env.data().shared_objects.remove(shared_handle);
+    }
+}
+
+// `uint64_t` offsets arrive as the bits of an `i64`, and `size_t` lengths as
+// the bits of an `i32`.
+fn wasm_memory_read(
+    mut env: FunctionEnvMut<WasmCapiEnv>,
+    memory_handle: i32,
+    offset: i64,
+    destination: i32,
+    length: i32,
+) -> i32 {
+    let Some(memory) = memory_from_handle(&env, memory_handle) else {
+        return BOOL_FALSE;
+    };
+    let length = length as u32 as usize;
+    copy_wasmer_memory_to_guest(&mut env, &memory, offset as u64, destination, length) as i32
+}
+
+fn wasm_memory_write(
+    mut env: FunctionEnvMut<WasmCapiEnv>,
+    memory_handle: i32,
+    offset: i64,
+    source: i32,
+    length: i32,
+) -> i32 {
+    let Some(memory) = memory_from_handle(&env, memory_handle) else {
+        return BOOL_FALSE;
+    };
+    let length = length as u32 as usize;
+    copy_guest_memory_to_wasmer(&mut env, source, &memory, offset as u64, length) as i32
+}
+
+#[allow(clippy::too_many_arguments)]
+fn wasm_memory_atomic(
+    mut env: FunctionEnvMut<WasmCapiEnv>,
+    memory_handle: i32,
+    offset: i64,
+    operation: i32,
+    width: i32,
+    value: i64,
+    replacement: i64,
+    result_ptr: i32,
+) -> i32 {
+    let (Some(memory), Some(operation), Ok(width)) = (
+        memory_from_handle(&env, memory_handle),
+        host_memory::AtomicOp::from_raw(operation),
+        u32::try_from(width),
+    ) else {
+        return BOOL_FALSE;
+    };
+    if non_null_guest_ptr(result_ptr).is_none() {
+        return BOOL_FALSE;
+    }
+    let Some(result) = host_memory::atomic(
+        &memory,
+        &env,
+        offset as u64,
+        operation,
+        width,
+        value as u64,
+        replacement as u64,
+    ) else {
+        return BOOL_FALSE;
+    };
+    write_guest_bytes(&mut env, result_ptr, &result.to_le_bytes()) as i32
+}
+
+fn wasm_memory_atomic_wait(
+    env: FunctionEnvMut<WasmCapiEnv>,
+    memory_handle: i32,
+    offset: i64,
+    width: i32,
+    expected: i64,
+    timeout_nanos: i64,
+) -> i32 {
+    let Some(shared) =
+        memory_from_handle(&env, memory_handle).and_then(|memory| memory.as_shared(&env))
+    else {
+        return host_memory::ATOMICS_ERROR;
+    };
+    host_memory::wait(&shared, offset as u64, width, expected, timeout_nanos)
+}
+
+fn wasm_memory_atomic_notify(
+    env: FunctionEnvMut<WasmCapiEnv>,
+    memory_handle: i32,
+    offset: i64,
+    count: i32,
+) -> i32 {
+    let Some(memory) = memory_from_handle(&env, memory_handle) else {
+        return host_memory::ATOMICS_ERROR;
+    };
+    host_memory::notify(&memory, &env, offset as u64, count as u32)
+}
+
 fn memory_from_handle(env: &FunctionEnvMut<WasmCapiEnv>, memory_handle: i32) -> Option<Memory> {
     match env.data().state.get(memory_handle)? {
         WasmObject::Memory(memory) => Some(memory.clone()),
@@ -1339,15 +1607,17 @@ fn memory_from_handle(env: &FunctionEnvMut<WasmCapiEnv>, memory_handle: i32) -> 
 }
 
 fn memory_supports_shadow(env: &FunctionEnvMut<WasmCapiEnv>, memory: &Memory) -> bool {
-    // C-API-created memories are currently non-shared, but instance exports can
-    // still expose shared memories. Guest shadow buffers cannot represent
-    // concurrent writes coherently, so shadow APIs fail closed for those.
+    // Guest shadow buffers cannot represent concurrent writes coherently, so
+    // the data pointer APIs fail closed for shared memories. Guests reach
+    // those through `wasm_memory_read`, `wasm_memory_write` and the atomic
+    // imports instead.
     !memory.ty(env).shared
 }
 
 fn copy_wasmer_memory_to_guest(
     env: &mut FunctionEnvMut<WasmCapiEnv>,
     memory: &Memory,
+    memory_offset: u64,
     guest_ptr: i32,
     len: usize,
 ) -> bool {
@@ -1359,9 +1629,12 @@ fn copy_wasmer_memory_to_guest(
     };
     let source_view = memory.view(&*env);
     let guest_view = guest_memory.view(&*env);
-    let Some(source_offset) = checked_memory_offset(0, len, source_view.data_size()) else {
+    if memory_offset
+        .checked_add(len as u64)
+        .is_none_or(|end| end > source_view.data_size())
+    {
         return false;
-    };
+    }
     let Some(guest_offset) = checked_memory_offset(guest_ptr, len, guest_view.data_size()) else {
         return false;
     };
@@ -1369,12 +1642,7 @@ fn copy_wasmer_memory_to_guest(
         return false;
     }
     source_view
-        .copy_range_to_memory(
-            source_offset as u64,
-            guest_offset as u64,
-            len as u64,
-            &guest_view,
-        )
+        .copy_range_to_memory(memory_offset, guest_offset as u64, len as u64, &guest_view)
         .is_ok()
 }
 
@@ -1382,6 +1650,7 @@ fn copy_guest_memory_to_wasmer(
     env: &mut FunctionEnvMut<WasmCapiEnv>,
     guest_ptr: i32,
     memory: &Memory,
+    memory_offset: u64,
     len: usize,
 ) -> bool {
     if len == 0 {
@@ -1395,19 +1664,17 @@ fn copy_guest_memory_to_wasmer(
     let Some(guest_offset) = checked_memory_offset(guest_ptr, len, guest_view.data_size()) else {
         return false;
     };
-    let Some(target_offset) = checked_memory_offset(0, len, target_view.data_size()) else {
+    if memory_offset
+        .checked_add(len as u64)
+        .is_none_or(|end| end > target_view.data_size())
+    {
         return false;
-    };
+    }
     if memory == &guest_memory {
         return false;
     }
     guest_view
-        .copy_range_to_memory(
-            guest_offset as u64,
-            target_offset as u64,
-            len as u64,
-            &target_view,
-        )
+        .copy_range_to_memory(guest_offset as u64, memory_offset, len as u64, &target_view)
         .is_ok()
 }
 
@@ -1492,7 +1759,7 @@ fn sync_memory_shadows_to_wasmer(env: &mut FunctionEnvMut<WasmCapiEnv>) {
         if !memory_supports_shadow(env, &memory) {
             continue;
         };
-        let _ = copy_guest_memory_to_wasmer(env, shadow.guest_ptr, &memory, shadow.len);
+        let _ = copy_guest_memory_to_wasmer(env, shadow.guest_ptr, &memory, 0, shadow.len);
     }
 }
 
@@ -1512,7 +1779,7 @@ fn refresh_memory_shadows_from_wasmer(env: &mut FunctionEnvMut<WasmCapiEnv>) {
         if !memory_supports_shadow(env, &memory) {
             continue;
         }
-        let _ = copy_wasmer_memory_to_guest(env, &memory, shadow.guest_ptr, shadow.len);
+        let _ = copy_wasmer_memory_to_guest(env, &memory, 0, shadow.guest_ptr, shadow.len);
     }
 }
 
@@ -2384,6 +2651,9 @@ wasm_c_api_imports! {
     "wasm_module_new" => wasm_module_new,
     "wasm_module_validate" => wasm_module_validate,
     "wasm_module_delete" => delete_handle,
+    "wasm_module_share" => wasm_module_share,
+    "wasm_module_obtain" => wasm_module_obtain,
+    "wasm_shared_module_delete" => wasm_shared_module_delete,
     "wasm_module_imports" => wasm_module_imports,
     "wasm_module_exports" => wasm_module_exports,
     "wasm_importtype_module" => wasm_importtype_module,
@@ -2405,6 +2675,8 @@ wasm_c_api_imports! {
     "wasm_val_vec_new_uninitialized" => wasm_val_vec_new_uninitialized,
     "wasm_val_vec_delete" => vec_delete,
     "wasm_memorytype_new" => wasm_memorytype_new,
+    "wasm_shared_memorytype_new" => wasm_shared_memorytype_new,
+    "wasm_memorytype_is_shared" => wasm_memorytype_is_shared,
     "wasm_memorytype_delete" => delete_handle,
     "wasm_memory_new" => wasm_memory_new,
     "wasm_memory_delete" => delete_handle,
@@ -2414,6 +2686,15 @@ wasm_c_api_imports! {
     "wasm_memory_data" => wasm_memory_data,
     "wasm_memory_data_size" => wasm_memory_data_size,
     "wasm_memory_as_extern" => wasm_memory_as_extern,
+    "wasm_memory_type" => wasm_memory_type,
+    "wasm_memory_share" => wasm_memory_share,
+    "wasm_memory_obtain" => wasm_memory_obtain,
+    "wasm_shared_memory_delete" => wasm_shared_memory_delete,
+    "wasm_memory_read" => wasm_memory_read,
+    "wasm_memory_write" => wasm_memory_write,
+    "wasm_memory_atomic" => wasm_memory_atomic,
+    "wasm_memory_atomic_wait" => wasm_memory_atomic_wait,
+    "wasm_memory_atomic_notify" => wasm_memory_atomic_notify,
     "wasm_globaltype_new" => wasm_globaltype_new,
     "wasm_globaltype_delete" => delete_handle,
     "wasm_globaltype_content" => wasm_globaltype_content,
@@ -2763,8 +3044,8 @@ mod tests {
         );
         let mut env = func_env.into_mut(&mut store);
 
-        assert!(!copy_wasmer_memory_to_guest(&mut env, &memory, 16, 4));
-        assert!(!copy_guest_memory_to_wasmer(&mut env, 16, &memory, 4));
+        assert!(!copy_wasmer_memory_to_guest(&mut env, &memory, 0, 16, 4));
+        assert!(!copy_guest_memory_to_wasmer(&mut env, 16, &memory, 0, 4));
     }
 
     #[test]
@@ -3173,5 +3454,279 @@ mod instantiation_state_tests {
             assert!(data.func_env.is_none());
             assert!(data.resolve_module_sync.is_none());
         }
+    }
+}
+
+#[cfg(test)]
+mod shared_object_tests {
+    use super::{
+        BOOL_FALSE, BOOL_TRUE, INVALID_HANDLE, SharedObjects, WasmCapiEnv, WasmCapiRuntimeHooks,
+        WasmObject, host_memory, wasm_memory_atomic, wasm_memory_atomic_notify,
+        wasm_memory_atomic_wait, wasm_memory_obtain, wasm_memory_read, wasm_memory_share,
+        wasm_memory_type, wasm_memory_write, wasm_memorytype_is_shared, wasm_module_obtain,
+        wasm_module_share, wasm_shared_memory_delete, wasm_shared_module_delete,
+    };
+    use std::sync::Arc;
+    use wasmer_api::{FunctionEnv, Instance, Memory, MemoryType, Module, Pages, Store, imports};
+
+    fn env_in(store: &mut Store, shared_objects: &SharedObjects) -> FunctionEnv<WasmCapiEnv> {
+        FunctionEnv::new(
+            store,
+            WasmCapiEnv {
+                shared_objects: shared_objects.clone(),
+                ..WasmCapiEnv::default()
+            },
+        )
+    }
+
+    fn insert(store: &mut Store, env: &FunctionEnv<WasmCapiEnv>, object: WasmObject) -> i32 {
+        env.as_mut(store).state.insert(object)
+    }
+
+    fn memory_of(store: &mut Store, env: &FunctionEnv<WasmCapiEnv>, handle: i32) -> Memory {
+        match env.as_mut(store).state.get(handle) {
+            Some(WasmObject::Memory(memory)) => memory.clone(),
+            _ => panic!("handle {handle} is not a memory"),
+        }
+    }
+
+    #[test]
+    fn clones_of_hooks_share_their_shared_objects() {
+        let hooks = WasmCapiRuntimeHooks::new();
+        assert!(Arc::ptr_eq(
+            &hooks.shared_objects.0,
+            &hooks.clone().shared_objects.0
+        ));
+        assert!(!Arc::ptr_eq(
+            &hooks.shared_objects.0,
+            &WasmCapiRuntimeHooks::new().shared_objects.0
+        ));
+    }
+
+    #[test]
+    fn shared_memory_crosses_guests_of_the_same_hooks() {
+        let shared_objects = SharedObjects::default();
+        let mut source_store = Store::default();
+        let mut target_store = Store::new(source_store.engine().clone());
+        let source_env = env_in(&mut source_store, &shared_objects);
+        let target_env = env_in(&mut target_store, &shared_objects);
+
+        let memory = Memory::new(
+            &mut source_store,
+            MemoryType::new(Pages(1), Some(Pages(2)), true),
+        )
+        .unwrap();
+        let source_handle = insert(
+            &mut source_store,
+            &source_env,
+            WasmObject::Memory(memory.clone()),
+        );
+        let type_handle = wasm_memory_type(
+            source_env.clone().into_mut(&mut source_store),
+            source_handle,
+        );
+        assert_eq!(
+            wasm_memorytype_is_shared(source_env.clone().into_mut(&mut source_store), type_handle),
+            BOOL_TRUE
+        );
+
+        let shared = wasm_memory_share(
+            source_env.clone().into_mut(&mut source_store),
+            source_handle,
+        );
+        assert_ne!(shared, INVALID_HANDLE);
+        // A shared memory is not a shared module.
+        assert_eq!(
+            wasm_module_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
+            INVALID_HANDLE
+        );
+        wasm_shared_module_delete(target_env.clone().into_mut(&mut target_store), shared);
+
+        let target_handle =
+            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared);
+        assert_ne!(target_handle, INVALID_HANDLE);
+        let obtained = memory_of(&mut target_store, &target_env, target_handle);
+        memory.view(&source_store).write(91, &[5, 6, 7, 8]).unwrap();
+        let mut bytes = [0; 4];
+        obtained.view(&target_store).read(91, &mut bytes).unwrap();
+        assert_eq!(bytes, [5, 6, 7, 8]);
+
+        // Deleting the shared handle stops later obtains, not earlier ones.
+        wasm_shared_memory_delete(source_env.clone().into_mut(&mut source_store), shared);
+        assert_eq!(
+            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
+            INVALID_HANDLE
+        );
+        drop(source_store);
+        assert_eq!(obtained.view(&target_store).data_size(), 65536);
+    }
+
+    #[test]
+    fn memory_a_module_defines_is_not_obtained_in_another_store() {
+        let shared_objects = SharedObjects::default();
+        let mut source_store = Store::default();
+        let mut target_store = Store::new(source_store.engine().clone());
+        let source_env = env_in(&mut source_store, &shared_objects);
+        let target_env = env_in(&mut target_store, &shared_objects);
+
+        let module = Module::new(
+            &source_store,
+            r#"(module (memory (export "memory") 1 2 shared))"#,
+        )
+        .unwrap();
+        let instance = Instance::new(&mut source_store, &module, &imports! {}).unwrap();
+        let memory = instance.exports.get_memory("memory").unwrap().clone();
+        let source_handle = insert(&mut source_store, &source_env, WasmObject::Memory(memory));
+        let shared = wasm_memory_share(
+            source_env.clone().into_mut(&mut source_store),
+            source_handle,
+        );
+        assert_ne!(shared, INVALID_HANDLE);
+
+        assert_eq!(
+            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
+            INVALID_HANDLE
+        );
+        assert_ne!(
+            wasm_memory_obtain(source_env.clone().into_mut(&mut source_store), 0, shared),
+            INVALID_HANDLE
+        );
+    }
+
+    #[test]
+    fn shared_module_crosses_guests_of_the_same_hooks() {
+        let shared_objects = SharedObjects::default();
+        let mut source_store = Store::default();
+        let mut target_store = Store::new(source_store.engine().clone());
+        let source_env = env_in(&mut source_store, &shared_objects);
+        let target_env = env_in(&mut target_store, &shared_objects);
+
+        let module = Module::new(&source_store, r#"(module (func (export "run")))"#).unwrap();
+        let source_handle = insert(&mut source_store, &source_env, WasmObject::Module(module));
+        let shared = wasm_module_share(
+            source_env.clone().into_mut(&mut source_store),
+            source_handle,
+        );
+        assert_ne!(shared, INVALID_HANDLE);
+        // A shared module is not a shared memory.
+        assert_eq!(
+            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
+            INVALID_HANDLE
+        );
+        wasm_shared_memory_delete(target_env.clone().into_mut(&mut target_store), shared);
+
+        let target_handle =
+            wasm_module_obtain(target_env.clone().into_mut(&mut target_store), 0, shared);
+        assert_ne!(target_handle, INVALID_HANDLE);
+        wasm_shared_module_delete(source_env.clone().into_mut(&mut source_store), shared);
+        assert_eq!(
+            wasm_module_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
+            INVALID_HANDLE
+        );
+
+        let obtained = match target_env
+            .as_mut(&mut target_store)
+            .state
+            .get(target_handle)
+        {
+            Some(WasmObject::Module(module)) => module.clone(),
+            _ => panic!("the target guest obtains a module"),
+        };
+        Instance::new(&mut target_store, &obtained, &imports! {}).unwrap();
+    }
+
+    #[test]
+    fn memory_is_read_written_and_waited_on_through_the_guest() {
+        let mut store = Store::default();
+        let guest_memory =
+            Memory::new(&mut store, MemoryType::new(Pages(1), Some(Pages(1)), false)).unwrap();
+        let nested =
+            Memory::new(&mut store, MemoryType::new(Pages(1), Some(Pages(1)), true)).unwrap();
+        let env = FunctionEnv::new(
+            &mut store,
+            WasmCapiEnv {
+                memory: Some(guest_memory.clone()),
+                ..WasmCapiEnv::default()
+            },
+        );
+        let handle = insert(&mut store, &env, WasmObject::Memory(nested.clone()));
+
+        // Read and write at an offset, through guest buffers.
+        nested.view(&store).write(8, &[1, 2, 3, 4]).unwrap();
+        assert_eq!(
+            wasm_memory_read(env.clone().into_mut(&mut store), handle, 8, 16, 4),
+            BOOL_TRUE
+        );
+        let mut bytes = [0; 4];
+        guest_memory.view(&store).read(16, &mut bytes).unwrap();
+        assert_eq!(bytes, [1, 2, 3, 4]);
+        guest_memory.view(&store).write(24, &[5, 6, 7, 8]).unwrap();
+        assert_eq!(
+            wasm_memory_write(env.clone().into_mut(&mut store), handle, 32, 24, 4),
+            BOOL_TRUE
+        );
+        nested.view(&store).read(32, &mut bytes).unwrap();
+        assert_eq!(bytes, [5, 6, 7, 8]);
+        // Out of bounds, including an offset whose top bit is set.
+        assert_eq!(
+            wasm_memory_read(env.clone().into_mut(&mut store), handle, 65534, 16, 4),
+            BOOL_FALSE
+        );
+        assert_eq!(
+            wasm_memory_write(env.clone().into_mut(&mut store), handle, -1, 24, 4),
+            BOOL_FALSE
+        );
+
+        // An atomic add writes the previous value to the guest.
+        assert_eq!(
+            wasm_memory_atomic(
+                env.clone().into_mut(&mut store),
+                handle,
+                32,
+                host_memory::AtomicOp::Add as i32,
+                4,
+                1,
+                0,
+                40,
+            ),
+            BOOL_TRUE
+        );
+        let mut previous = [0; 8];
+        guest_memory.view(&store).read(40, &mut previous).unwrap();
+        assert_eq!(u64::from_le_bytes(previous), 0x0807_0605);
+        // Misaligned, and an unknown operation.
+        assert_eq!(
+            wasm_memory_atomic(env.clone().into_mut(&mut store), handle, 33, 0, 4, 1, 0, 40),
+            BOOL_FALSE
+        );
+        assert_eq!(
+            wasm_memory_atomic(env.clone().into_mut(&mut store), handle, 32, 9, 4, 1, 0, 40),
+            BOOL_FALSE
+        );
+
+        // The value is compared before waiting, and nobody waits.
+        assert_eq!(
+            wasm_memory_atomic_wait(env.clone().into_mut(&mut store), handle, 32, 4, 0, -1),
+            host_memory::WAIT_NOT_EQUAL
+        );
+        assert_eq!(
+            wasm_memory_atomic_wait(
+                env.clone().into_mut(&mut store),
+                handle,
+                32,
+                4,
+                0x0807_0606,
+                1_000
+            ),
+            host_memory::WAIT_TIMED_OUT
+        );
+        assert_eq!(
+            wasm_memory_atomic_notify(env.clone().into_mut(&mut store), handle, 32, 1),
+            0
+        );
+        assert_eq!(
+            wasm_memory_atomic_notify(env.clone().into_mut(&mut store), handle, 34, 1),
+            host_memory::ATOMICS_ERROR
+        );
     }
 }

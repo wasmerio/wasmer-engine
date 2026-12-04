@@ -125,16 +125,31 @@ impl Memory {
             .ok_or(MemoryError::MemoryNotShared)?
             .downgrade();
         let cloned = mem.try_clone()?;
+        let memory = crate::vm::VMMemory::Sys(cloned).as_shared()?;
+        // A memory an instance defined reads its size through that instance,
+        // so only its own store, which keeps the instance, may attach it.
+        let origin = match &memory {
+            crate::vm::VMSharedMemory::Sys(memory) if memory.is_instance_owned() => {
+                Some(store.as_store_ref().objects().id())
+            }
+            _ => None,
+        };
 
-        Ok(SharedMemory::new_with_ops(
-            crate::vm::VMMemory::Sys(cloned).as_shared()?,
-            Arc::new(conds),
-        ))
+        Ok(SharedMemory::new_with_ops(memory, Arc::new(conds)).with_origin(origin))
     }
 
     /// To `VMExtern`.
     pub(crate) fn to_vm_extern(&self) -> VMExtern {
         VMExtern::Sys(wasmer_vm::VMExtern::Memory(self.handle.internal_handle()))
+    }
+}
+
+pub(crate) fn atomics_error(error: wasmer_vm::WaiterError) -> crate::AtomicsError {
+    match error {
+        wasmer_vm::WaiterError::TooManyWaiters => crate::AtomicsError::TooManyWaiters,
+        wasmer_vm::WaiterError::AtomicsDisabled => crate::AtomicsError::AtomicsDisabled,
+        wasmer_vm::WaiterError::InvalidAddress => crate::AtomicsError::InvalidAddress,
+        _ => crate::AtomicsError::Unimplemented,
     }
 }
 
@@ -164,12 +179,7 @@ impl SharedMemoryOps for ThreadConditionsHandle {
                     wasmer_vm::ExpectedValue::None,
                     timeout,
                 )
-                .map_err(|e| match e {
-                    wasmer_vm::WaiterError::Unimplemented => crate::AtomicsError::Unimplemented,
-                    wasmer_vm::WaiterError::TooManyWaiters => crate::AtomicsError::TooManyWaiters,
-                    wasmer_vm::WaiterError::AtomicsDisabled => crate::AtomicsError::AtomicsDisabled,
-                    _ => crate::AtomicsError::Unimplemented,
-                })
+                .map_err(atomics_error)
         }
     }
 

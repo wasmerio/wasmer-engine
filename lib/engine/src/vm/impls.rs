@@ -72,6 +72,47 @@ impl VMSharedMemory {
             Self::Js(s) => VMMemory::Js(s.try_attach()?),
         })
     }
+
+    /// Whether this memory belongs to the backend of `store`.
+    pub(crate) fn is_for_store(&self, store: &crate::StoreRef<'_>) -> bool {
+        #[allow(unreachable_patterns)]
+        match (self, &store.inner.store) {
+            #[cfg(feature = "sys")]
+            (Self::Sys(_), crate::BackendStore::Sys(_)) => true,
+            #[cfg(feature = "v8")]
+            (Self::V8(_), crate::BackendStore::V8(_)) => true,
+            #[cfg(feature = "js")]
+            (Self::Js(_), crate::BackendStore::Js(_)) => true,
+            _ => false,
+        }
+    }
+
+    /// See [`crate::SharedMemory::wait32`].
+    pub(crate) fn wait(
+        &self,
+        address: u32,
+        expected: crate::entities::memory::shared::WaitValue,
+        timeout: Option<std::time::Duration>,
+    ) -> Result<u32, crate::AtomicsError> {
+        #[cfg_attr(not(feature = "sys"), allow(unused_imports))]
+        use crate::entities::memory::shared::WaitValue;
+        match self {
+            #[cfg(feature = "sys")]
+            Self::Sys(s) => {
+                let expected = match expected {
+                    WaitValue::U32(value) => wasmer_vm::ExpectedValue::U32(value),
+                    WaitValue::U64(value) => wasmer_vm::ExpectedValue::U64(value),
+                };
+                s.wait(address, expected, timeout)
+                    .map_err(crate::backend::sys::entities::memory::atomics_error)
+            }
+            #[allow(unreachable_patterns)]
+            _ => {
+                let _ = (address, expected, timeout);
+                Err(crate::AtomicsError::Unimplemented)
+            }
+        }
+    }
 }
 
 impl VMExceptionRef {
