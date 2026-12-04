@@ -139,6 +139,10 @@ fn test_shared_memory_created_by_the_host_outlives_its_store() {
 // after the instance is freed.
 #[cfg(feature = "sys")]
 #[test]
+#[cfg_attr(
+    feature = "v8-default",
+    ignore = "the default v8 backend lets every shared memory cross stores, and cannot wait from the host"
+)]
 fn test_shared_memory_defined_by_an_instance_stays_in_its_store() {
     use wasmer_engine::AtomicsError;
 
@@ -174,6 +178,10 @@ fn test_shared_memory_defined_by_an_instance_stays_in_its_store() {
 
 #[cfg(feature = "sys")]
 #[test]
+#[cfg_attr(
+    feature = "v8-default",
+    ignore = "the default v8 backend cannot wait from the host"
+)]
 fn test_shared_memory_wait_compares_the_value() {
     use std::time::Duration;
     use wasmer_engine::AtomicsError;

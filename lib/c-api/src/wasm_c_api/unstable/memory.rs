@@ -22,7 +22,7 @@
 //! To wait and notify alongside WebAssembly threads, use
 //! [`wasm_memory_atomic_wait`] and [`wasm_memory_atomic_notify`]: they use
 //! the same queue as `memory.atomic.wait32`, `memory.atomic.wait64` and
-//! `memory.atomic.notify`.
+//! `memory.atomic.notify`. The V8 backend cannot wait from the host.
 //!
 //! [`wasm_memory_data`]: super::super::externals::wasm_memory_data
 //!
@@ -67,9 +67,15 @@
 //!     assert(bytes[0] == 2);
 //!
 //!     // A wait compares the value before it sleeps, and nobody waits.
+//!     // (The V8 backend has no host waits: there, a wait returns -1.)
+//! #   const char* backend = getenv("WASMER_CAPI_CONFIG");
+//! #   if (backend && strncmp(backend, "v8", 2) == 0) {
+//! #       assert(wasm_memory_atomic_wait(memory, 8, 4, 0, -1) == -1);
+//! #   } else {
 //!     assert(wasm_memory_atomic_wait(memory, 8, 4, 0, -1) == 1);
 //!     assert(wasm_memory_atomic_wait(memory, 8, 4, 0x04030202, 1000) == 2);
 //!     assert(wasm_memory_atomic_notify(other, 8, 1) == 0);
+//! #   }
 //!
 //!     // A memory that is not shared cannot be shared.
 //!     wasm_memorytype_t* unshared_type = wasm_memorytype_new(&limits);
@@ -369,7 +375,8 @@ pub unsafe extern "C" fn wasm_memory_atomic(
 /// Returns `0` when woken by a notify, `1` when the location does not hold
 /// `expected`, `2` when the timeout elapsed, and `-1` when the memory is not
 /// shared, `width` is not 4 or 8, the location is out of bounds or not
-/// aligned to `width`, or the store is in use.
+/// aligned to `width`, the store is in use, or the backend cannot wait from
+/// the host (the V8 backend cannot).
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasm_memory_atomic_wait(
     memory: Option<&wasm_memory_t>,
