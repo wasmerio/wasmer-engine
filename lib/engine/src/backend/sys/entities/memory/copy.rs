@@ -144,7 +144,7 @@ unsafe fn read_large_avx2(src: *const u8, dst: *mut u8, len: usize) {
         read_chunks(src, dst, i);
         while len - i >= 2 * CHUNK_SIZE {
             let a: Chunk = guest_load(src.add(i));
-            let b: Chunk = guest_load(src.add(i + CHUNK));
+            let b: Chunk = guest_load(src.add(i + CHUNK_SIZE));
             let out = dst.add(i) as *mut Chunk;
             out.write(a);
             out.add(1).write(b);
