@@ -318,8 +318,9 @@ impl AsJs for Function {
 
 impl Function {
     /// A function from a JavaScript value as a WebAssembly instance exports
-    /// it: given as it is, but for the public form of an async host function,
-    /// which is taken for that function.
+    /// it, which `Module::export_values` annotated: given as it is, but for
+    /// the public form of an async host function, which is taken for that
+    /// function (annotated when it was made).
     pub(crate) fn from_export_jsvalue(
         store: &mut impl AsStoreMut,
         function_type: &crate::FunctionType,
@@ -327,7 +328,18 @@ impl Function {
     ) -> Result<Self, JsError> {
         #[cfg(feature = "async")]
         let value = &crate::js::jspi::host_of(value);
-        Self::from_js_function(store, function_type, value)
+        match value.dyn_ref::<JsFunction>() {
+            Some(function) => Ok(Self::from_vm_extern(
+                store,
+                crate::vm::VMExternFunction::Js(VMFunction::annotated(
+                    function.clone(),
+                    function_type.clone(),
+                )),
+            )),
+            None => Err(JsError::new(&format!(
+                "Extern expect to be of type Function, but received {value:?}",
+            ))),
+        }
     }
 
     fn from_js_function(
