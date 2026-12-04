@@ -1,11 +1,5 @@
 //! Data types, functions and traits for `sys` runtime's `Memory` implementation.
-use std::{
-    convert::TryInto,
-    marker::PhantomData,
-    mem::MaybeUninit,
-    slice,
-    sync::Arc,
-};
+use std::{convert::TryInto, marker::PhantomData, mem::MaybeUninit, slice};
 
 use tracing::warn;
 use wasmer_types::{MemoryType, Pages};
@@ -104,33 +98,19 @@ impl Memory {
     }
 
     pub(crate) fn copy(&self, store: &impl AsStoreRef) -> Result<SharedMemory, MemoryError> {
-        if self.ty(store).shared {
-            let mem = self.handle.get(store.as_store_ref().objects().as_sys());
-            let copied = mem.copy()?;
-            let ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>> = copied
-                .thread_conditions()
-                .map(|conditions| Arc::new(conditions.downgrade()) as Arc<_>);
-            let memory = crate::vm::VMMemory::Sys(SysVMMemory::from(copied)).as_shared()?;
-
-            Ok(match ops {
-                Some(ops) => SharedMemory::new_with_ops(memory, ops),
-                None => SharedMemory::new(memory),
-            })
-        } else {
-            Err(MemoryError::MemoryNotShared)
+        if !self.ty(store).shared {
+            return Err(MemoryError::MemoryNotShared);
         }
+        let mem = self.handle.get(store.as_store_ref().objects().as_sys());
+        SharedMemory::from_sys(SysVMMemory::from(mem.copy()?))
     }
 
     pub(crate) fn as_shared(&self, store: &impl AsStoreRef) -> Result<SharedMemory, MemoryError> {
         let mem = self.handle.get(store.as_store_ref().objects().as_sys());
-        let conds = mem
-            .thread_conditions()
-            .ok_or(MemoryError::MemoryNotShared)?
-            .downgrade();
-        let cloned = mem.try_clone()?;
-        let memory = crate::vm::VMMemory::Sys(cloned).as_shared()?;
-
-        Ok(SharedMemory::new_with_ops(memory, Arc::new(conds)))
+        if mem.thread_conditions().is_none() {
+            return Err(MemoryError::MemoryNotShared);
+        }
+        SharedMemory::from_sys(mem.try_clone()?)
     }
 
     /// To `VMExtern`.

@@ -173,7 +173,7 @@ mod tests {
         let js = crate::js::memory::Memory::js_memory_from_type(&ty).unwrap();
         let vm = VMMemory::new(js.clone(), ty);
         assert!(matches!(
-            crate::vm::VMMemory::Js(vm).as_shared(),
+            VMSharedMemory::try_from(vm),
             Err(MemoryError::MemoryNotShared)
         ));
         // Incorrect metadata must not turn a non-shared JS object into a shared handle.

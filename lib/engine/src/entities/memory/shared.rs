@@ -13,6 +13,11 @@ use crate::{
 pub struct SharedMemory {
     pub(crate) memory: VMSharedMemory,
     ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>>,
+    /// On `sys`, the `LinearMemory` this memory was shared from, which may be
+    /// an embedder's wrapper from its `Tunables`. [`SharedMemory::try_attach`]
+    /// attaches it, not `memory`, so the wrapper sees growth in every store.
+    #[cfg(feature = "sys")]
+    native: Option<Arc<wasmer_vm::VMMemory>>,
 }
 
 /// Shared memory operations that do not hold the underlying memory alive.
@@ -41,25 +46,37 @@ impl Clone for SharedMemory {
         Self {
             memory: self.memory.clone(),
             ops: self.ops.clone(),
+            #[cfg(feature = "sys")]
+            native: self.native.clone(),
         }
     }
 }
 
 impl SharedMemory {
     /// Create a new shared memory.
+    #[cfg(any(feature = "v8", feature = "js"))]
     pub(crate) fn new(memory: VMSharedMemory) -> Self {
-        Self { memory, ops: None }
-    }
-
-    /// Create a new shared memory with memory operations.
-    pub(crate) fn new_with_ops(
-        memory: VMSharedMemory,
-        ops: Arc<dyn SharedMemoryOps + Send + Sync>,
-    ) -> Self {
         Self {
             memory,
-            ops: Some(ops),
+            ops: None,
+            #[cfg(feature = "sys")]
+            native: None,
         }
+    }
+
+    /// Share `native`, a shared `sys` memory, keeping it whole so that
+    /// attaching keeps a custom `LinearMemory` rather than the plain shared
+    /// allocation it wraps.
+    #[cfg(feature = "sys")]
+    pub(crate) fn from_sys(native: wasmer_vm::VMMemory) -> Result<Self, MemoryError> {
+        use wasmer_vm::LinearMemory as _;
+        Ok(Self {
+            memory: VMSharedMemory::Sys(native.as_shared()?),
+            ops: native.thread_conditions().map(|conditions| {
+                Arc::new(conditions.downgrade()) as Arc<dyn SharedMemoryOps + Send + Sync>
+            }),
+            native: Some(Arc::new(native)),
+        })
     }
 
     /// Whether [`SharedMemory::try_attach`] accepts `store`.
@@ -85,7 +102,8 @@ impl SharedMemory {
     ///
     /// On the `js` backend this fails if the memory has not been delivered to
     /// the current worker (see `wasmer_engine::js::receive_shared_object_message`).
-    /// Other backends always succeed.
+    /// On the `sys` backend this fails if a custom `LinearMemory` cannot be
+    /// cloned for another attachment. Other backends always succeed.
     pub fn try_attach(self, store: &mut impl AsStoreMut) -> Result<Memory, MemoryError> {
         if !self.can_attach(store) {
             return Err(MemoryError::InvalidMemory {
@@ -93,6 +111,15 @@ impl SharedMemory {
                          another backend"
                     .into(),
             });
+        }
+        #[cfg(feature = "sys")]
+        if let Some(native) = self.native {
+            // The last handle attaches its own memory; others attach a clone.
+            let native = Arc::try_unwrap(native).or_else(|native| native.try_clone())?;
+            return Ok(Memory::new_from_existing(
+                store,
+                crate::vm::VMMemory::Sys(native),
+            ));
         }
         let memory = self.memory.try_into_vm_memory(store)?;
         Ok(Memory::new_from_existing(store, memory))
@@ -321,9 +348,11 @@ mod tests {
         use wasmer_types::{MemoryStyle, MemoryType};
         use wasmer_vm::LinearMemory as _;
         let count = |count: &AtomicUsize| count.load(Ordering::SeqCst);
-        let raw =
-            wasmer_vm::VMSharedMemory::new(&MemoryType::new(1, Some(4), true), &MemoryStyle::Static)
-                .unwrap();
+        let raw = wasmer_vm::VMSharedMemory::new(
+            &MemoryType::new(1, Some(4), true),
+            &MemoryStyle::Static,
+        )
+        .unwrap();
         let counts = Arc::<Counts>::default();
         let custom = Counting {
             memory: raw.clone(),
@@ -352,7 +381,11 @@ mod tests {
         );
         attached.grow(&mut other, 1).unwrap();
         last.grow(&mut other, 1).unwrap();
-        assert_eq!(count(&counts.grows), 2, "growth goes through the custom memory");
+        assert_eq!(
+            count(&counts.grows),
+            2,
+            "growth goes through the custom memory"
+        );
         assert_eq!(raw.size().0, 3);
 
         let copy = memory.copy(&store).unwrap();
