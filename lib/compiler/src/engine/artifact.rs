@@ -295,7 +295,32 @@ impl Artifact {
                 host.architecture()
             )));
         }
-        Ok(())
+        Self::check_artifact_version(image)
+    }
+
+    /// Check that the artifact was built for the ABI of this runtime: an
+    /// artifact without a version predates the check, and is rejected too.
+    fn check_artifact_version<'a, R: ReadRef<'a>>(
+        image: &object::File<'a, R>,
+    ) -> Result<(), DeserializeError> {
+        let version = image
+            .section_by_name_bytes(crate::WASMER_ARTIFACT_VERSION_SECTION_NAME)
+            .and_then(|section| section.data().ok())
+            .and_then(|data| data.get(..4)?.try_into().ok())
+            .map(u32::from_le_bytes);
+        match version {
+            Some(wasmer_types::ARTIFACT_VERSION) => Ok(()),
+            Some(version) => Err(DeserializeError::Incompatible(format!(
+                "the artifact has version {version}, but this runtime expects version {}; \
+                 recompile the module",
+                wasmer_types::ARTIFACT_VERSION
+            ))),
+            None => Err(DeserializeError::Incompatible(format!(
+                "the artifact has no version, but this runtime expects version {}; \
+                 recompile the module",
+                wasmer_types::ARTIFACT_VERSION
+            ))),
+        }
     }
 
     /// Deserialize a native ELF or Mach-O artifact.
@@ -1043,5 +1068,60 @@ impl TrapReader {
                 })
             })
             .collect()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use object::write::Object;
+
+    /// A host object file with the given contents of the artifact version
+    /// section, or without that section.
+    fn image_with_version(version: Option<&[u8]>) -> Vec<u8> {
+        let mut obj: Object<'static> =
+            get_object_for_target(&target_lexicon::Triple::host()).unwrap();
+        if let Some(version) = version {
+            let section = obj.add_section(
+                obj.segment_name(object::write::StandardSegment::Data)
+                    .to_vec(),
+                crate::WASMER_ARTIFACT_VERSION_SECTION_NAME.to_vec(),
+                object::SectionKind::ReadOnlyData,
+            );
+            obj.append_section_data(section, version, 4);
+        }
+        obj.write().unwrap()
+    }
+
+    fn check(version: Option<&[u8]>) -> Result<(), DeserializeError> {
+        let bytes = image_with_version(version);
+        let image = object::File::parse(bytes.as_slice()).unwrap();
+        Artifact::check_native_image(&image)
+    }
+
+    #[test]
+    fn artifact_of_this_version_is_accepted() {
+        check(Some(&wasmer_types::ARTIFACT_VERSION.to_le_bytes())).unwrap();
+    }
+
+    #[test]
+    fn artifact_of_another_version_is_rejected() {
+        let version = (wasmer_types::ARTIFACT_VERSION - 1).to_le_bytes();
+        assert!(matches!(
+            check(Some(&version)),
+            Err(DeserializeError::Incompatible(_))
+        ));
+        assert!(matches!(
+            check(Some(&[0, 1])),
+            Err(DeserializeError::Incompatible(_))
+        ));
+    }
+
+    #[test]
+    fn artifact_without_a_version_is_rejected() {
+        assert!(matches!(
+            check(None),
+            Err(DeserializeError::Incompatible(_))
+        ));
     }
 }
