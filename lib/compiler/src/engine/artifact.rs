@@ -241,18 +241,30 @@ impl Artifact {
         path: impl AsRef<Path>,
     ) -> Result<Self, DeserializeError> {
         let path = path.as_ref().to_path_buf();
-        let file = File::open(&path)?;
-        let cache = ReadCache::new(BufReader::new(file));
-        let image = object::File::parse(&cache)
-            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        if !matches!(
-            image.format(),
-            object::BinaryFormat::Elf | object::BinaryFormat::MachO
-        ) {
+        let compile_info = {
+            let file = File::open(&path)?;
+            // SAFETY: the caller guarantees the file is not modified while in use.
+            let mmap = unsafe { memmap2::Mmap::map(&file)? };
+            Self::deserialize_compile_info(&mmap[..])?
+        };
+
+        let artifact = ArtifactBuild {
+            compilation: Vec::new(),
+            compile_info,
+        };
+        let mut inner_engine = engine.inner_mut();
+        Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
+    }
+
+    fn deserialize_compile_info(bytes: &[u8]) -> Result<CompileModuleInfo, DeserializeError> {
+        if !ArtifactBuild::is_deserializable(bytes) {
             return Err(DeserializeError::Incompatible(
-                "Artifact::deserialize_file only supports ELF or Mach-O artifacts".to_string(),
+                "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
             ));
         }
+
+        let image = object::File::parse(bytes)
+            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
         Self::check_native_image(&image)?;
 
         let module_info = image
@@ -266,14 +278,7 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
-        let compile_info = CompileModuleInfo::deserialize(module_info)?;
-
-        let artifact = ArtifactBuild {
-            compilation: Vec::new(),
-            compile_info,
-        };
-        let mut inner_engine = engine.inner_mut();
-        Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
+        CompileModuleInfo::deserialize(module_info)
     }
 
     fn check_native_image<'a, R: ReadRef<'a>>(
@@ -310,28 +315,7 @@ impl Artifact {
         bytes: OwnedBuffer,
     ) -> Result<Self, DeserializeError> {
         let bytes = bytes.as_ref();
-        if !ArtifactBuild::is_deserializable(bytes) {
-            return Err(DeserializeError::Incompatible(
-                "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
-            ));
-        }
-
-        let image = object::File::parse(bytes)
-            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        Self::check_native_image(&image)?;
-
-        let module_info = image
-            .section_by_name_bytes(crate::WASMER_MODULE_INFO_SECTION_NAME)
-            .ok_or_else(|| {
-                DeserializeError::CorruptedBinary("missing ModuleInfo section".to_string())
-            })?
-            .data()
-            .map_err(|e| {
-                DeserializeError::CorruptedBinary(format!(
-                    "cannot load ModuleInfo section data: {e}"
-                ))
-            })?;
-        let compile_info = CompileModuleInfo::deserialize(module_info)?;
+        let compile_info = Self::deserialize_compile_info(bytes)?;
         let artifact = ArtifactBuild {
             compilation: bytes.to_vec(),
             compile_info,
