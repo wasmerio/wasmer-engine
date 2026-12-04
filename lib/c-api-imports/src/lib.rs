@@ -3562,7 +3562,7 @@ mod shared_object_tests {
     }
 
     #[test]
-    fn memory_a_module_defines_is_not_obtained_in_another_store() {
+    fn memory_a_module_defines_is_obtained_in_another_store() {
         let shared_objects = SharedObjects::default();
         let mut source_store = Store::default();
         let mut target_store = Store::new(source_store.engine().clone());
@@ -3576,21 +3576,33 @@ mod shared_object_tests {
         .unwrap();
         let instance = Instance::new(&mut source_store, &module, &imports! {}).unwrap();
         let memory = instance.exports.get_memory("memory").unwrap().clone();
-        let source_handle = insert(&mut source_store, &source_env, WasmObject::Memory(memory));
+        let source_handle = insert(
+            &mut source_store,
+            &source_env,
+            WasmObject::Memory(memory.clone()),
+        );
         let shared = wasm_memory_share(
             source_env.clone().into_mut(&mut source_store),
             source_handle,
         );
         assert_ne!(shared, INVALID_HANDLE);
 
-        assert_eq!(
-            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared),
-            INVALID_HANDLE
-        );
         assert_ne!(
             wasm_memory_obtain(source_env.clone().into_mut(&mut source_store), 0, shared),
             INVALID_HANDLE
         );
+        let target_handle =
+            wasm_memory_obtain(target_env.clone().into_mut(&mut target_store), 0, shared);
+        assert_ne!(target_handle, INVALID_HANDLE);
+        let obtained = memory_of(&mut target_store, &target_env, target_handle);
+        memory.view(&source_store).write(91, &[5, 6, 7, 8]).unwrap();
+
+        // The memory outlives the instance that defined it.
+        drop((instance, memory, source_store));
+        let mut bytes = [0; 4];
+        obtained.view(&target_store).read(91, &mut bytes).unwrap();
+        assert_eq!(bytes, [5, 6, 7, 8]);
+        assert_eq!(obtained.view(&target_store).data_size(), 65536);
     }
 
     #[test]

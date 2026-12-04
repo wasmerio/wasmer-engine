@@ -126,16 +126,8 @@ impl Memory {
             .downgrade();
         let cloned = mem.try_clone()?;
         let memory = crate::vm::VMMemory::Sys(cloned).as_shared()?;
-        // A memory an instance defined reads its size through that instance,
-        // so only its own store, which keeps the instance, may attach it.
-        let origin = match &memory {
-            crate::vm::VMSharedMemory::Sys(memory) if memory.is_instance_owned() => {
-                Some(store.as_store_ref().objects().id())
-            }
-            _ => None,
-        };
 
-        Ok(SharedMemory::new_with_ops(memory, Arc::new(conds)).with_origin(origin))
+        Ok(SharedMemory::new_with_ops(memory, Arc::new(conds)))
     }
 
     /// To `VMExtern`.

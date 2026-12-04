@@ -548,19 +548,6 @@ impl VMSharedMemory {
         })
     }
 
-    /// Whether the `VMMemoryDefinition` of this memory lives in the
-    /// `VMContext` of the instance that defined it.
-    ///
-    /// Such a memory reads its size through that instance, so it must not be
-    /// used once the instance is gone, even though the allocation itself is
-    /// kept alive by every handle.
-    pub fn is_instance_owned(&self) -> bool {
-        matches!(
-            self.mmap.read().unwrap().vm_memory_definition,
-            MaybeInstanceOwned::Instance(_)
-        )
-    }
-
     /// Waits on `address` while it holds `expected`, like
     /// `memory.atomic.wait32` and `memory.atomic.wait64` do.
     ///
@@ -569,9 +556,7 @@ impl VMSharedMemory {
     /// woken, `1` when the value differs and `2` on timeout.
     ///
     /// The address is checked against the memory's bounds and the alignment
-    /// of `expected`. The size is read from the allocation, not from the
-    /// memory definition, so this is also sound for an
-    /// [instance-owned](Self::is_instance_owned) memory whose instance is gone.
+    /// of `expected`.
     pub fn wait(
         &self,
         address: u32,
