@@ -12,6 +12,9 @@ pub struct UnwindRegistry {
     published: bool,
     eh_frames_published: bool,
     registrations: Vec<*const u8>,
+    /// The `.eh_frame` section that libunwind holds as one registration, in
+    /// place of one of the `registrations` per FDE.
+    libunwind_section: Option<*const u8>,
     #[cfg(target_os = "macos")]
     compact_unwind_mgr: compact_unwind::CompactUnwindManager,
 }
@@ -21,6 +24,8 @@ unsafe extern "C" {
     fn __register_frame(fde: *const u8);
     fn __deregister_frame(fde: *const u8);
     fn wasmer_using_libunwind() -> bool;
+    fn wasmer_libunwind_add_eh_frame_section(eh_frame: *const u8) -> bool;
+    fn wasmer_libunwind_remove_eh_frame_section(eh_frame: *const u8);
 }
 
 // Apple-specific unwind functions - the following is taken from LLVM's libunwind itself.
@@ -72,6 +77,7 @@ impl UnwindRegistry {
             published: false,
             eh_frames_published: false,
             registrations: Vec::new(),
+            libunwind_section: None,
             #[cfg(target_os = "macos")]
             compact_unwind_mgr: Default::default(),
         }
@@ -103,15 +109,36 @@ impl UnwindRegistry {
         let bases = BaseAddresses::default().set_eh_frame(start as u64);
         let mut entries = section.entries(&bases);
         let mut records = Vec::new();
+        let terminated = eh_frame.ends_with(&[0u8; 4]);
 
         if using_libunwind() {
+            // libunwind walks a whole section up to its terminator, and stops
+            // without an error at the first FDE whose CIE is not the last one
+            // before it.
+            let mut last_cie = None;
+            let mut fdes_follow_their_cie = true;
             while let Some(entry) = entries
                 .next()
                 .map_err(|err| format!("invalid `.eh_frame` entry: {err}"))?
             {
-                if let CieOrFde::Fde(fde) = entry {
-                    records.push((start + fde.offset()) as *const u8);
+                match entry {
+                    CieOrFde::Cie(cie) => last_cie = Some(cie.offset()),
+                    CieOrFde::Fde(fde) => {
+                        fdes_follow_their_cie &= last_cie == Some(fde.cie_offset().0);
+                        records.push((start + fde.offset()) as *const u8);
+                    }
                 }
+            }
+
+            // Deregistering goes through all the records that libunwind
+            // holds: once for a section, but once per FDE for FDEs that were
+            // registered one by one, which takes seconds for a large module.
+            if terminated
+                && fdes_follow_their_cie
+                && unsafe { wasmer_libunwind_add_eh_frame_section(start as *const u8) }
+            {
+                self.libunwind_section = Some(start as *const u8);
+                return Ok(());
             }
 
             for record in records {
@@ -125,7 +152,7 @@ impl UnwindRegistry {
                 .is_some()
             {}
 
-            if !eh_frame.ends_with(&[0u8; 4]) {
+            if !terminated {
                 return Err(
                     "The `.eh_frame` section must end with a four-byte zero terminator".to_string(),
                 );
@@ -168,6 +195,15 @@ extern "C" fn atexit_handler() {
 impl Drop for UnwindRegistry {
     fn drop(&mut self) {
         if self.published || self.eh_frames_published {
+            if let Some(section) = self.libunwind_section {
+                // As below: leave the records alone during program shutdown.
+                if EXIT_CALLED.load(Ordering::SeqCst) {
+                    return;
+                }
+
+                unsafe { wasmer_libunwind_remove_eh_frame_section(section) };
+            }
+
             // libgcc stores the frame entries as a linked list in decreasing sort order
             // based on the PC value of the registered entry.
             //
@@ -196,6 +232,93 @@ impl Drop for UnwindRegistry {
                 }
                 self.compact_unwind_mgr.deregister();
             }
+        }
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use gimli::write::{
+        Address, CommonInformationEntry, EhFrame, EndianVec, FrameDescriptionEntry, FrameTable,
+    };
+    use gimli::{Encoding, Format, Register};
+    use std::ffi::c_void;
+
+    const FUNCTION_SIZE: usize = 16;
+
+    unsafe extern "C" {
+        // Both libgcc and libunwind have it. `bases` is a `struct dwarf_eh_bases`.
+        fn _Unwind_Find_FDE(pc: *const c_void, bases: *mut [usize; 3]) -> *const c_void;
+    }
+
+    /// An `.eh_frame` section for functions of `FUNCTION_SIZE` bytes that
+    /// start at `code`, one for each item of `cies`, which says which of two
+    /// CIEs the FDE of the function uses.
+    fn eh_frame(code: usize, cies: &[usize]) -> Vec<u8> {
+        let encoding = Encoding {
+            format: Format::Dwarf32,
+            version: 1,
+            address_size: size_of::<usize>() as u8,
+        };
+        let mut table = FrameTable::default();
+        let cie_ids = [1, 2].map(|code_alignment_factor| {
+            table.add_cie(CommonInformationEntry::new(
+                encoding,
+                code_alignment_factor,
+                -8,
+                Register(0),
+            ))
+        });
+        for (function, cie) in cies.iter().enumerate() {
+            let start = Address::Constant((code + function * FUNCTION_SIZE) as u64);
+            table.add_fde(
+                cie_ids[*cie],
+                FrameDescriptionEntry::new(start, FUNCTION_SIZE as u32),
+            );
+        }
+        let mut section = EhFrame(EndianVec::new(NativeEndian));
+        table.write_eh_frame(&mut section).unwrap();
+        let mut section = section.0.into_vec();
+        section.extend([0u8; 4]);
+        section
+    }
+
+    /// Whether the unwinder finds, in `eh_frame`, the FDE of each function.
+    fn found_fdes(eh_frame: &[u8], code: usize, functions: usize) -> Vec<bool> {
+        (0..functions)
+            .map(|function| {
+                let pc = code + function * FUNCTION_SIZE + 1;
+                let fde = unsafe { _Unwind_Find_FDE(pc as *const c_void, &mut [0; 3]) };
+                eh_frame.as_ptr_range().contains(&fde.cast())
+            })
+            .collect()
+    }
+
+    #[test]
+    fn unwinder_finds_the_registered_fdes_until_drop() {
+        // In the second section the last FDE does not follow its own CIE, so
+        // libunwind cannot take that section as a whole.
+        for cies in [[0, 0, 0], [0, 1, 0]] {
+            // Never run: the unwinder only needs addresses that nothing else covers.
+            let code = vec![0u8; cies.len() * FUNCTION_SIZE];
+            let code = code.as_ptr() as usize;
+            let eh_frame = eh_frame(code, &cies);
+
+            let mut registry = UnwindRegistry::new();
+            registry.publish_eh_frame(Some(&eh_frame)).unwrap();
+            assert_eq!(
+                found_fdes(&eh_frame, code, cies.len()),
+                [true; 3],
+                "registered FDEs with the CIEs {cies:?}"
+            );
+
+            drop(registry);
+            assert_eq!(
+                found_fdes(&eh_frame, code, cies.len()),
+                [false; 3],
+                "dropped FDEs with the CIEs {cies:?}"
+            );
         }
     }
 }
