@@ -133,7 +133,10 @@ impl UnwindRegistry {
             // Deregistering goes through all the records that libunwind
             // holds: once for a section, but once per FDE for FDEs that were
             // registered one by one, which takes seconds for a large module.
-            if terminated
+            // A section without FDEs has nothing to register: on macOS, where
+            // the unwind info is published another way, that is every section.
+            if !records.is_empty()
+                && terminated
                 && fdes_follow_their_cie
                 && unsafe { wasmer_libunwind_add_eh_frame_section(start as *const u8) }
             {
@@ -299,26 +302,43 @@ mod tests {
     fn unwinder_finds_the_registered_fdes_until_drop() {
         // In the second section the last FDE does not follow its own CIE, so
         // libunwind cannot take that section as a whole.
-        for cies in [[0, 0, 0], [0, 1, 0]] {
+        let sections = [[0, 0, 0], [0, 1, 0]].map(|cies| {
             // Never run: the unwinder only needs addresses that nothing else covers.
             let code = vec![0u8; cies.len() * FUNCTION_SIZE];
-            let code = code.as_ptr() as usize;
-            let eh_frame = eh_frame(code, &cies);
-
+            let eh_frame = eh_frame(code.as_ptr() as usize, &cies);
+            (code, eh_frame)
+        });
+        let register = |section: usize| {
             let mut registry = UnwindRegistry::new();
-            registry.publish_eh_frame(Some(&eh_frame)).unwrap();
+            registry
+                .publish_eh_frame(Some(&sections[section].1))
+                .unwrap();
+            registry
+        };
+        let found = |section: usize| {
+            let (code, eh_frame) = &sections[section];
+            found_fdes(eh_frame, code.as_ptr() as usize, 3)
+        };
+
+        // Both sections are registered and the first of them is dropped first,
+        // in both orders: the second round also registers again after every
+        // record was removed.
+        for (first, second) in [(0, 1), (1, 0)] {
+            let first_registry = register(first);
+            let second_registry = register(second);
+            assert_eq!(found(first), [true; 3], "section {first}, registered");
+            assert_eq!(found(second), [true; 3], "section {second}, registered");
+
+            drop(first_registry);
+            assert_eq!(found(first), [false; 3], "section {first}, dropped");
             assert_eq!(
-                found_fdes(&eh_frame, code, cies.len()),
+                found(second),
                 [true; 3],
-                "registered FDEs with the CIEs {cies:?}"
+                "section {second}, after section {first} was dropped"
             );
 
-            drop(registry);
-            assert_eq!(
-                found_fdes(&eh_frame, code, cies.len()),
-                [false; 3],
-                "dropped FDEs with the CIEs {cies:?}"
-            );
+            drop(second_registry);
+            assert_eq!(found(second), [false; 3], "section {second}, dropped");
         }
     }
 }
