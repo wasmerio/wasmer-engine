@@ -700,6 +700,10 @@ impl<'a> ArtifactCreate<'a> for Artifact {
 impl Artifact {
     /// Returns the functions allocated in memory or this `Artifact`
     /// ready to be run.
+    ///
+    /// Like every pointer this artifact hands out, they point into its code,
+    /// which is unmapped once the artifact and all the stores that
+    /// instantiated it ([`Self::instantiate`]) are gone.
     pub fn finished_functions(&self) -> &BoxedSlice<LocalFunctionIndex, FunctionBodyPtr> {
         &self
             .allocated
@@ -713,6 +717,9 @@ impl Artifact {
     ///
     /// Returns `None` for cross-compiled artifacts (where the artifact has not
     /// been allocated into the host process).
+    ///
+    /// The addresses are only valid while the code is mapped: see
+    /// [`Self::finished_functions`].
     ///
     /// # Security
     ///
@@ -746,7 +753,8 @@ impl Artifact {
     }
 
     /// Returns the function call trampolines allocated in memory of this
-    /// `Artifact`, ready to be run.
+    /// `Artifact`, ready to be run, for as long as its code is mapped: see
+    /// [`Self::finished_functions`].
     pub fn finished_function_call_trampolines(&self) -> &BoxedSlice<SignatureIndex, VMTrampoline> {
         &self
             .allocated
@@ -756,7 +764,8 @@ impl Artifact {
     }
 
     /// Returns the dynamic function trampolines allocated in memory
-    /// of this `Artifact`, ready to be run.
+    /// of this `Artifact`, ready to be run, for as long as its code is
+    /// mapped: see [`Self::finished_functions`].
     pub fn finished_dynamic_function_trampolines(
         &self,
     ) -> &BoxedSlice<FunctionIndex, FunctionBodyPtr> {
