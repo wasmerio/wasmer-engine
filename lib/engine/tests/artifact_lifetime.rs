@@ -39,36 +39,46 @@ fn sys_engine() -> Engine {
 
 const RUN_WAT: &str = r#"(module
     (func (export "run") (result i32) i32.const 42)
-    (func (export "trap") unreachable))"#;
+    (func $unreachable unreachable)
+    (func (export "trap") call $unreachable))"#;
 
-/// The number of anonymous executable mappings of this process: a loaded
-/// native artifact maps its code as one of them.
-#[cfg(target_os = "linux")]
-fn anonymous_executable_mappings() -> usize {
+/// The number of executable mappings of this process, where the platform
+/// lists them: a loaded native artifact maps its code as one of them.
+#[cfg(unix)]
+fn executable_mappings() -> usize {
+    if !cfg!(target_os = "linux") {
+        return 0;
+    }
     std::fs::read_to_string("/proc/self/maps")
         .expect("read /proc/self/maps")
         .lines()
+        // address perms offset dev inode [path]
         .filter(|line| {
-            let fields: Vec<&str> = line.split_whitespace().collect();
-            // address perms offset dev inode [path]
-            fields.len() == 5 && fields[1].contains('x') && fields[4] == "0"
+            line.split_whitespace()
+                .nth(1)
+                .is_some_and(|perms| perms.contains('x'))
         })
         .count()
 }
 
-#[cfg(target_os = "linux")]
-#[test]
-fn dropped_modules_release_their_code() -> Result<(), String> {
-    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let engine = sys_engine();
-    let module = Module::new(&Store::new(engine.clone()), RUN_WAT).map_err(|e| format!("{e:?}"))?;
-    let artifact = module.serialize().map_err(|e| format!("{e:?}"))?;
-    drop(module);
+/// The number of open files of this process: an artifact that is mapped from
+/// a file keeps it open, to read its debug info and trap tables from it.
+#[cfg(unix)]
+fn open_files() -> usize {
+    std::fs::read_dir("/dev/fd").expect("read /dev/fd").count()
+}
 
+/// Loads a module with `load`, runs it and drops it with its store, many
+/// times on one engine: the process must not hold more for it afterwards.
+#[cfg(unix)]
+fn assert_loads_are_released(
+    engine: &Engine,
+    how: &str,
+    load: impl Fn(&Store) -> Result<Module, String>,
+) -> Result<(), String> {
     let load_run_drop = || -> Result<(), String> {
         let mut store = Store::new(engine.clone());
-        let module = unsafe { Module::deserialize(&store, artifact.clone()) }
-            .map_err(|e| format!("{e:?}"))?;
+        let module = load(&store)?;
         let instance =
             Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
         let run = instance
@@ -81,19 +91,40 @@ fn dropped_modules_release_their_code() -> Result<(), String> {
 
     // The first load may set up process-wide state.
     load_run_drop()?;
-    let before = anonymous_executable_mappings();
+    let before = (executable_mappings(), open_files());
     const LOADS: usize = 16;
     for _ in 0..LOADS {
         load_run_drop()?;
     }
-    let after = anonymous_executable_mappings();
+    let after = (executable_mappings(), open_files());
     assert!(
-        after <= before,
-        "{LOADS} loads of one module on one engine, each dropped with its store, \
-         left {} more executable mappings ({before} -> {after})",
-        after.saturating_sub(before)
+        after.0 <= before.0 && after.1 <= before.1,
+        "{LOADS} loads of one {how} module on one engine, each dropped with its store, \
+         left more (executable mappings, open files): {before:?} -> {after:?}"
     );
     Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn dropped_modules_release_their_code() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let module = Module::new(&engine, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    let artifact = module.serialize().map_err(|e| format!("{e:?}"))?;
+    drop(module);
+    let file = tempfile::NamedTempFile::new().map_err(|e| format!("{e:?}"))?;
+    std::fs::write(file.path(), &artifact).map_err(|e| format!("{e:?}"))?;
+
+    assert_loads_are_released(&engine, "compiled", |store| {
+        Module::new(store, RUN_WAT).map_err(|e| format!("{e:?}"))
+    })?;
+    assert_loads_are_released(&engine, "deserialized", |store| {
+        unsafe { Module::deserialize(store, artifact.clone()) }.map_err(|e| format!("{e:?}"))
+    })?;
+    assert_loads_are_released(&engine, "file-mapped", |store| {
+        unsafe { Module::deserialize_from_file(store, file.path()) }.map_err(|e| format!("{e:?}"))
+    })
 }
 
 #[test]
@@ -121,9 +152,13 @@ fn instance_runs_after_module_is_dropped() -> Result<(), String> {
         error.clone().to_trap(),
         Some(TrapCode::UnreachableCodeReached)
     );
-    assert!(
-        !error.trace().is_empty(),
-        "a trap after the module was dropped has no Wasm frames"
+    // The frame of the caller is only found through the unwind records of the
+    // code, which are kept with it, like its frame info.
+    assert_eq!(
+        error.trace().len(),
+        2,
+        "a trap after the module was dropped lost Wasm frames: {:?}",
+        error.trace()
     );
     Ok(())
 }
