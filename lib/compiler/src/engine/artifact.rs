@@ -16,8 +16,8 @@ use std::{
 use crate::ModuleEnvironment;
 use crate::{
     ArtifactBuild, ArtifactCreate, Engine, EngineInner, Features, FunctionExtent,
-    GlobalFrameInfoRegistration, InstantiationError, Tunables,
-    WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME, WASMER_TRAPS_SECTION_NAME,
+    InstantiationError, Tunables, WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME,
+    WASMER_TRAPS_SECTION_NAME,
     engine::{resolver::resolve_tags, trap::register_frame_info_source},
     get_object_for_target, resolve_imports,
     types::module::CompileModuleInfo,
@@ -32,7 +32,7 @@ use enumset::EnumSet;
 use object::{Object as _, ObjectSection as _, ReadCache, ReadRef};
 use shared_buffer::OwnedBuffer;
 
-use crate::engine::mapped_binary::DebugInfoSource;
+use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
     CompileError, DataInitializer, DataInitializerLike, DeserializeError, FunctionIndex,
@@ -50,15 +50,11 @@ use wasmer_vm::{
 
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct AllocatedArtifact {
-    // This shows if the frame info has been registered already or not.
-    // Because the 'GlobalFrameInfoRegistration' ownership can be transferred to EngineInner
-    // this bool is needed to track the status, as 'frame_info_registration' will be None
-    // after the ownership is transferred.
-    frame_info_registered: bool,
-    // frame_info_registered is not staying there but transferred to CodeMemory from EngineInner
-    // using 'Artifact::take_frame_info_registration' method
-    // so the GloabelFrameInfo and MMap stays in sync and get dropped at the same time
-    frame_info_registration: Option<GlobalFrameInfoRegistration>,
+    /// The mapped native image, with its unwind and frame-info registrations.
+    /// Every pointer below points into it. Stores that instantiate the
+    /// artifact hold a clone (see `StoreObjects::keep_alive`).
+    #[cfg_attr(feature = "artifact-size", loupe(skip))]
+    code: Arc<MemoryMappedBinary>,
     finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
 
     #[cfg_attr(feature = "artifact-size", loupe(skip))]
@@ -79,11 +75,6 @@ pub struct AllocatedArtifact {
     /// host calling `Module::instantiate` in a tight loop.
     #[cfg_attr(feature = "artifact-size", loupe(skip))]
     vm_offsets: VMOffsets,
-
-    /// The base address and source of the native image. Used to lazily build
-    /// DWARF debug info for frame symbolication.
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    elf_image: (usize, DebugInfoSource),
 }
 
 impl AllocatedArtifact {
@@ -235,7 +226,8 @@ impl Artifact {
     ///
     /// # Safety
     /// This function loads executable code into memory. The file must be trusted
-    /// and must not be modified while the returned artifact is in use.
+    /// and must not be modified while its code is mapped: as long as the
+    /// returned artifact, or any store that instantiated it, is alive.
     pub unsafe fn deserialize_file(
         engine: &Engine,
         path: impl AsRef<Path>,
@@ -395,7 +387,7 @@ impl Artifact {
                 )));
             }
         }
-        let module_info = artifact.module_info();
+        let module_info = artifact.create_module_info();
 
         let elf_file_data = artifact.compilation.as_slice();
         let allocated = if let Some(module_file) = module_file.as_ref() {
@@ -404,19 +396,12 @@ impl Artifact {
             Self::allocate_elf_artifact(engine_inner, module_info, elf_file_data)?
         };
 
-        let mut artifact = Self {
+        Ok(Self {
             id: Default::default(),
             artifact,
             module_file,
             allocated: Some(allocated),
-        };
-
-        artifact.internal_register_frame_info();
-        if let Some(frame_info) = artifact.internal_take_frame_info_registration() {
-            engine_inner.register_elf_frame_info(frame_info);
-        }
-
-        Ok(artifact)
+        })
     }
 
     /// Build an [`AllocatedArtifact`] from a compiled native ELF image.
@@ -426,26 +411,26 @@ impl Artifact {
     /// there is no path a debugger could load symbols from.
     fn allocate_elf_artifact(
         engine_inner: &mut EngineInner,
-        module_info: &ModuleInfo,
+        module_info: Arc<ModuleInfo>,
         elf_file_data: &[u8],
     ) -> Result<AllocatedArtifact, DeserializeError> {
         let image = object::File::parse(elf_file_data)
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        let (base, map_size) = engine_inner.map_elf_binary(&image, elf_file_data)?;
+        let code = MemoryMappedBinary::try_from_bytes(&image, elf_file_data)
+            .map_err(CompileError::Resource)?;
         Self::allocate_elf_artifact_from_image(
             engine_inner,
             module_info,
             &image,
-            base,
+            code,
             DebugInfoSource::Bytes(Arc::from(elf_file_data)),
-            map_size,
         )
     }
 
     #[cfg(unix)]
     fn allocate_elf_artifact_from_path(
         engine_inner: &mut EngineInner,
-        module_info: &ModuleInfo,
+        module_info: Arc<ModuleInfo>,
         path: &Path,
     ) -> Result<AllocatedArtifact, DeserializeError> {
         use std::sync::Mutex;
@@ -464,25 +449,24 @@ impl Artifact {
                 "file-backed Artifact is not ELF or Mach-O".to_string(),
             ));
         }
-        let (base, map_size) = engine_inner.map_elf_binary_file(&image, fd)?;
+        let code = MemoryMappedBinary::try_from_file(&image, fd).map_err(CompileError::Resource)?;
         #[cfg(feature = "compiler")]
         if let Some(debugger) = engine_inner.debugger() {
-            engine_inner.register_debugger(path, base, debugger)?;
+            engine_inner.register_debugger(path, code.base(), debugger)?;
         }
         Self::allocate_elf_artifact_from_image(
             engine_inner,
             module_info,
             &image,
-            base,
+            code,
             DebugInfoSource::File(Arc::new(Mutex::new(debug_file))),
-            map_size,
         )
     }
 
     #[cfg(not(unix))]
     fn allocate_elf_artifact_from_path(
         _engine_inner: &mut EngineInner,
-        _module_info: &ModuleInfo,
+        _module_info: Arc<ModuleInfo>,
         _path: &Path,
     ) -> Result<AllocatedArtifact, DeserializeError> {
         Err(DeserializeError::Incompatible(
@@ -492,13 +476,14 @@ impl Artifact {
 
     fn allocate_elf_artifact_from_image<'a, R: object::ReadRef<'a>>(
         engine_inner: &mut EngineInner,
-        module_info: &ModuleInfo,
+        module_info: Arc<ModuleInfo>,
         image: &object::File<'a, R>,
-        base: *mut std::ffi::c_void,
+        mut code: MemoryMappedBinary,
         debug_info: DebugInfoSource,
-        map_size: usize,
     ) -> Result<AllocatedArtifact, DeserializeError> {
         const FN_OFFSET_SIZE: usize = std::mem::size_of::<usize>();
+        let base = code.base();
+        let map_size = code.size();
         let is_macho = image.format() == object::BinaryFormat::MachO;
 
         let mut function_offsets = None;
@@ -547,7 +532,12 @@ impl Artifact {
                     });
                 }
                 crate::EH_FRAME_SECTION_NAME => {
-                    engine_inner.publish_elf_eh_frame(section.address(), section.size())?;
+                    code.publish_eh_frame_section(section.address(), section.size())
+                        .map_err(|e| {
+                            CompileError::Resource(format!(
+                                "Error while publishing the unwind code: {e}"
+                            ))
+                        })?;
                 }
                 _ => {}
             }
@@ -604,17 +594,13 @@ impl Artifact {
             .map(|&offset| FunctionBodyPtr(unsafe { base.add(offset) as _ }))
             .collect::<PrimaryMap<LocalFunctionIndex, _>>();
 
-        #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
-        let finished_function_extents = local_fn_offsets
-            .iter()
+        let finished_function_extents = finished_functions
+            .values()
             .zip(local_fn_sizes.iter())
-            .map(|(&ptr, &length)| FunctionExtent {
-                ptr: FunctionBodyPtr(unsafe { base.add(ptr) as _ }),
-                length,
-            })
+            .map(|(&ptr, &length)| FunctionExtent { ptr, length })
             .collect::<PrimaryMap<LocalFunctionIndex, _>>();
         #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
-        engine_inner.register_perfmap(&finished_function_extents, module_info)?;
+        engine_inner.register_perfmap(&finished_function_extents, &module_info)?;
         let finished_function_call_trampolines = trampoline_offsets
             .iter()
             .map(|&offset| unsafe {
@@ -630,19 +616,28 @@ impl Artifact {
         let finished_function_lengths =
             PrimaryMap::<LocalFunctionIndex, _>::from_iter(local_fn_sizes).into_boxed_slice();
 
-        let vm_offsets = VMOffsets::try_new(std::mem::size_of::<usize>() as u8, module_info)
+        let vm_offsets = VMOffsets::try_new(std::mem::size_of::<usize>() as u8, &module_info)
             .map_err(DeserializeError::Generic)?;
 
+        // Register the frame info while the mapping is still exclusively
+        // owned: it is dropped with the mapping, before the code is unmapped.
+        if let Some(registration) = register_frame_info_source(
+            module_info,
+            &finished_function_extents.into_boxed_slice(),
+            base as usize,
+            Some(debug_info),
+        ) {
+            code.register_frame_info(registration);
+        }
+
         Ok(AllocatedArtifact {
-            frame_info_registered: false,
-            frame_info_registration: None,
+            code: Arc::new(code),
             finished_functions: finished_functions.into_boxed_slice(),
             finished_function_call_trampolines,
             finished_dynamic_function_trampolines,
             signatures,
             finished_function_lengths,
             vm_offsets,
-            elf_image: (base as usize, debug_info),
         })
     }
 
@@ -712,41 +707,12 @@ impl<'a> ArtifactCreate<'a> for Artifact {
 }
 
 impl Artifact {
-    fn internal_register_frame_info(&mut self) {
-        if self
-            .allocated
-            .as_ref()
-            .expect("It must be allocated")
-            .frame_info_registered
-        {
-            return; // already done
-        }
-
-        // Native artifacts get symbolicated from lazily loaded DWARF debug info.
-        let allocated = self.allocated.as_mut().expect("It must be allocated");
-        let finished_function_extents = allocated.function_extents().into_boxed_slice();
-        let (image_base, elf_data) = &allocated.elf_image;
-        allocated.frame_info_registration = register_frame_info_source(
-            self.artifact.create_module_info(),
-            &finished_function_extents,
-            *image_base,
-            Some(elf_data.clone()),
-        );
-        allocated.frame_info_registered = true;
-    }
-
-    fn internal_take_frame_info_registration(&mut self) -> Option<GlobalFrameInfoRegistration> {
-        let frame_info_registration = &mut self
-            .allocated
-            .as_mut()
-            .expect("It must be allocated")
-            .frame_info_registration;
-
-        frame_info_registration.take()
-    }
-
     /// Returns the functions allocated in memory or this `Artifact`
     /// ready to be run.
+    ///
+    /// Like every pointer this artifact hands out, they point into its code,
+    /// which is unmapped once the artifact and all the stores that
+    /// instantiated it ([`Self::instantiate`]) are gone.
     pub fn finished_functions(&self) -> &BoxedSlice<LocalFunctionIndex, FunctionBodyPtr> {
         &self
             .allocated
@@ -760,6 +726,9 @@ impl Artifact {
     ///
     /// Returns `None` for cross-compiled artifacts (where the artifact has not
     /// been allocated into the host process).
+    ///
+    /// The addresses are only valid while the code is mapped: see
+    /// [`Self::finished_functions`].
     ///
     /// # Security
     ///
@@ -793,7 +762,8 @@ impl Artifact {
     }
 
     /// Returns the function call trampolines allocated in memory of this
-    /// `Artifact`, ready to be run.
+    /// `Artifact`, ready to be run, for as long as its code is mapped: see
+    /// [`Self::finished_functions`].
     pub fn finished_function_call_trampolines(&self) -> &BoxedSlice<SignatureIndex, VMTrampoline> {
         &self
             .allocated
@@ -803,7 +773,8 @@ impl Artifact {
     }
 
     /// Returns the dynamic function trampolines allocated in memory
-    /// of this `Artifact`, ready to be run.
+    /// of this `Artifact`, ready to be run, for as long as its code is
+    /// mapped: see [`Self::finished_functions`].
     pub fn finished_dynamic_function_trampolines(
         &self,
     ) -> &BoxedSlice<FunctionIndex, FunctionBodyPtr> {
@@ -854,6 +825,21 @@ impl Artifact {
 
             self.preinstantiate()?;
 
+            let allocated = self
+                .allocated
+                .as_ref()
+                .expect("Artifact::instantiate called on a non-host artifact");
+
+            // The store keeps the code alive for everything of it that points
+            // into it: the instance, and the functions and tables that receive
+            // its functions and trampolines. `resolve_imports` already writes
+            // dynamic-function trampolines into host functions of the store,
+            // which a later import can still fail after, so the code is kept
+            // before resolving anything. A failed instantiation keeps it for
+            // the life of the store, like the memories, tables and globals it
+            // may already have created there.
+            context.keep_alive(allocated.code.clone());
+
             let module = self.create_module_info();
 
             let tags = resolve_tags(&module, imports, context).map_err(InstantiationError::Link)?;
@@ -871,11 +857,7 @@ impl Artifact {
             // Get pointers to where metadata about local memories should live in VM memory.
             // Get pointers to where metadata about local tables should live in VM memory.
 
-            let cached_offsets = self
-                .allocated
-                .as_ref()
-                .map(|a| a.vm_offsets.clone())
-                .expect("Artifact::instantiate called on a non-host artifact");
+            let cached_offsets = allocated.vm_offsets.clone();
 
             let (
                 allocator,
