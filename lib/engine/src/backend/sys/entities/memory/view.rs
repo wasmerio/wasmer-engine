@@ -32,7 +32,7 @@ impl<'a> MemoryView<'a> {
             .handle
             .get(store.as_store_ref().objects().as_sys())
             .vmmemory();
-        let def = unsafe { definition.as_ref() };
+        let def = unsafe { wasmer_vm::VMMemoryDefinition::load(definition) };
 
         Self {
             buffer: MemoryBuffer {

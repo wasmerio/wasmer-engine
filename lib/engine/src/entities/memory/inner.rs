@@ -170,14 +170,6 @@ impl BackendMemory {
         })
     }
 
-    /// Resets the memory back to zero length
-    #[inline]
-    pub fn reset(&self, store: &mut impl AsStoreMut) -> Result<(), MemoryError> {
-        match_rt!(on self => s {
-            s.reset(store)
-        })
-    }
-
     /// Attempts to duplicate shared memory in a new store with a byte-for-byte copy.
     /// Returns [`MemoryError::MemoryNotShared`] for non-shared memory.
     #[inline]

@@ -30,7 +30,10 @@ fn test_zero_page_memory_access(config: crate::Config) -> Result<()> {
             );
             let module = Module::new(&store, wat)?;
             let imports = if imported {
-                let memory = Memory::new(&mut store, MemoryType::new(Pages::ZERO, Some(Pages::ONE), false))?;
+                let memory = Memory::new(
+                    &mut store,
+                    MemoryType::new(Pages::ZERO, Some(Pages::ONE), false),
+                )?;
                 imports! { "env" => { "memory" => memory } }
             } else {
                 imports! {}

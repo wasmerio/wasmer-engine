@@ -8,8 +8,6 @@
 
 use super::trap::UnwindReason;
 use crate::Trap;
-#[cfg(feature = "experimental-host-interrupt")]
-use crate::interrupt_registry;
 use backtrace::Backtrace;
 use bytesize::ByteSize;
 use core::ptr::{read, read_unaligned};
@@ -180,11 +178,17 @@ pub fn drain_stack_pool() {
 cfg_select! {
     unix => {
         /// Function which may handle custom signals while processing traps.
-        pub type TrapHandlerFn<'a> = dyn Fn(libc::c_int, *const libc::siginfo_t, *const libc::c_void) -> bool + Send + Sync + 'a;
+        pub type TrapHandlerFn<'a> = dyn Fn(libc::c_int, *const libc::siginfo_t, *const libc::c_void) -> bool
+            + Send
+            + Sync
+            + 'a;
     }
     target_os = "windows" => {
         /// Function which may handle custom signals while processing traps.
-        pub type TrapHandlerFn<'a> = dyn Fn(*mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> bool + Send + Sync + 'a;
+        pub type TrapHandlerFn<'a> = dyn Fn(*mut windows_sys::Win32::System::Diagnostics::Debug::EXCEPTION_POINTERS) -> bool
+            + Send
+            + Sync
+            + 'a;
     }
 }
 
@@ -266,185 +270,155 @@ cfg_select! {
         static mut PREV_SIGILL: MaybeUninit<libc::sigaction> = MaybeUninit::uninit();
         static mut PREV_SIGFPE: MaybeUninit<libc::sigaction> = MaybeUninit::uninit();
 
-        #[cfg(feature = "experimental-host-interrupt")]
-        static mut PREV_SIGUSR1: MaybeUninit<libc::sigaction> = MaybeUninit::uninit();
+        unsafe fn platform_init() {
+            unsafe {
+                let register = |slot: &mut MaybeUninit<libc::sigaction>, signal: i32| {
+                    let mut handler: libc::sigaction = mem::zeroed();
+                    // The flags here are relatively careful, and they are...
+                    //
+                    // SA_SIGINFO gives us access to information like the program
+                    // counter from where the fault happened.
+                    //
+                    // SA_ONSTACK allows us to handle signals on an alternate stack,
+                    // so that the handler can run in response to running out of
+                    // stack space on the main stack. Rust installs an alternate
+                    // stack with sigaltstack, so we rely on that.
+                    //
+                    // SA_NODEFER allows us to reenter the signal handler if we
+                    // crash while handling the signal, and fall through to the
+                    // Breakpad handler by testing handlingSegFault.
+                    handler.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK | libc::SA_NODEFER;
+                    handler.sa_sigaction = trap_handler as *const () as usize;
+                    libc::sigemptyset(&mut handler.sa_mask);
+                    if libc::sigaction(signal, &handler, slot.as_mut_ptr()) != 0 {
+                        panic!(
+                            "unable to install signal handler: {}",
+                            io::Error::last_os_error(),
+                        );
+                    }
+                };
 
-        unsafe fn platform_init() { unsafe {
-            let register = |slot: &mut MaybeUninit<libc::sigaction>, signal: i32, nodefer: bool| {
-                let mut handler: libc::sigaction = mem::zeroed();
-                // The flags here are relatively careful, and they are...
-                //
-                // SA_SIGINFO gives us access to information like the program
-                // counter from where the fault happened.
-                //
-                // SA_ONSTACK allows us to handle signals on an alternate stack,
-                // so that the handler can run in response to running out of
-                // stack space on the main stack. Rust installs an alternate
-                // stack with sigaltstack, so we rely on that.
-                //
-                // SA_NODEFER allows us to reenter the signal handler if we
-                // crash while handling the signal, and fall through to the
-                // Breakpad handler by testing handlingSegFault.
-                handler.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
-                if nodefer {
-                    handler.sa_flags |= libc::SA_NODEFER;
+                // Allow handling OOB with signals on all architectures
+                register(&mut PREV_SIGSEGV, libc::SIGSEGV);
+
+                // Handle `unreachable` instructions which execute `ud2` right now
+                register(&mut PREV_SIGILL, libc::SIGILL);
+
+                // x86 uses SIGFPE to report division by zero
+                if cfg!(target_arch = "x86") || cfg!(target_arch = "x86_64") {
+                    register(&mut PREV_SIGFPE, libc::SIGFPE);
                 }
-                handler.sa_sigaction = trap_handler as *const () as usize;
-                libc::sigemptyset(&mut handler.sa_mask);
-                if libc::sigaction(signal, &handler, slot.as_mut_ptr()) != 0 {
-                    panic!(
-                        "unable to install signal handler: {}",
-                        io::Error::last_os_error(),
+
+                // On ARM, handle Unaligned Accesses.
+                // On Darwin, guard page accesses are raised as SIGBUS.
+                if cfg!(target_arch = "arm") || cfg!(target_vendor = "apple") {
+                    register(&mut PREV_SIGBUS, libc::SIGBUS);
+                }
+
+                // This is necessary to support debugging under LLDB on Darwin.
+                // For more details see https://github.com/mono/mono/commit/8e75f5a28e6537e56ad70bf870b86e22539c2fb7
+                #[cfg(target_vendor = "apple")]
+                {
+                    use mach2::exception_types::*;
+                    use mach2::kern_return::*;
+                    use mach2::mach_types::*;
+                    use mach2::port::*;
+                    use mach2::thread_status::*;
+                    use mach2::traps::*;
+
+                    unsafe extern "C" {
+                        fn task_set_exception_ports(
+                            task: task_t,
+                            exception_mask: exception_mask_t,
+                            new_port: mach_port_t,
+                            behavior: exception_behavior_t,
+                            new_flavor: thread_state_flavor_t,
+                        ) -> kern_return_t;
+                    }
+
+                    #[allow(non_snake_case)]
+                    #[cfg(target_arch = "x86_64")]
+                    let MACHINE_THREAD_STATE = x86_THREAD_STATE64;
+                    #[allow(non_snake_case)]
+                    #[cfg(target_arch = "aarch64")]
+                    let MACHINE_THREAD_STATE = 6;
+
+                    task_set_exception_ports(
+                        mach_task_self(),
+                        EXC_MASK_BAD_ACCESS | EXC_MASK_ARITHMETIC | EXC_MASK_BAD_INSTRUCTION,
+                        MACH_PORT_NULL,
+                        EXCEPTION_STATE_IDENTITY as exception_behavior_t,
+                        MACHINE_THREAD_STATE,
                     );
                 }
-            };
-
-            // Allow handling OOB with signals on all architectures
-            register(&mut PREV_SIGSEGV, libc::SIGSEGV, true);
-
-            // Handle `unreachable` instructions which execute `ud2` right now
-            register(&mut PREV_SIGILL, libc::SIGILL, true);
-
-            // SIGUSR1 is used to interrupt long-running WASM code.
-            // It doesn't use NODEFER since, if a second interruption
-            // request comes in while one is already being processed,
-            // there's nothing meaningful we can do.
-            #[cfg(feature = "experimental-host-interrupt")]
-            register(&mut PREV_SIGUSR1, libc::SIGUSR1, false);
-
-            // x86 uses SIGFPE to report division by zero
-            if cfg!(target_arch = "x86") || cfg!(target_arch = "x86_64") {
-                register(&mut PREV_SIGFPE, libc::SIGFPE, true);
             }
-
-            // On ARM, handle Unaligned Accesses.
-            // On Darwin, guard page accesses are raised as SIGBUS.
-            if cfg!(target_arch = "arm") || cfg!(target_vendor = "apple") {
-                register(&mut PREV_SIGBUS, libc::SIGBUS, true);
-            }
-
-            // This is necessary to support debugging under LLDB on Darwin.
-            // For more details see https://github.com/mono/mono/commit/8e75f5a28e6537e56ad70bf870b86e22539c2fb7
-            #[cfg(target_vendor = "apple")]
-            {
-                use mach2::exception_types::*;
-                use mach2::kern_return::*;
-                use mach2::port::*;
-                use mach2::thread_status::*;
-                use mach2::traps::*;
-                use mach2::mach_types::*;
-
-                unsafe extern "C" {
-                    fn task_set_exception_ports(
-                        task: task_t,
-                        exception_mask: exception_mask_t,
-                        new_port: mach_port_t,
-                        behavior: exception_behavior_t,
-                        new_flavor: thread_state_flavor_t,
-                    ) -> kern_return_t;
-                }
-
-                #[allow(non_snake_case)]
-                #[cfg(target_arch = "x86_64")]
-                let MACHINE_THREAD_STATE = x86_THREAD_STATE64;
-                #[allow(non_snake_case)]
-                #[cfg(target_arch = "aarch64")]
-                let MACHINE_THREAD_STATE = 6;
-
-                task_set_exception_ports(
-                    mach_task_self(),
-                    EXC_MASK_BAD_ACCESS | EXC_MASK_ARITHMETIC | EXC_MASK_BAD_INSTRUCTION,
-                    MACH_PORT_NULL,
-                    EXCEPTION_STATE_IDENTITY as exception_behavior_t,
-                    MACHINE_THREAD_STATE,
-                );
-            }
-        }}
+        }
 
         unsafe extern "C" fn trap_handler(
             signum: libc::c_int,
             siginfo: *mut libc::siginfo_t,
             context: *mut libc::c_void,
-        ) { unsafe {
-            let previous = match signum {
-                libc::SIGSEGV => &PREV_SIGSEGV,
-                libc::SIGBUS => &PREV_SIGBUS,
-                libc::SIGFPE => &PREV_SIGFPE,
-                libc::SIGILL => &PREV_SIGILL,
-                #[cfg(feature = "experimental-host-interrupt")]
-                libc::SIGUSR1 => &PREV_SIGUSR1,
-                _ => panic!("unknown signal: {signum}"),
-            };
-            // We try to get the fault address associated to this signal
-            let maybe_fault_address = match signum {
-                libc::SIGSEGV | libc::SIGBUS => {
-                    Some((*siginfo).si_addr() as usize)
-                }
-                _ => None,
-            };
-            let trap_code = match signum {
-                // check if it was cased by a UD and if the Trap info is a payload to it
-                libc::SIGILL => {
-                    let addr = (*siginfo).si_addr() as usize;
-                    process_illegal_op(addr)
-                }
-                #[cfg(feature = "experimental-host-interrupt")]
-                libc::SIGUSR1 => {
-                    // If we're not running WASM code from the specific store for which
-                    // an interrupt was requested, there's nothing to do.
-                    if !interrupt_registry::on_interrupted() {
-                        return;
+        ) {
+            unsafe {
+                let previous = match signum {
+                    libc::SIGSEGV => &PREV_SIGSEGV,
+                    libc::SIGBUS => &PREV_SIGBUS,
+                    libc::SIGFPE => &PREV_SIGFPE,
+                    libc::SIGILL => &PREV_SIGILL,
+                    _ => panic!("unknown signal: {signum}"),
+                };
+                // We try to get the fault address associated to this signal
+                let maybe_fault_address = match signum {
+                    libc::SIGSEGV | libc::SIGBUS => Some((*siginfo).si_addr() as usize),
+                    _ => None,
+                };
+                let trap_code = match signum {
+                    // check if it was cased by a UD and if the Trap info is a payload to it
+                    libc::SIGILL => {
+                        let addr = (*siginfo).si_addr() as usize;
+                        process_illegal_op(addr)
                     }
-                    Some(TrapCode::HostInterrupt)
+                    _ => None,
+                };
+                let ucontext = &mut *(context as *mut ucontext_t);
+                let (pc, sp) = get_pc_sp(ucontext);
+                let handled = TrapHandlerContext::handle_trap(
+                    pc,
+                    sp,
+                    maybe_fault_address,
+                    trap_code,
+                    |regs| update_context(ucontext, regs),
+                    |handler| handler(signum, siginfo, context),
+                );
+
+                if handled {
+                    return;
                 }
-                _ => None,
-            };
-            let ucontext = &mut *(context as *mut ucontext_t);
-            let (pc, sp) = get_pc_sp(ucontext);
-            let handled = TrapHandlerContext::handle_trap(
-                pc,
-                sp,
-                maybe_fault_address,
-                trap_code,
-                |regs| update_context(ucontext, regs),
-                |handler| handler(signum, siginfo, context),
-            );
 
-            if handled {
-                return;
+                // This signal is not for any compiled wasm code we expect, so we
+                // need to forward the signal to the next handler. If there is no
+                // next handler (SIG_IGN or SIG_DFL), then it's time to crash. To do
+                // this, we set the signal back to its original disposition and
+                // return. This will cause the faulting op to be re-executed which
+                // will crash in the normal way. If there is a next handler, call
+                // it. It will either crash synchronously, fix up the instruction
+                // so that execution can continue and return, or trigger a crash by
+                // returning the signal to it's original disposition and returning.
+                let previous = &*previous.as_ptr();
+                if previous.sa_flags & libc::SA_SIGINFO != 0 {
+                    mem::transmute::<
+                        usize,
+                        extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void),
+                    >(previous.sa_sigaction)(signum, siginfo, context)
+                } else if previous.sa_sigaction == libc::SIG_DFL {
+                    libc::sigaction(signum, previous, ptr::null_mut());
+                } else if previous.sa_sigaction != libc::SIG_IGN {
+                    mem::transmute::<usize, extern "C" fn(libc::c_int)>(previous.sa_sigaction)(
+                        signum,
+                    )
+                }
             }
-
-            // If we're not running WASM code at all, there's nothing to
-            // do for an interrupt.
-            #[cfg(feature = "experimental-host-interrupt")]
-            if signum == libc::SIGUSR1 {
-                return;
-            }
-
-            // This signal is not for any compiled wasm code we expect, so we
-            // need to forward the signal to the next handler. If there is no
-            // next handler (SIG_IGN or SIG_DFL), then it's time to crash. To do
-            // this, we set the signal back to its original disposition and
-            // return. This will cause the faulting op to be re-executed which
-            // will crash in the normal way. If there is a next handler, call
-            // it. It will either crash synchronously, fix up the instruction
-            // so that execution can continue and return, or trigger a crash by
-            // returning the signal to it's original disposition and returning.
-            let previous = &*previous.as_ptr();
-            if previous.sa_flags & libc::SA_SIGINFO != 0 {
-                mem::transmute::<
-                    usize,
-                    extern "C" fn(libc::c_int, *mut libc::siginfo_t, *mut libc::c_void),
-                >(previous.sa_sigaction)(signum, siginfo, context)
-            } else if previous.sa_sigaction == libc::SIG_DFL
-            {
-                libc::sigaction(signum, previous, ptr::null_mut());
-            } else if previous.sa_sigaction != libc::SIG_IGN {
-                mem::transmute::<usize, extern "C" fn(libc::c_int)>(
-                    previous.sa_sigaction
-                )(signum)
-            }
-        }}
+        }
 
         unsafe fn get_pc_sp(context: &ucontext_t) -> (usize, usize) {
             let (pc, sp);
@@ -456,10 +430,7 @@ cfg_select! {
                     pc = context.uc_mcontext.gregs[libc::REG_RIP as usize] as usize;
                     sp = context.uc_mcontext.gregs[libc::REG_RSP as usize] as usize;
                 }
-                all(
-                    any(target_os = "linux", target_os = "android"),
-                    target_arch = "x86",
-                ) => {
+                all(any(target_os = "linux", target_os = "android"), target_arch = "x86",) => {
                     pc = context.uc_mcontext.gregs[libc::REG_EIP as usize] as usize;
                     sp = context.uc_mcontext.gregs[libc::REG_ESP as usize] as usize;
                 }
@@ -477,16 +448,13 @@ cfg_select! {
                     sp = mcontext.__ss.__rsp as usize;
                 }
                 all(
-                        any(target_os = "linux", target_os = "android"),
-                        target_arch = "aarch64",
-                    ) => {
+                    any(target_os = "linux", target_os = "android"),
+                    target_arch = "aarch64",
+                ) => {
                     pc = context.uc_mcontext.pc as usize;
                     sp = context.uc_mcontext.sp as usize;
                 }
-                all(
-                    any(target_os = "linux", target_os = "android"),
-                    target_arch = "arm",
-                ) => {
+                all(any(target_os = "linux", target_os = "android"), target_arch = "arm",) => {
                     pc = context.uc_mcontext.arm_pc as usize;
                     sp = context.uc_mcontext.arm_sp as usize;
                 }
@@ -524,21 +492,30 @@ cfg_select! {
         unsafe fn update_context(context: &mut ucontext_t, regs: TrapHandlerRegs) {
             cfg_select! {
                 all(
-                        any(target_os = "linux", target_os = "android"),
-                        target_arch = "x86_64",
-                    ) => {
-                    let TrapHandlerRegs { rip, rsp, rbp, rdi, rsi } = regs;
+                    any(target_os = "linux", target_os = "android"),
+                    target_arch = "x86_64",
+                ) => {
+                    let TrapHandlerRegs {
+                        rip,
+                        rsp,
+                        rbp,
+                        rdi,
+                        rsi,
+                    } = regs;
                     context.uc_mcontext.gregs[libc::REG_RIP as usize] = rip as i64;
                     context.uc_mcontext.gregs[libc::REG_RSP as usize] = rsp as i64;
                     context.uc_mcontext.gregs[libc::REG_RBP as usize] = rbp as i64;
                     context.uc_mcontext.gregs[libc::REG_RDI as usize] = rdi as i64;
                     context.uc_mcontext.gregs[libc::REG_RSI as usize] = rsi as i64;
                 }
-                all(
-                    any(target_os = "linux", target_os = "android"),
-                    target_arch = "x86",
-                ) => {
-                    let TrapHandlerRegs { eip, esp, ebp, ecx, edx } = regs;
+                all(any(target_os = "linux", target_os = "android"), target_arch = "x86",) => {
+                    let TrapHandlerRegs {
+                        eip,
+                        esp,
+                        ebp,
+                        ecx,
+                        edx,
+                    } = regs;
                     context.uc_mcontext.gregs[libc::REG_EIP as usize] = eip as i32;
                     context.uc_mcontext.gregs[libc::REG_ESP as usize] = esp as i32;
                     context.uc_mcontext.gregs[libc::REG_EBP as usize] = ebp as i32;
@@ -546,7 +523,13 @@ cfg_select! {
                     context.uc_mcontext.gregs[libc::REG_EDX as usize] = edx as i32;
                 }
                 all(target_vendor = "apple", target_arch = "x86_64") => {
-                    let TrapHandlerRegs { rip, rsp, rbp, rdi, rsi } = regs;
+                    let TrapHandlerRegs {
+                        rip,
+                        rsp,
+                        rbp,
+                        rdi,
+                        rsi,
+                    } = regs;
                     let mcontext = unsafe { &mut *context.uc_mcontext };
                     mcontext.__ss.__rip = rip;
                     mcontext.__ss.__rsp = rsp;
@@ -555,7 +538,13 @@ cfg_select! {
                     mcontext.__ss.__rsi = rsi;
                 }
                 all(target_os = "freebsd", target_arch = "x86") => {
-                    let TrapHandlerRegs { eip, esp, ebp, ecx, edx } = regs;
+                    let TrapHandlerRegs {
+                        eip,
+                        esp,
+                        ebp,
+                        ecx,
+                        edx,
+                    } = regs;
                     context.uc_mcontext.mc_eip = eip as libc::register_t;
                     context.uc_mcontext.mc_esp = esp as libc::register_t;
                     context.uc_mcontext.mc_ebp = ebp as libc::register_t;
@@ -563,7 +552,13 @@ cfg_select! {
                     context.uc_mcontext.mc_edx = edx as libc::register_t;
                 }
                 all(target_os = "freebsd", target_arch = "x86_64") => {
-                    let TrapHandlerRegs { rip, rsp, rbp, rdi, rsi } = regs;
+                    let TrapHandlerRegs {
+                        rip,
+                        rsp,
+                        rbp,
+                        rdi,
+                        rsi,
+                    } = regs;
                     context.uc_mcontext.mc_rip = rip as libc::register_t;
                     context.uc_mcontext.mc_rsp = rsp as libc::register_t;
                     context.uc_mcontext.mc_rbp = rbp as libc::register_t;
@@ -571,10 +566,17 @@ cfg_select! {
                     context.uc_mcontext.mc_rsi = rsi as libc::register_t;
                 }
                 all(
-                        any(target_os = "linux", target_os = "android"),
-                        target_arch = "aarch64",
-                    ) => {
-                    let TrapHandlerRegs { pc, sp, x0, x1, x29, lr } = regs;
+                    any(target_os = "linux", target_os = "android"),
+                    target_arch = "aarch64",
+                ) => {
+                    let TrapHandlerRegs {
+                        pc,
+                        sp,
+                        x0,
+                        x1,
+                        x29,
+                        lr,
+                    } = regs;
                     context.uc_mcontext.pc = pc;
                     context.uc_mcontext.sp = sp;
                     context.uc_mcontext.regs[0] = x0;
@@ -582,10 +584,7 @@ cfg_select! {
                     context.uc_mcontext.regs[29] = x29;
                     context.uc_mcontext.regs[30] = lr;
                 }
-                all(
-                        any(target_os = "linux", target_os = "android"),
-                        target_arch = "arm",
-                    ) => {
+                all(any(target_os = "linux", target_os = "android"), target_arch = "arm",) => {
                     let TrapHandlerRegs {
                         pc,
                         r0,
@@ -619,7 +618,14 @@ cfg_select! {
                     any(target_os = "linux", target_os = "android"),
                     any(target_arch = "riscv64", target_arch = "riscv32"),
                 ) => {
-                    let TrapHandlerRegs { pc, ra, sp, a0, a1, s0 } = regs;
+                    let TrapHandlerRegs {
+                        pc,
+                        ra,
+                        sp,
+                        a0,
+                        a1,
+                        s0,
+                    } = regs;
                     context.uc_mcontext.__gregs[libc::REG_PC] = pc as libc::c_ulong;
                     context.uc_mcontext.__gregs[libc::REG_RA] = ra as libc::c_ulong;
                     context.uc_mcontext.__gregs[libc::REG_SP] = sp as libc::c_ulong;
@@ -628,7 +634,14 @@ cfg_select! {
                     context.uc_mcontext.__gregs[libc::REG_S0] = s0 as libc::c_ulong;
                 }
                 all(target_vendor = "apple", target_arch = "aarch64") => {
-                    let TrapHandlerRegs { pc, sp, x0, x1, x29, lr } = regs;
+                    let TrapHandlerRegs {
+                        pc,
+                        sp,
+                        x0,
+                        x1,
+                        x29,
+                        lr,
+                    } = regs;
                     let mcontext = unsafe { &mut *context.uc_mcontext };
                     mcontext.__ss.__pc = pc;
                     mcontext.__ss.__sp = sp;
@@ -638,7 +651,14 @@ cfg_select! {
                     mcontext.__ss.__lr = lr;
                 }
                 all(target_os = "freebsd", target_arch = "aarch64") => {
-                    let TrapHandlerRegs { pc, sp, x0, x1, x29, lr } = regs;
+                    let TrapHandlerRegs {
+                        pc,
+                        sp,
+                        x0,
+                        x1,
+                        x29,
+                        lr,
+                    } = regs;
                     context.uc_mcontext.mc_gpregs.gp_elr = pc as libc::register_t;
                     context.uc_mcontext.mc_gpregs.gp_sp = sp as libc::register_t;
                     context.uc_mcontext.mc_gpregs.gp_x[0] = x0 as libc::register_t;
@@ -647,7 +667,14 @@ cfg_select! {
                     context.uc_mcontext.mc_gpregs.gp_lr = lr as libc::register_t;
                 }
                 all(target_os = "linux", target_arch = "loongarch64") => {
-                    let TrapHandlerRegs { pc, sp, a0, a1, fp, ra } = regs;
+                    let TrapHandlerRegs {
+                        pc,
+                        sp,
+                        a0,
+                        a1,
+                        fp,
+                        ra,
+                    } = regs;
                     context.uc_mcontext.__pc = pc;
                     context.uc_mcontext.__gregs[1] = ra;
                     context.uc_mcontext.__gregs[3] = sp;
@@ -656,7 +683,14 @@ cfg_select! {
                     context.uc_mcontext.__gregs[22] = fp;
                 }
                 all(target_os = "linux", target_arch = "powerpc64") => {
-                    let TrapHandlerRegs { pc, sp, r3, r4, r31, lr } = regs;
+                    let TrapHandlerRegs {
+                        pc,
+                        sp,
+                        r3,
+                        r4,
+                        r31,
+                        lr,
+                    } = regs;
                     (*context.uc_mcontext.regs).nip = pc;
                     (*context.uc_mcontext.regs).gpr[1] = sp;
                     (*context.uc_mcontext.regs).gpr[3] = r3;
@@ -671,19 +705,13 @@ cfg_select! {
         }
     }
     target_os = "windows" => {
-        use windows_sys::Win32::System::Diagnostics::Debug::{
-            AddVectoredExceptionHandler,
-            CONTEXT,
-            EXCEPTION_CONTINUE_EXECUTION,
-            EXCEPTION_CONTINUE_SEARCH,
-            EXCEPTION_POINTERS,
-        };
         use windows_sys::Win32::Foundation::{
-            EXCEPTION_ACCESS_VIOLATION,
-            EXCEPTION_ILLEGAL_INSTRUCTION,
-            EXCEPTION_INT_DIVIDE_BY_ZERO,
-            EXCEPTION_INT_OVERFLOW,
-            EXCEPTION_STACK_OVERFLOW,
+            EXCEPTION_ACCESS_VIOLATION, EXCEPTION_ILLEGAL_INSTRUCTION,
+            EXCEPTION_INT_DIVIDE_BY_ZERO, EXCEPTION_INT_OVERFLOW, EXCEPTION_STACK_OVERFLOW,
+        };
+        use windows_sys::Win32::System::Diagnostics::Debug::{
+            AddVectoredExceptionHandler, CONTEXT, EXCEPTION_CONTINUE_EXECUTION,
+            EXCEPTION_CONTINUE_SEARCH, EXCEPTION_POINTERS,
         };
 
         unsafe fn platform_init() {
@@ -693,24 +721,27 @@ cfg_select! {
                 // here.
                 let handler = AddVectoredExceptionHandler(1, Some(exception_handler));
                 if handler.is_null() {
-                    panic!("failed to add exception handler: {}", io::Error::last_os_error());
+                    panic!(
+                        "failed to add exception handler: {}",
+                        io::Error::last_os_error()
+                    );
                 }
             }
         }
 
         unsafe extern "system" fn exception_handler(
-            exception_info: *mut EXCEPTION_POINTERS
+            exception_info: *mut EXCEPTION_POINTERS,
         ) -> i32 {
             unsafe {
                 // Check the kind of exception, since we only handle a subset within
                 // wasm code. If anything else happens we want to defer to whatever
                 // the rest of the system wants to do for this exception.
                 let record = &*(*exception_info).ExceptionRecord;
-                if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION &&
-                    record.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION &&
-                    record.ExceptionCode != EXCEPTION_STACK_OVERFLOW &&
-                    record.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO &&
-                    record.ExceptionCode != EXCEPTION_INT_OVERFLOW
+                if record.ExceptionCode != EXCEPTION_ACCESS_VIOLATION
+                    && record.ExceptionCode != EXCEPTION_ILLEGAL_INSTRUCTION
+                    && record.ExceptionCode != EXCEPTION_STACK_OVERFLOW
+                    && record.ExceptionCode != EXCEPTION_INT_DIVIDE_BY_ZERO
+                    && record.ExceptionCode != EXCEPTION_INT_OVERFLOW
                 {
                     return EXCEPTION_CONTINUE_SEARCH;
                 }
@@ -738,9 +769,7 @@ cfg_select! {
                 };
                 let trap_code = match record.ExceptionCode {
                     // check if it was cased by a UD and if the Trap info is a payload to it
-                    EXCEPTION_ILLEGAL_INSTRUCTION => {
-                        process_illegal_op(pc)
-                    }
+                    EXCEPTION_ILLEGAL_INSTRUCTION => process_illegal_op(pc),
                     _ => None,
                 };
                 // This is basically the same as the unix version above, only with a
@@ -783,7 +812,13 @@ cfg_select! {
         unsafe fn update_context(context: &mut CONTEXT, regs: TrapHandlerRegs) {
             cfg_select! {
                 target_arch = "x86_64" => {
-                    let TrapHandlerRegs { rip, rsp, rbp, rdi, rsi } = regs;
+                    let TrapHandlerRegs {
+                        rip,
+                        rsp,
+                        rbp,
+                        rdi,
+                        rsi,
+                    } = regs;
                     context.Rip = rip;
                     context.Rsp = rsp;
                     context.Rbp = rbp;
@@ -791,7 +826,13 @@ cfg_select! {
                     context.Rsi = rsi;
                 }
                 target_arch = "x86" => {
-                    let TrapHandlerRegs { eip, esp, ebp, ecx, edx } = regs;
+                    let TrapHandlerRegs {
+                        eip,
+                        esp,
+                        ebp,
+                        ecx,
+                        edx,
+                    } = regs;
                     context.Eip = eip;
                     context.Esp = esp;
                     context.Ebp = ebp;
@@ -877,6 +918,11 @@ pub unsafe fn resume_panic(payload: Box<dyn Any + Send>) -> ! {
 /// # Safety
 ///
 /// Highly unsafe since `closure` won't have any dtors run.
+//
+// Always inlined: the switch to the Wasm stack makes this save every
+// callee-saved register, and a caller that is not inlined into saves them
+// again; the result would also come back through memory.
+#[inline(always)]
 pub unsafe fn catch_traps<F, R: 'static>(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     config: &VMConfig,
@@ -925,6 +971,9 @@ struct VmThread {
     /// the global `STACK_POOL`, whose atomics it saves, and a coroutine that
     /// is done puts its stack back here.
     stack_cache: ManuallyDrop<Cell<Option<DefaultStack>>>,
+    /// The top of the embedder's stack of executing stores (see
+    /// [`store_context_slot`]).
+    store_context: Cell<*const ()>,
 }
 
 const _: () = assert!(!mem::needs_drop::<VmThread>());
@@ -951,6 +1000,7 @@ impl VmThread {
             suspendable: Cell::new(None),
             entries: ManuallyDrop::new(EntrySlots::new()),
             stack_cache: ManuallyDrop::new(Cell::new(None)),
+            store_context: Cell::new(ptr::null()),
         }
     }
 
@@ -993,6 +1043,19 @@ impl VmThread {
     fn keeps(&self) -> bool {
         self.setup.get() == Setup::Ready
     }
+}
+
+/// A thread-local slot that the embedder keeps the top of its stack of
+/// executing stores in: null until it installs one, and never touched here.
+///
+/// It lives in the VM's own thread-local so that a call that installs a store
+/// and then enters Wasm looks the thread up once, not once for each: where a
+/// thread-local access is a function call, as on macOS, that call is a good
+/// part of what entering Wasm costs.
+#[doc(hidden)]
+#[inline(always)]
+pub fn store_context_slot() -> &'static Cell<*const ()> {
+    &VmThread::get().store_context
 }
 
 /// Releases what a thread caches when it exits (see [`THREAD_EXIT`]): the
@@ -1129,95 +1192,6 @@ impl FromUnwind for UnwindReason {
 impl<T> FromUnwind for Result<T, UnwindReason> {
     fn from_unwind(reason: UnwindReason) -> Self {
         Err(reason)
-    }
-}
-
-/// What a suspended [`SuspendedCall`] keeps registered beyond its thread:
-/// with `experimental-host-interrupt`, the stores it entered, which an
-/// interrupt has to find while their guest waits. Without that feature it
-/// holds nothing.
-///
-/// The registrations are on the thread while the call runs, and here while
-/// it waits: [`Self::swap`] exchanges them with the thread's around every
-/// resumption, in both directions, so that suspended calls can be resumed in
-/// any order. The trap handler needs none of this: each resumption installs
-/// it and takes it off again.
-pub struct ActivationState {
-    #[cfg(feature = "experimental-host-interrupt")]
-    active_stores: interrupt_registry::ActiveStores,
-    _not_send: std::marker::PhantomData<*mut ()>,
-}
-
-impl Default for ActivationState {
-    fn default() -> Self {
-        Self::new()
-    }
-}
-
-impl ActivationState {
-    /// The state of an activation that has not entered Wasm.
-    pub const fn new() -> Self {
-        Self {
-            #[cfg(feature = "experimental-host-interrupt")]
-            active_stores: interrupt_registry::ActiveStores::new(),
-            _not_send: std::marker::PhantomData,
-        }
-    }
-
-    /// Exchanges this state with the calling thread's.
-    ///
-    /// # Safety
-    ///
-    /// Calls come in pairs on one thread, from host code: one immediately
-    /// before resuming the call that owns this state, and one immediately
-    /// after control comes back from it, whether it waits or is over. A
-    /// state that is not empty (see [`Self::is_empty`]) must not be swapped
-    /// in on another thread.
-    pub unsafe fn swap(&mut self) {
-        debug_assert!(
-            with_stacks(|stacks| stacks.wasm.get()).is_none(),
-            "registrations switched while running on the Wasm stack"
-        );
-        #[cfg(feature = "experimental-host-interrupt")]
-        self.active_stores.swap();
-    }
-
-    /// Whether this call, while it is not running, has entered `store_id`
-    /// and the store was interrupted.
-    #[cfg(feature = "experimental-host-interrupt")]
-    pub fn is_interrupted(&self, store_id: wasmer_types::StoreId) -> bool {
-        self.active_stores.is_interrupted(store_id)
-    }
-
-    /// Whether the calling thread still has what swapping a state in needs of
-    /// it: false once its thread locals are being destroyed, as it exits. A
-    /// state is then abandoned (see [`Self::abandon`]). The VM's own state
-    /// for the thread has no destructor; only the interrupt registry's does.
-    pub fn thread_is_usable() -> bool {
-        #[cfg(feature = "experimental-host-interrupt")]
-        return interrupt_registry::thread_is_usable();
-        #[cfg(not(feature = "experimental-host-interrupt"))]
-        true
-    }
-
-    /// Whether nothing is registered: true before a call first runs and after
-    /// it is over.
-    pub fn is_empty(&self) -> bool {
-        #[cfg(feature = "experimental-host-interrupt")]
-        if !self.active_stores.is_empty() {
-            return false;
-        }
-        true
-    }
-
-    /// Gives up the registrations of a call that is dropped while they are
-    /// not swapped in, and cannot be: the interrupt registrations of the
-    /// stores it entered, which would otherwise keep those stores
-    /// interrupted, and aimed at this thread, for good. The thread's own
-    /// state is not touched: it may be gone (see [`Self::thread_is_usable`]).
-    pub fn abandon(&mut self) {
-        #[cfg(feature = "experimental-host-interrupt")]
-        self.active_stores.abandon();
     }
 }
 
@@ -1387,6 +1361,7 @@ impl<R: FromUnwind> TrapHandlerContextInner<R> {
             let unwind = UnwindReason::WasmTrap {
                 backtrace,
                 signal_trap,
+                fault_address: maybe_fault_address,
                 pc,
             };
             let regs = self
@@ -1638,9 +1613,14 @@ unsafe fn resume_entry(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
 ) -> Result<(), UnwindReason> {
     let stacks = &thread.stacks;
-    if let Some(in_place) = stacks.in_place.get() {
-        return unsafe { resume_entry_from_in_place(thread, in_place, entry, job, trap_handler) };
+    // A trap handler context is installed while Wasm runs on the thread: this
+    // call is made from a host function that Wasm called, and resumes its
+    // coroutine out of line (see `resume_nested_entry`).
+    if !thread.trap_handler.load(Ordering::Relaxed).is_null() {
+        return unsafe { resume_nested_entry(thread, entry, job, trap_handler) };
     }
+    // Host code runs in place only while Wasm runs.
+    debug_assert!(stacks.in_place.get().is_none());
     // However the call ends, even if the coroutine panics, the thread is back
     // in the host code that called. Host code runs with the Wasm stack
     // taken, wherever it runs; a host function that called back into Wasm
@@ -1655,18 +1635,25 @@ unsafe fn resume_entry(
     unsafe { entry_outcome(coro, resumed) }
 }
 
-/// [`resume_entry`] from host code in place on `in_place`: the coroutine is
-/// resumed from the stack beneath it (see [`Stacks::in_place`]). Out of line,
-/// so that the common case does not carry it.
+/// [`resume_entry`] for a call made while Wasm runs on the thread: from a host
+/// function that Wasm called, on the native stack or in place on a Wasm stack,
+/// in which case the coroutine is resumed from the stack beneath it (see
+/// [`Stacks::in_place`]).
+///
+/// Out of line, unlike the outermost call's resume. With the switch inlined
+/// into its caller, a typed call from a host function on the native stack
+/// back into Wasm took about 5 ns more (21 ns, against 16 ns out of line, on
+/// Apple M5), while the same inlined code is the fastest for the outermost
+/// call. Neither code alignment nor the frame's stack address changed that.
+/// `#[cold]`, so that the outermost call does not branch around it.
 ///
 /// # Safety
 ///
 /// As for [`resume_entry`].
 #[cold]
 #[inline(never)]
-unsafe fn resume_entry_from_in_place(
+unsafe fn resume_nested_entry(
     thread: &VmThread,
-    in_place: NonNull<WasmStack>,
     entry: &mut EntryCoroutine,
     job: &EntryJob,
     trap_handler: Option<*const TrapHandlerFn<'static>>,
@@ -1677,7 +1664,12 @@ unsafe fn resume_entry_from_in_place(
     }
     let coro = &mut entry.coro;
     let resumed = TrapHandlerContext::install(thread, trap_handler, coro.trap_handler(), || {
-        on_parent_of_in_place(stacks, in_place, || coro.resume(ptr::from_ref(job)))
+        match stacks.in_place.get() {
+            None => coro.resume(ptr::from_ref(job)),
+            Some(in_place) => {
+                on_parent_of_in_place(stacks, in_place, || coro.resume(ptr::from_ref(job)))
+            }
+        }
     });
     unsafe { entry_outcome(coro, resumed) }
 }
@@ -2179,16 +2171,24 @@ fn stack_pointer() -> usize {
     let sp: usize;
     cfg_select! {
         target_arch = "aarch64" => {
-            unsafe { std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+            unsafe {
+                std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags))
+            };
         }
         target_arch = "x86_64" => {
-            unsafe { std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+            unsafe {
+                std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags))
+            };
         }
         target_arch = "riscv64" => {
-            unsafe { std::arch::asm!("mv {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+            unsafe {
+                std::arch::asm!("mv {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags))
+            };
         }
         target_arch = "loongarch64" => {
-            unsafe { std::arch::asm!("move {}, $sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+            unsafe {
+                std::arch::asm!("move {}, $sp", out(reg) sp, options(nomem, nostack, preserves_flags))
+            };
         }
         _ => {
             let probe = 0u8;

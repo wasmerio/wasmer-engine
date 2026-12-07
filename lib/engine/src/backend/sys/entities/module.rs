@@ -3,15 +3,12 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use wasmer_compiler::{Artifact, ArtifactCreate, Engine};
+use wasmer_compiler::{Artifact, ArtifactCreate};
 use wasmer_types::{
     CompilationProgressCallback, CompileError, DeserializeError, ExportType, ExportsIterator,
     ImportType, ImportsIterator, ModuleInfo, SerializeError,
 };
-#[cfg(feature = "experimental-host-interrupt")]
-use wasmer_vm::interrupt_registry;
-#[cfg(feature = "experimental-host-interrupt")]
-use wasmer_vm::{Trap, TrapCode};
+use wasmer_vm::{Trap, TrapCode, interrupt_registry};
 
 use crate::{
     AsStoreMut, AsStoreRef, BackendModule, IntoBytes, StoreContext,
@@ -24,27 +21,11 @@ use wasmer_vm::StoreHandle;
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `module` in the `sys` runtime.
 pub struct Module {
-    // The field ordering here is actually significant because of the drop
-    // order: we want to drop the artifact before dropping the engine.
-    //
-    // The reason for this is that dropping the Artifact will de-register the
-    // trap handling metadata from the global registry. This must be done before
-    // the code memory for the artifact is freed (which happens when the last
-    // handle to the engine that compiled it is dropped) since there is a chance
-    // that this memory could be reused by another module which will try to
-    // register its own trap information.
-    //
-    // Note that in Rust, the drop order for struct fields is from top to
-    // bottom: the opposite of C++.
-    //
-    // In the future, this code should be refactored to properly describe the
-    // ownership of the code and its metadata.
+    // The artifact owns the code of the module. A store that instantiates
+    // the module keeps the code alive too (`StoreObjects::keep_alive`), so
+    // the code outlives this handle, and the engine that compiled it, for as
+    // long as such a store can run it.
     artifact: Arc<Artifact>,
-    /// The engine that compiled the module, which owns the memory of its code:
-    /// a store of another engine can run the module after this one is gone.
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    #[allow(dead_code)] // Held for what it owns: it is never read.
-    engine: Engine,
 }
 
 impl PartialEq for Module {
@@ -76,7 +57,7 @@ impl Module {
             .engine()
             .as_sys()
             .compile_with_progress(binary, Some(callback))?;
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
     pub(crate) unsafe fn from_binary_unchecked(
@@ -102,7 +83,7 @@ impl Module {
     #[cfg(feature = "compiler")]
     fn compile(engine: &impl AsEngineRef, binary: &[u8]) -> Result<Self, CompileError> {
         let artifact = engine.as_engine_ref().engine().as_sys().compile(binary)?;
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
     #[cfg(not(feature = "compiler"))]
@@ -130,7 +111,7 @@ impl Module {
                 .as_sys()
                 .deserialize_unchecked(bytes.into())?
         };
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -146,7 +127,7 @@ impl Module {
                 .as_sys()
                 .deserialize(bytes.into())?
         };
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
     pub(crate) unsafe fn deserialize_from_file_unchecked(
@@ -160,7 +141,7 @@ impl Module {
                 .as_sys()
                 .deserialize_from_file_unchecked(path.as_ref())?
         };
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
     pub(crate) unsafe fn deserialize_from_file(
@@ -174,14 +155,11 @@ impl Module {
                 .as_sys()
                 .deserialize_from_file(path.as_ref())?
         };
-        Ok(Self::from_artifact(engine, artifact))
+        Ok(Self::from_artifact(artifact))
     }
 
-    pub(super) fn from_artifact(engine: &impl AsEngineRef, artifact: Arc<Artifact>) -> Self {
-        Self {
-            artifact,
-            engine: engine.as_engine_ref().engine().as_sys().clone(),
-        }
+    pub(super) fn from_artifact(artifact: Arc<Artifact>) -> Self {
+        Self { artifact }
     }
 
     #[allow(clippy::result_large_err)]
@@ -229,8 +207,7 @@ impl Module {
 
             // Before the store takes the instance: one refused here has put
             // nothing anywhere, and is dropped.
-            #[cfg(feature = "experimental-host-interrupt")]
-            let interrupt_guard = match interrupt_registry::install(objects.id()) {
+            let interrupt_guard = match interrupt_registry::install(objects.as_sys()) {
                 Ok(x) => x,
                 Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                     return Err(InstantiationError::Start(
@@ -263,7 +240,6 @@ impl Module {
                 .finish_instantiation(config, signal_handler, &mut instance)?;
 
             drop(store_install_guard);
-            #[cfg(feature = "experimental-host-interrupt")]
             drop(interrupt_guard);
 
             Ok(handle)

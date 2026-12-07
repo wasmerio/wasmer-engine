@@ -118,6 +118,9 @@ pub enum AtomicsError {
     /// The memory was already dropped.
     #[error("The memory was already dropped")]
     MemoryDropped,
+    /// The address is out of bounds, or not aligned to the size of the value.
+    #[error("The address is out of bounds or misaligned")]
+    InvalidAddress,
 }
 
 /// An ImportError.

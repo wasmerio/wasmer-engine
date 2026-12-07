@@ -6,9 +6,7 @@ use crate::codegen::FuncGen;
 use crate::config::{self, Singlepass};
 use crate::elf::{self, CompileOutput};
 use crate::machine::Machine;
-use crate::machine::{
-    gen_import_call_trampoline, gen_std_dynamic_import_trampoline, gen_std_trampoline,
-};
+use crate::machine::{gen_std_dynamic_import_trampoline, gen_std_trampoline};
 use crate::machine_arm64::MachineARM64;
 use crate::machine_riscv::MachineRiscv;
 use crate::machine_x64::MachineX86_64;
@@ -112,34 +110,10 @@ impl SinglepassCompiler {
             .map(|cb| ProgressContext::new(cb, total_steps, "singlepass::functions"));
 
         let memory_styles = &compile_info.memory_styles;
-        let table_styles = &compile_info.table_styles;
+        let host_interrupts = compile_info.host_interrupts;
         let vmoffsets =
             VMOffsets::try_new(8, &compile_info.module).map_err(CompileError::Resource)?;
         let module = &compile_info.module;
-        let import_trampolines = (0..module.num_imported_functions)
-            .map(FunctionIndex::new)
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|i| {
-                let signature = &module.signatures[module.functions[i]];
-                let body = gen_import_call_trampoline(
-                    &vmoffsets,
-                    i,
-                    signature,
-                    target,
-                    calling_convention,
-                    progress_callback,
-                )?;
-                if let Some(callbacks) = self.config.callbacks.as_ref() {
-                    callbacks.obj_memory_buffer(
-                        &CompiledKind::ImportFunctionTrampoline(i, signature.clone()),
-                        &module.hash_string(),
-                        &body.object,
-                    );
-                }
-                Ok(body)
-            })
-            .collect::<Result<Vec<_>, CompileError>>()?;
         let functions = function_body_inputs
             .iter()
             .collect::<Vec<(LocalFunctionIndex, &FunctionBodyData<'_>)>>()
@@ -172,7 +146,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -195,7 +169,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -221,7 +195,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -319,7 +293,7 @@ impl SinglepassCompiler {
             target,
             &compile_info_blob,
             functions,
-            import_trampolines,
+            Vec::new(),
             function_call_trampolines,
             dynamic_function_trampolines,
             self.config
@@ -341,6 +315,10 @@ impl Compiler for SinglepassCompiler {
         self.config.debugger
     }
 
+    fn host_interrupts_enabled(&self) -> bool {
+        self.config.host_interrupts
+    }
+
     fn deterministic_id(&self) -> String {
         use wasmer_compiler::DeterministicIdComponent as Component;
 
@@ -350,6 +328,9 @@ impl Compiler for SinglepassCompiler {
         }
         if self.config.allow_experimental_unaligned_memory_accesses {
             components.push(Component::ExperimentalUnalignedMemoryAccesses);
+        }
+        if self.host_interrupts_enabled() {
+            components.push(Component::HostInterrupts);
         }
 
         components
@@ -430,6 +411,7 @@ mod tests {
             function_max_stack_usage: PrimaryMap::new(),
             data_initializers: Vec::new().into_boxed_slice(),
             cpu_features: 0,
+            host_interrupts: false,
         };
         let module_translation = ModuleTranslationState::new();
         let function_body_inputs = PrimaryMap::<LocalFunctionIndex, FunctionBodyData<'_>>::new();

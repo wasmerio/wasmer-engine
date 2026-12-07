@@ -6,7 +6,7 @@
 //! `Memory` is to WebAssembly linear memories what `Table` is to WebAssembly tables.
 
 use crate::threadconditions::ThreadConditions;
-pub use crate::threadconditions::{NotifyLocation, WaiterError};
+pub use crate::threadconditions::{NotifyLocation, Waiter, WaiterError};
 use crate::trap::Trap;
 use crate::{
     mmap::{Mmap, MmapType},
@@ -46,11 +46,9 @@ impl WasmMmap {
     }
 
     fn size(&self) -> Pages {
-        unsafe {
-            let md_ptr = self.get_vm_memory_definition();
-            let md = md_ptr.as_ref();
-            Self::pages_rounded_down(md.current_length)
-        }
+        let current_length =
+            unsafe { VMMemoryDefinition::load_current_length(self.get_vm_memory_definition()) };
+        Self::pages_rounded_down(current_length)
     }
 
     fn pages_rounded_down(byte_len: usize) -> Pages {
@@ -58,7 +56,15 @@ impl WasmMmap {
         Pages::try_from_pages(u32::try_from(byte_len / WASM_PAGE_SIZE).unwrap()).unwrap()
     }
 
-    fn grow(&mut self, delta: Pages, conf: VMMemoryConfig) -> Result<Pages, MemoryError> {
+    ///
+    /// A memory that can't `move` fails to grow beyond its reservation
+    /// instead of being copied to a larger one.
+    fn grow(
+        &mut self,
+        delta: Pages,
+        conf: VMMemoryConfig,
+        may_move: bool,
+    ) -> Result<Pages, MemoryError> {
         // Optimization of memory.grow 0 calls.
         if delta.pages() == 0 {
             return Ok(self.size);
@@ -98,6 +104,12 @@ impl WasmMmap {
         let new_bytes = new_pages.bytes().0;
 
         if new_bytes > self.alloc.len() - conf.offset_guard_size {
+            if !may_move {
+                return Err(MemoryError::CouldNotGrow {
+                    current: self.size,
+                    attempted_delta: delta,
+                });
+            }
             // If the new size is within the declared maximum, but needs more memory than we
             // have on hand, it's a dynamic heap and it can move.
             let guard_bytes = conf.offset_guard_size;
@@ -117,6 +129,11 @@ impl WasmMmap {
             new_mmap.as_mut_slice()[..copy_len].copy_from_slice(&self.alloc.as_slice()[..copy_len]);
 
             self.alloc = new_mmap;
+            // Only a memory that no other thread uses can move, so its base
+            // is written as is.
+            unsafe {
+                (*self.vm_memory_definition.as_ptr().as_ptr()).base = self.alloc.as_mut_ptr();
+            }
         } else if delta_bytes > 0 {
             // Make the newly allocated pages accessible.
             self.alloc
@@ -126,12 +143,13 @@ impl WasmMmap {
 
         self.size = new_pages;
 
-        // update memory definition
+        // Publish the new size, after the pages are accessible: compiled code
+        // and other threads of a shared memory read it concurrently.
         unsafe {
-            let mut md_ptr = self.vm_memory_definition.as_ptr();
-            let md = md_ptr.as_mut();
-            md.current_length = new_pages.bytes().0;
-            md.base = self.alloc.as_mut_ptr() as _;
+            VMMemoryDefinition::store_current_length(
+                self.vm_memory_definition.as_ptr(),
+                new_pages.bytes().0,
+            );
         }
 
         Ok(prev_pages)
@@ -139,28 +157,21 @@ impl WasmMmap {
 
     /// Grows the memory to at least a minimum size. If the memory is already big enough
     /// for the min size then this function does nothing
-    fn grow_at_least(&mut self, min_size: u64, conf: VMMemoryConfig) -> Result<(), MemoryError> {
+    fn grow_at_least(
+        &mut self,
+        min_size: u64,
+        conf: VMMemoryConfig,
+        may_move: bool,
+    ) -> Result<(), MemoryError> {
         let cur_size = self.size.bytes().0 as u64;
         if cur_size < min_size {
             let delta_bytes = min_size - cur_size;
             let delta = Pages::from_bytes_rounded_up(delta_bytes).map_err(|err| {
                 MemoryError::Generic(format!("could not represent {delta_bytes} in Pages: {err}"))
             })?;
-            self.grow(delta, conf)?;
+            self.grow(delta, conf, may_move)?;
         }
 
-        Ok(())
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.size = Pages::ZERO;
-        // update memory definition
-        unsafe {
-            let mut md_ptr = self.vm_memory_definition.as_ptr();
-            let md = md_ptr.as_mut();
-            md.current_length = 0;
-        }
         Ok(())
     }
 
@@ -338,6 +349,11 @@ impl VMOwnedMemory {
             })?;
 
             let minimum_pages = match style {
+                // A shared memory is used from other threads while it grows,
+                // so it must never move: reserve its maximum up front.
+                MemoryStyle::Dynamic { .. } if memory.shared => {
+                    memory.maximum.unwrap_or_else(Pages::max_value)
+                }
                 MemoryStyle::Dynamic { .. } => memory.minimum,
                 MemoryStyle::Static => {
                     let bound = MemoryStyle::static_bound();
@@ -397,7 +413,18 @@ impl VMOwnedMemory {
     }
 
     /// Converts this owned memory into shared memory
-    pub fn to_shared(self) -> VMSharedMemory {
+    ///
+    /// A shared memory can outlive any instance that uses it, so it always
+    /// owns its `VMMemoryDefinition`: a definition kept in an instance's
+    /// `VMContext` is copied out of it.
+    pub fn to_shared(mut self) -> VMSharedMemory {
+        if let MaybeInstanceOwned::Instance(definition) = self.mmap.vm_memory_definition {
+            // SAFETY: an instance-owned definition points to a valid
+            // location in VM memory while this memory exists.
+            let definition = unsafe { *definition.as_ptr() };
+            self.mmap.vm_memory_definition =
+                MaybeInstanceOwned::Host(Box::new(UnsafeCell::new(definition)));
+        }
         VMSharedMemory {
             mmap: Arc::new(RwLock::new(self.mmap)),
             config: self.config,
@@ -437,19 +464,13 @@ impl LinearMemory for VMOwnedMemory {
     /// Returns `None` if memory can't be grown by the specified amount
     /// of wasm pages.
     fn grow(&mut self, delta: Pages) -> Result<Pages, MemoryError> {
-        self.mmap.grow(delta, self.config.clone())
+        self.mmap.grow(delta, self.config.clone(), true)
     }
 
     /// Grows the memory to at least a minimum size. If the memory is already big enough
     /// for the min size then this function does nothing
     fn grow_at_least(&mut self, min_size: u64) -> Result<(), MemoryError> {
-        self.mmap.grow_at_least(min_size, self.config.clone())
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.mmap.reset()?;
-        Ok(())
+        self.mmap.grow_at_least(min_size, self.config.clone(), true)
     }
 
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
@@ -509,48 +530,46 @@ impl VMSharedMemory {
         Ok(VMOwnedMemory::new_with_file(memory, style, backing_file, memory_type)?.to_shared())
     }
 
-    /// Create a new linear memory instance with specified minimum and maximum number of wasm pages.
+    /// Create a new linear memory instance with specified minimum and maximum number of wasm pages,
+    /// to be used as a local memory of an instance.
     ///
-    /// This creates a `Memory` with metadata owned by a VM, pointed to by
-    /// `vm_memory_location`: this can be used to create a local memory.
+    /// Unlike [`VMOwnedMemory::from_definition`], the memory owns its
+    /// `VMMemoryDefinition` and does not write to `vm_memory_location`: a
+    /// shared memory can outlive the instance that defined it, so the instance
+    /// stores a pointer to [`LinearMemory::vmmemory`] in that slot instead, as
+    /// it does for an imported memory.
     ///
     /// # Safety
     /// - `vm_memory_location` must point to a valid location in VM memory.
     pub unsafe fn from_definition(
         memory: &MemoryType,
         style: &MemoryStyle,
-        vm_memory_location: NonNull<VMMemoryDefinition>,
+        _vm_memory_location: NonNull<VMMemoryDefinition>,
     ) -> Result<Self, MemoryError> {
-        unsafe {
-            Ok(VMOwnedMemory::from_definition(memory, style, vm_memory_location)?.to_shared())
-        }
+        Self::new(memory, style)
     }
 
     /// Create a new linear memory instance with specified minimum and maximum number of wasm pages
     /// that is backed by a file. When set to private the file will be remaining in memory and
     /// never flush to disk, when set to shared the memory will be flushed to disk.
     ///
-    /// This creates a `Memory` with metadata owned by a VM, pointed to by
-    /// `vm_memory_location`: this can be used to create a local memory.
+    /// Like [`Self::from_definition`], the memory owns its
+    /// `VMMemoryDefinition` and does not write to `vm_memory_location`.
     ///
     /// # Safety
     /// - `vm_memory_location` must point to a valid location in VM memory.
     pub unsafe fn from_definition_with_file(
         memory: &MemoryType,
         style: &MemoryStyle,
-        vm_memory_location: NonNull<VMMemoryDefinition>,
+        _vm_memory_location: NonNull<VMMemoryDefinition>,
         backing_file: Option<std::path::PathBuf>,
         memory_type: MmapType,
     ) -> Result<Self, MemoryError> {
         unsafe {
-            Ok(VMOwnedMemory::from_definition_with_file(
-                memory,
-                style,
-                vm_memory_location,
-                backing_file,
-                memory_type,
-            )?
-            .to_shared())
+            Ok(
+                VMOwnedMemory::new_internal(memory, style, None, backing_file, memory_type)?
+                    .to_shared(),
+            )
         }
     }
 
@@ -562,6 +581,51 @@ impl VMSharedMemory {
             config: self.config.clone(),
             conditions: ThreadConditions::new(),
         })
+    }
+
+    /// Waits on `address` while it holds `expected`, like
+    /// `memory.atomic.wait32` and `memory.atomic.wait64` do.
+    ///
+    /// The value is compared under the lock that `notify` takes, so a notify
+    /// that follows a store of a new value is never missed. Returns `0` when
+    /// woken, `1` when the value differs and `2` on timeout.
+    ///
+    /// The address is checked against the memory's bounds and the alignment
+    /// of `expected`.
+    pub fn wait(
+        &self,
+        address: u32,
+        expected: ExpectedValue,
+        timeout: Option<Duration>,
+    ) -> Result<u32, WaiterError> {
+        // `None` sleeps unconditionally; its address is checked as a 32-bit
+        // one.
+        let width: u64 = match expected {
+            ExpectedValue::None | ExpectedValue::U32(_) => 4,
+            ExpectedValue::U64(_) => 8,
+        };
+        let memory_base = {
+            let guard = self.mmap.read().unwrap();
+            let end = u64::from(address) + width;
+            if !u64::from(address).is_multiple_of(width) || end > guard.size.bytes().0 as u64 {
+                return Err(WaiterError::InvalidAddress);
+            }
+            // Like the waits of compiled code, this relies on a shared
+            // memory never moving: it reserves its maximum up front, and
+            // `grow` fails rather than move it.
+            guard.alloc.as_ptr() as *mut u8
+        };
+        let dst = NotifyLocation {
+            address,
+            memory_base,
+        };
+        // SAFETY: the address is aligned and in bounds, and the allocation is
+        // kept alive by `self` and never shrinks or moves.
+        unsafe {
+            self.conditions
+                .clone()
+                .do_wait(dst, expected, timeout, &Arc::new(Waiter::new()))
+        }
     }
 }
 
@@ -591,22 +655,16 @@ impl LinearMemory for VMSharedMemory {
     /// Returns `None` if memory can't be grown by the specified amount
     /// of wasm pages.
     fn grow(&mut self, delta: Pages) -> Result<Pages, MemoryError> {
+        // Other threads use the memory while it grows, so it never moves.
         let mut guard = self.mmap.write().unwrap();
-        guard.grow(delta, self.config.clone())
+        guard.grow(delta, self.config.clone(), false)
     }
 
     /// Grows the memory to at least a minimum size. If the memory is already big enough
     /// for the min size then this function does nothing
     fn grow_at_least(&mut self, min_size: u64) -> Result<(), MemoryError> {
         let mut guard = self.mmap.write().unwrap();
-        guard.grow_at_least(min_size, self.config.clone())
-    }
-
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        let mut guard = self.mmap.write().unwrap();
-        guard.reset()?;
-        Ok(())
+        guard.grow_at_least(min_size, self.config.clone(), false)
     }
 
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
@@ -637,12 +695,13 @@ impl LinearMemory for VMSharedMemory {
         dst: u32,
         expected: ExpectedValue,
         timeout: Option<Duration>,
+        waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
         let dst = NotifyLocation {
             address: dst,
             memory_base: self.mmap.read().unwrap().alloc.as_ptr() as *mut _,
         };
-        unsafe { self.conditions.do_wait(dst, expected, timeout) }
+        unsafe { self.conditions.do_wait(dst, expected, timeout, waiter) }
     }
 
     /// Notify waiters from the wait list. Return the number of waiters notified
@@ -702,12 +761,6 @@ impl LinearMemory for VMMemory {
         self.0.grow_at_least(min_size)
     }
 
-    /// Resets the memory down to a zero size
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        self.0.reset()?;
-        Ok(())
-    }
-
     /// Returns the memory style for this memory.
     fn style(&self) -> MemoryStyle {
         self.0.style()
@@ -743,8 +796,9 @@ impl LinearMemory for VMMemory {
         dst: u32,
         expected: ExpectedValue,
         timeout: Option<Duration>,
+        waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
-        unsafe { self.0.do_wait(dst, expected, timeout) }
+        unsafe { self.0.do_wait(dst, expected, timeout, waiter) }
     }
 
     /// Notify waiters from the wait list. Return the number of waiters notified
@@ -872,13 +926,6 @@ where
         })
     }
 
-    /// Resets the memory back to zero length
-    fn reset(&mut self) -> Result<(), MemoryError> {
-        Err(MemoryError::UnsupportedOperation {
-            message: "reset() is not supported".to_string(),
-        })
-    }
-
     /// Return a `VMMemoryDefinition` for exposing the memory to compiled wasm code.
     fn vmmemory(&self) -> NonNull<VMMemoryDefinition>;
 
@@ -891,9 +938,9 @@ where
     /// It should be the implementors responsibility to make sure this respects the spec
     unsafe fn initialize_with_data(&self, start: usize, data: &[u8]) -> Result<(), Trap> {
         unsafe {
-            let memory = self.vmmemory().as_ref();
+            let memory = VMMemoryDefinition::load(self.vmmemory());
 
-            initialize_memory_with_data(memory, start, data)
+            initialize_memory_with_data(&memory, start, data)
         }
     }
 
@@ -909,6 +956,10 @@ where
     /// Return 0 if the waiter has been notified, 1 if there was a value mismatch,
     /// or 2 if the timeout occurred.
     ///
+    /// `waiter` is fresh for this call. Another thread may call
+    /// [`Waiter::interrupt`] on it, which must end the wait with
+    /// [`WaiterError::Interrupted`].
+    ///
     /// # Safety
     /// the destination address must be a valid offset within this memory. It must also
     /// be properly aligned for the expected value type; either 4-byte aligned for
@@ -918,6 +969,7 @@ where
         _dst: u32,
         _expected: ExpectedValue,
         _timeout: Option<Duration>,
+        _waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
         Err(WaiterError::Unimplemented)
     }
@@ -932,5 +984,66 @@ where
     /// Will be [`None`] if the memory does not support atomics.
     fn thread_conditions(&self) -> Option<&ThreadConditions> {
         None
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LinearMemory, VMOwnedMemory, VMSharedMemory};
+    use wasmer_types::{MemoryStyle, MemoryType, Pages, WASM_PAGE_SIZE};
+
+    fn dynamic() -> MemoryStyle {
+        MemoryStyle::Dynamic {
+            offset_guard_size: WASM_PAGE_SIZE as u64,
+        }
+    }
+
+    fn base(memory: &dyn LinearMemory) -> *mut u8 {
+        unsafe { memory.vmmemory().as_ref().base }
+    }
+
+    // Other threads use a shared memory while it grows, so it reserves its
+    // maximum and grows in place, whatever its style.
+    #[test]
+    fn shared_memory_grows_in_place_up_to_its_maximum() {
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true);
+        let mut memory = VMSharedMemory::new(&ty, &dynamic()).unwrap();
+        let before = base(&memory);
+        assert_eq!(
+            memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),
+            Pages::ONE
+        );
+        assert_eq!(base(&memory), before);
+        assert_eq!(memory.size(), Pages::try_from_pages(4).unwrap());
+        assert_eq!(
+            unsafe { memory.vmmemory().as_ref().current_length },
+            4 * WASM_PAGE_SIZE
+        );
+        assert!(memory.grow(Pages::ONE).is_err());
+        assert_eq!(base(&memory), before);
+    }
+
+    // An unshared memory with a small reservation that becomes shared can't
+    // grow beyond it, rather than move.
+    #[test]
+    fn shared_memory_never_moves_beyond_its_reservation() {
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap().to_shared();
+        let before = base(&memory);
+        assert!(memory.grow(Pages::ONE).is_err());
+        assert_eq!(base(&memory), before);
+        assert_eq!(memory.size(), Pages::ONE);
+    }
+
+    // An unshared memory may still move to grow.
+    #[test]
+    fn owned_memory_moves_to_grow_beyond_its_reservation() {
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap();
+        assert_eq!(
+            memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),
+            Pages::ONE
+        );
+        assert_eq!(memory.size(), Pages::try_from_pages(4).unwrap());
     }
 }

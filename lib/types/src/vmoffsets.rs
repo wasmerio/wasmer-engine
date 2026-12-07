@@ -457,10 +457,8 @@ impl VMOffsets {
             .vmctx_stack_limit_begin
             .checked_add(4)
             .ok_or(ERR_MESSAGE)?;
-        self.size_of_vmctx = self
-            .vmctx_stack_limit_begin
-            .checked_add(4)
-            .ok_or(ERR_MESSAGE)?;
+        self.size_of_vmctx =
+            offset_by(self.vmctx_stack_limit_begin, 1, pointer_size + pointer_size)?;
 
         Ok(())
     }
@@ -488,6 +486,11 @@ impl VMOffsets {
     /// The offset of the `include_m0_param` field.
     pub const fn vmfunction_import_include_m0_param(&self) -> u8 {
         3 * self.pointer_size
+    }
+
+    /// The offset of the tail calling convention flag.
+    pub const fn vmfunction_import_uses_tail_call_conv(&self) -> u8 {
+        self.vmfunction_import_include_m0_param() + 1
     }
 
     /// Return the size of `VMFunctionImport`.
@@ -664,7 +667,7 @@ impl VMOffsets {
     /// The offset of the `vmctx` field.
     pub const fn vmcaller_checked_anyfunc_vmctx(&self) -> u8 {
         align(
-            self.vmcaller_checked_anyfunc_include_m0_param() as u32 + 1,
+            self.vmcaller_checked_anyfunc_uses_tail_call_conv() as u32 + 1,
             self.pointer_size as u32,
         ) as u8
     }
@@ -677,6 +680,11 @@ impl VMOffsets {
     /// The offset of the `include_m0_param` field.
     pub const fn vmcaller_checked_anyfunc_include_m0_param(&self) -> u8 {
         self.vmcaller_checked_anyfunc_signature_hash() + 8
+    }
+
+    /// The offset of the tail calling convention flag.
+    pub const fn vmcaller_checked_anyfunc_uses_tail_call_conv(&self) -> u8 {
+        self.vmcaller_checked_anyfunc_include_m0_param() + 1
     }
 
     /// Return the size of `VMCallerCheckedAnyfunc`.
@@ -775,6 +783,11 @@ impl VMOffsets {
         self.size_of_vmctx
     }
 
+    /// Offset of the pointer to the store's interrupt poll byte.
+    pub fn vmctx_interrupt_slot(&self) -> u32 {
+        self.vmctx_stack_limit_begin + self.pointer_size as u32
+    }
+
     /// Return the offset to `VMFunctionImport` index `index`.
     pub fn vmctx_vmfunction_import(&self, index: FunctionIndex) -> u32 {
         assert_lt!(index.as_u32(), self.num_imported_functions);
@@ -824,6 +837,12 @@ impl VMOffsets {
     /// Remember updating precompute upon changes
     pub fn vmctx_vmfunction_import_body(&self, index: FunctionIndex) -> u32 {
         self.vmctx_vmfunction_import(index) + u32::from(self.vmfunction_import_body())
+    }
+
+    /// Return the offset of an imported function's tail calling convention flag.
+    pub fn vmctx_vmfunction_import_uses_tail_call_conv(&self, index: FunctionIndex) -> u32 {
+        self.vmctx_vmfunction_import(index)
+            + u32::from(self.vmfunction_import_uses_tail_call_conv())
     }
 
     /// Return the offset to the `vmctx` field in `*const VMFunctionBody` index `index`.

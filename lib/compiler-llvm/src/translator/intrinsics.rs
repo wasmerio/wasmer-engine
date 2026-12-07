@@ -66,6 +66,35 @@ pub struct X86_64Intrinsics<'ctx> {
     pub cvttpd2udq128: FunctionValue<'ctx>,
 }
 
+/// Struct containing AArch64 NEON LLVM intrinsics.
+#[allow(dead_code)]
+pub struct AArch64Intrinsics<'ctx> {
+    pub tbl1_i8x16: FunctionValue<'ctx>,
+    pub sqrdmulh_i16x8: FunctionValue<'ctx>,
+    pub smull_i16x8: FunctionValue<'ctx>,
+    pub addp_i16x8: FunctionValue<'ctx>,
+    pub saddlp_i32x4: FunctionValue<'ctx>,
+    pub sdot_i32x4: FunctionValue<'ctx>,
+    pub fmin_f32x4: FunctionValue<'ctx>,
+    pub fmin_f64x2: FunctionValue<'ctx>,
+    pub fmax_f32x4: FunctionValue<'ctx>,
+    pub fmax_f64x2: FunctionValue<'ctx>,
+    pub fcvtzs_i32x4_f32x4: FunctionValue<'ctx>,
+    pub fcvtzu_i32x4_f32x4: FunctionValue<'ctx>,
+    pub fcvtzs_i64x2_f64x2: FunctionValue<'ctx>,
+    pub fcvtzu_i64x2_f64x2: FunctionValue<'ctx>,
+    pub sqxtn_i32x2: FunctionValue<'ctx>,
+    pub uqxtn_i32x2: FunctionValue<'ctx>,
+    pub sqxtn_i8x8: FunctionValue<'ctx>,
+    pub sqxtun_i8x8: FunctionValue<'ctx>,
+    pub sqxtn_i16x4: FunctionValue<'ctx>,
+    pub sqxtun_i16x4: FunctionValue<'ctx>,
+    pub fmin_f32: FunctionValue<'ctx>,
+    pub fmin_f64: FunctionValue<'ctx>,
+    pub fmax_f32: FunctionValue<'ctx>,
+    pub fmax_f64: FunctionValue<'ctx>,
+}
+
 /// Struct containing LLVM and VM intrinsics.
 #[allow(dead_code)]
 pub struct Intrinsics<'ctx> {
@@ -197,7 +226,6 @@ pub struct Intrinsics<'ctx> {
     pub f32_ty: FloatType<'ctx>,
     pub f64_ty: FloatType<'ctx>,
 
-    pub i1x128_ty: VectorType<'ctx>,
     pub i8x16_ty: VectorType<'ctx>,
     pub i16x8_ty: VectorType<'ctx>,
     pub i32x4_ty: VectorType<'ctx>,
@@ -209,6 +237,7 @@ pub struct Intrinsics<'ctx> {
     pub ptr_ty: PointerType<'ctx>,
 
     pub x86_64: X86_64Intrinsics<'ctx>,
+    pub aarch64: AArch64Intrinsics<'ctx>,
 
     pub anyfunc_ty: StructType<'ctx>,
 
@@ -328,7 +357,6 @@ impl<'ctx> Intrinsics<'ctx> {
 
         let i1x4_ty = i1_ty.vec_type(4);
         let i1x2_ty = i1_ty.vec_type(2);
-        let i1x128_ty = i1_ty.vec_type(128);
         let i8x16_ty = i8_ty.vec_type(16);
         let i16x8_ty = i16_ty.vec_type(8);
         let i32x4_ty = i32_ty.vec_type(4);
@@ -537,6 +565,22 @@ impl<'ctx> Intrinsics<'ctx> {
         let ret_i32x4_take_f64x2 = i32x4_ty.fn_type(&[f64x2_ty_basic_md], false);
         let ret_i32x4_take_f64x2_i32x4_i8 =
             i32x4_ty.fn_type(&[f64x2_ty_basic_md, i32x4_ty_basic_md, i8_ty.into()], false);
+
+        let i8x8_ty = i8_ty.vec_type(8);
+        let i32x2_ty = i32_ty.vec_type(2);
+        let i8x8_ty_basic_md: BasicMetadataTypeEnum = i8x8_ty.into();
+        let i64x2_ty_basic_md: BasicMetadataTypeEnum = i64x2_ty.into();
+        let ret_i16x8_take_i8x8_i8x8 =
+            i16x8_ty.fn_type(&[i8x8_ty_basic_md, i8x8_ty_basic_md], false);
+        let ret_i32x4_take_i16x8 = i32x4_ty.fn_type(&[i16x8_ty_basic_md], false);
+        let ret_i32x4_take_i32x4_i8x16_i8x16 = i32x4_ty.fn_type(
+            &[i32x4_ty_basic_md, i8x16_ty_basic_md, i8x16_ty_basic_md],
+            false,
+        );
+        let ret_i64x2_take_f64x2 = i64x2_ty.fn_type(&[f64x2_ty_basic_md], false);
+        let ret_i32x2_take_i64x2 = i32x2_ty.fn_type(&[i64x2_ty_basic_md], false);
+        let ret_i8x8_take_i16x8 = i8x8_ty.fn_type(&[i16x8_ty_basic_md], false);
+        let ret_i16x4_take_i32x4 = i16_ty.vec_type(4).fn_type(&[i32x4_ty_basic_md], false);
 
         let add_function_with_attrs =
             |name: &str, ty: FunctionType<'ctx>, linkage: Option<Linkage>| -> FunctionValue<'ctx> {
@@ -878,7 +922,6 @@ impl<'ctx> Intrinsics<'ctx> {
             f32_ty,
             f64_ty,
 
-            i1x128_ty,
             i8x16_ty,
             i16x8_ty,
             i32x4_ty,
@@ -1312,6 +1355,129 @@ impl<'ctx> Intrinsics<'ctx> {
 
             ptr_ty,
 
+            aarch64: AArch64Intrinsics {
+                tbl1_i8x16: add_function_with_attrs(
+                    "llvm.aarch64.neon.tbl1.v16i8",
+                    ret_i8x16_take_i8x16_i8x16,
+                    None,
+                ),
+                sqrdmulh_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqrdmulh.v8i16",
+                    ret_i16x8_take_i16x8_i16x8,
+                    None,
+                ),
+                smull_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.smull.v8i16",
+                    ret_i16x8_take_i8x8_i8x8,
+                    None,
+                ),
+                addp_i16x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.addp.v8i16",
+                    ret_i16x8_take_i16x8_i16x8,
+                    None,
+                ),
+                saddlp_i32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.saddlp.v4i32.v8i16",
+                    ret_i32x4_take_i16x8,
+                    None,
+                ),
+                sdot_i32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.sdot.v4i32.v16i8",
+                    ret_i32x4_take_i32x4_i8x16_i8x16,
+                    None,
+                ),
+                fmin_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.v4f32",
+                    ret_f32x4_take_f32x4_f32x4,
+                    None,
+                ),
+                fmin_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.v2f64",
+                    ret_f64x2_take_f64x2_f64x2,
+                    None,
+                ),
+                fmax_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.v4f32",
+                    ret_f32x4_take_f32x4_f32x4,
+                    None,
+                ),
+                fmax_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.v2f64",
+                    ret_f64x2_take_f64x2_f64x2,
+                    None,
+                ),
+                fcvtzs_i32x4_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzs.v4i32.v4f32",
+                    ret_i32x4_take_f32x4,
+                    None,
+                ),
+                fcvtzu_i32x4_f32x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzu.v4i32.v4f32",
+                    ret_i32x4_take_f32x4,
+                    None,
+                ),
+                fcvtzs_i64x2_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzs.v2i64.v2f64",
+                    ret_i64x2_take_f64x2,
+                    None,
+                ),
+                fcvtzu_i64x2_f64x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.fcvtzu.v2i64.v2f64",
+                    ret_i64x2_take_f64x2,
+                    None,
+                ),
+                sqxtn_i32x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtn.v2i32",
+                    ret_i32x2_take_i64x2,
+                    None,
+                ),
+                uqxtn_i32x2: add_function_with_attrs(
+                    "llvm.aarch64.neon.uqxtn.v2i32",
+                    ret_i32x2_take_i64x2,
+                    None,
+                ),
+                sqxtn_i8x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtn.v8i8",
+                    ret_i8x8_take_i16x8,
+                    None,
+                ),
+                sqxtun_i8x8: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtun.v8i8",
+                    ret_i8x8_take_i16x8,
+                    None,
+                ),
+                sqxtn_i16x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtn.v4i16",
+                    ret_i16x4_take_i32x4,
+                    None,
+                ),
+                sqxtun_i16x4: add_function_with_attrs(
+                    "llvm.aarch64.neon.sqxtun.v4i16",
+                    ret_i16x4_take_i32x4,
+                    None,
+                ),
+                fmin_f32: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.f32",
+                    ret_f32_take_f32_f32,
+                    None,
+                ),
+                fmin_f64: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmin.f64",
+                    ret_f64_take_f64_f64,
+                    None,
+                ),
+                fmax_f32: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.f32",
+                    ret_f32_take_f32_f32,
+                    None,
+                ),
+                fmax_f64: add_function_with_attrs(
+                    "llvm.aarch64.neon.fmax.f64",
+                    ret_f64_take_f64_f64,
+                    None,
+                ),
+            },
+
             x86_64: X86_64Intrinsics {
                 pshufb128: add_function_with_attrs(
                     "llvm.x86.ssse3.pshuf.b.128",
@@ -1494,49 +1660,60 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
         match cached_memories.get(&index) {
             Some(r) => Ok(*r),
             None => {
-                let memory_definition_ptr =
-                    if let Some(local_memory_index) = wasm_module.local_memory_index(index) {
-                        let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
-                        let offset = intrinsics.i32_ty.const_int(offset.into(), false);
-                        unsafe {
-                            err!(cache_builder.build_gep(
-                                intrinsics.i8_ty,
-                                ctx_ptr_value,
-                                &[offset],
-                                ""
-                            ))
-                        }
-                    } else {
-                        let offset = offsets.vmctx_vmmemory_import(index);
-                        let offset = intrinsics.i32_ty.const_int(offset.into(), false);
-                        let memory_definition_ptr_ptr = unsafe {
-                            err!(cache_builder.build_gep(
-                                intrinsics.i8_ty,
-                                ctx_ptr_value,
-                                &[offset],
-                                ""
-                            ))
-                        };
-                        let memory_definition_ptr_ptr = err!(cache_builder.build_bit_cast(
-                            memory_definition_ptr_ptr,
-                            intrinsics.ptr_ty,
-                            "",
-                        ))
-                        .into_pointer_value();
-                        let memory_definition_ptr = err!(cache_builder.build_load(
-                            intrinsics.ptr_ty,
-                            memory_definition_ptr_ptr,
+                // The definition of a local memory is stored inline in the
+                // vmctx, unless it is shared: a shared memory owns its
+                // definition so that it can outlive the instance, and its
+                // slot holds a pointer to it, like an imported memory.
+                let local_memory_index = wasm_module.local_memory_index(index);
+                let inline_memory_index =
+                    local_memory_index.filter(|_| !wasm_module.memories[index].shared);
+                let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
+                    let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
+                    let offset = intrinsics.i32_ty.const_int(offset.into(), false);
+                    unsafe {
+                        err!(cache_builder.build_gep(
+                            intrinsics.i8_ty,
+                            ctx_ptr_value,
+                            &[offset],
                             ""
                         ))
-                        .into_pointer_value();
-                        tbaa_label(
-                            module,
-                            intrinsics,
-                            format!("memory {} definition", index.as_u32()),
-                            memory_definition_ptr.as_instruction_value().unwrap(),
-                        );
-                        memory_definition_ptr
+                    }
+                } else {
+                    let offset = match local_memory_index {
+                        Some(local_memory_index) => {
+                            offsets.vmctx_vmmemory_definition(local_memory_index)
+                        }
+                        None => offsets.vmctx_vmmemory_import(index),
                     };
+                    let offset = intrinsics.i32_ty.const_int(offset.into(), false);
+                    let memory_definition_ptr_ptr = unsafe {
+                        err!(cache_builder.build_gep(
+                            intrinsics.i8_ty,
+                            ctx_ptr_value,
+                            &[offset],
+                            ""
+                        ))
+                    };
+                    let memory_definition_ptr_ptr = err!(cache_builder.build_bit_cast(
+                        memory_definition_ptr_ptr,
+                        intrinsics.ptr_ty,
+                        "",
+                    ))
+                    .into_pointer_value();
+                    let memory_definition_ptr = err!(cache_builder.build_load(
+                        intrinsics.ptr_ty,
+                        memory_definition_ptr_ptr,
+                        ""
+                    ))
+                    .into_pointer_value();
+                    tbaa_label(
+                        module,
+                        intrinsics,
+                        format!("memory {} definition", index.as_u32()),
+                        memory_definition_ptr.as_instruction_value().unwrap(),
+                    );
+                    memory_definition_ptr
+                };
                 let memory_definition_ptr = err!(cache_builder.build_bit_cast(
                     memory_definition_ptr,
                     intrinsics.ptr_ty,

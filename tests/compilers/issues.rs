@@ -883,45 +883,6 @@ fn compiler_debug_dir_test(mut config: crate::Config) {
 }
 
 #[compiler_test(issues)]
-fn issue_5795_memory_reset_size(mut config: crate::Config) {
-    // TODO: V8 appears to handle this differently
-    if config.compiler == crate::Compiler::V8 {
-        return;
-    }
-
-    let wasm_bytes = wat2wasm(
-        r#"
-(module
-   (memory (export "memory") 1 65536)
-   (func (export "mem_size") (result i32)
-       memory.size)
-   (func (export "grow") (param i32) (result i32)
-       local.get 0
-       memory.grow))
-"#
-        .as_bytes(),
-    )
-    .expect("wat2wasm must succeed");
-
-    let mut store = config.store();
-    let module = Module::new(&store, wasm_bytes).unwrap();
-    let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
-    let memory = instance.exports.get_memory("memory").unwrap();
-
-    let _ = memory
-        .grow(&mut store, Pages::try_from_pages(999).unwrap())
-        .unwrap();
-    memory.reset(&mut store);
-
-    assert_eq!(memory.size(&store).bytes().0, 0);
-    assert_eq!(memory.view(&store).size(), Pages::ZERO);
-
-    assert_eq!(memory.grow(&mut store, Pages::ONE).unwrap(), Pages::ZERO);
-
-    assert_eq!(memory.view(&store).size(), Pages::ONE);
-}
-
-#[compiler_test(issues)]
 fn issue_exnref_global(mut config: crate::Config) {
     if config.compiler == crate::Compiler::Singlepass {
         return;
@@ -1248,16 +1209,15 @@ fn issue_4169_funcref_externref_import(mut config: crate::Config) -> Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "cranelift"))]
 #[compiler_test(issues)]
 fn issue_return_call_import(mut config: crate::Config) -> Result<()> {
-    if config.compiler != crate::Compiler::LLVM {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::LLVM | crate::Compiler::Cranelift
+    ) {
         return Ok(());
     }
-
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
 
     let mut store = config.store();
     let wasm_bytes = wat2wasm(
@@ -1291,6 +1251,62 @@ fn issue_return_call_import(mut config: crate::Config) -> Result<()> {
     Ok(())
 }
 
+#[compiler_test(issues)]
+fn issue_return_call_with_extra_stack_args(mut config: crate::Config) -> Result<()> {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::Cranelift | crate::Compiler::LLVM
+    ) {
+        return Ok(());
+    }
+
+    let mut features = wasmer_engine::sys::Features::default();
+    features.tail_call(true).exceptions(true);
+    config.set_features(features);
+    let mut store = config.store();
+    let wasm_bytes = wat2wasm(
+        br#"
+        (module
+            (tag $error (param i32))
+            (func $throw
+                i32.const 42
+                throw $error)
+            (func $target
+                (param i64 i64 i64 i64 i64 i64 i64 i64
+                       i64 i64 i64 i64 i64 i64 i64 i64)
+                (result i32)
+                i32.const 7)
+            (func $bridge (param $fail i32) (result i32)
+                local.get $fail
+                if
+                    call $throw
+                end
+                i64.const 0 i64.const 0 i64.const 0 i64.const 0
+                i64.const 0 i64.const 0 i64.const 0 i64.const 0
+                i64.const 0 i64.const 0 i64.const 0 i64.const 0
+                i64.const 0 i64.const 0 i64.const 0 i64.const 0
+                return_call $target)
+            (func (export "run") (param $fail i32) (result i32)
+                (block $caught (result i32)
+                    (try_table (result i32) (catch $error $caught)
+                        local.get $fail
+                        call $bridge))))
+        "#,
+    )?;
+
+    let module = Module::new(&store, wasm_bytes)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let run: TypedFunction<i32, i32> = instance.exports.get_typed_function(&store, "run")?;
+    assert_eq!(run.call(&mut store, 0).context("normal tail-call path")?, 7);
+    // Unwind through $bridge before its tail call removes the frame. Its extra
+    // stack-argument area cannot be described by frame-mode compact unwind.
+    assert_eq!(
+        run.call(&mut store, 1).context("exception-unwind path")?,
+        42
+    );
+    Ok(())
+}
+
 #[cfg(feature = "llvm")]
 #[compiler_test(issues)]
 fn issue_return_call_import_without_m0(mut config: crate::Config) -> Result<()> {
@@ -1298,9 +1314,6 @@ fn issue_return_call_import_without_m0(mut config: crate::Config) -> Result<()> 
         return Ok(());
     }
 
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
     let mut store = config.store();
 
     let provider = Module::new(
@@ -1349,16 +1362,15 @@ fn issue_return_call_import_without_m0(mut config: crate::Config) -> Result<()> 
     Ok(())
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "cranelift"))]
 #[compiler_test(issues)]
 fn issue_return_call_indirect_mixed_local_import(mut config: crate::Config) -> Result<()> {
-    if config.compiler != crate::Compiler::LLVM {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::LLVM | crate::Compiler::Cranelift
+    ) {
         return Ok(());
     }
-
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
 
     let mut store = config.store();
     let wasm_bytes = wat2wasm(
@@ -1406,16 +1418,15 @@ fn issue_return_call_indirect_mixed_local_import(mut config: crate::Config) -> R
     Ok(())
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "cranelift"))]
 #[compiler_test(issues)]
 fn issue_return_call_sret_multivalue(mut config: crate::Config) -> Result<()> {
-    if config.compiler != crate::Compiler::LLVM {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::LLVM | crate::Compiler::Cranelift
+    ) {
         return Ok(());
     }
-
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
 
     let mut store = config.store();
     let wasm_bytes = wat2wasm(
@@ -1444,19 +1455,18 @@ fn issue_return_call_sret_multivalue(mut config: crate::Config) -> Result<()> {
     Ok(())
 }
 
-#[cfg(feature = "llvm")]
+#[cfg(any(feature = "llvm", feature = "cranelift"))]
 #[compiler_test(issues)]
 fn issue_return_call_indirect_import(mut config: crate::Config) -> Result<()> {
     // Reproducer for LLVM `musttail` selection based only on wasm signatures:
     // the caller has static memory and therefore an `m0` parameter, but the
     // imported target does not.
-    if config.compiler != crate::Compiler::LLVM {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::LLVM | crate::Compiler::Cranelift
+    ) {
         return Ok(());
     }
-
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
 
     let mut store = config.store();
     let wasm_bytes = wat2wasm(
@@ -2304,9 +2314,7 @@ fn indirect_call_runtime_m0_abi(mut config: crate::Config) -> Result<()> {
     if config.compiler != crate::Compiler::LLVM {
         return Ok(());
     }
-    let mut features = wasmer_engine::sys::Features::new();
-    features.tail_call(true);
-    config.set_features(features);
+
     let mut store = config.store();
 
     let provider = Module::new(

@@ -1,5 +1,4 @@
 use crate::backend::sys::engine::NativeEngineExt;
-#[cfg(feature = "experimental-host-interrupt")]
 use crate::backend::sys::vm::{Trap, TrapCode, interrupt_registry};
 use crate::{
     CallWrapper, FromToNativeWasmType, NativeWasmTypeInto, RuntimeError, StoreContext,
@@ -8,6 +7,44 @@ use crate::{
     store::{AsStoreMut, AsStoreRef},
 };
 use wasmer_types::RawValue;
+use wasmer_vm::VMCallerCheckedAnyfunc;
+
+/// Enters `anyfunc` once through its call trampoline, with the store
+/// installed as the one executing on this thread. The trampoline reads the
+/// arguments from `args_rets` and writes the results over them.
+///
+/// # Safety
+///
+/// `anyfunc` must point to a live record, and `args_rets` must hold its
+/// arguments and have room for its results.
+#[inline(always)]
+unsafe fn enter_trampoline(
+    store: &mut impl AsStoreMut,
+    anyfunc: *const VMCallerCheckedAnyfunc,
+    args_rets: *mut RawValue,
+) -> Result<(), RuntimeError> {
+    // Installed only while Wasm runs: a wrapper holds the store between
+    // entries, so it must not be lendable then.
+    let store_entry = unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
+    let _store_install_guard = unsafe { store_entry.install() };
+    let storeref = store.as_store_ref();
+    let config = storeref.engine().tunables().vmconfig();
+    // Fields are read in place rather than from a copy: a copy stores the
+    // record in pieces that the loads of its fields would then have to
+    // reassemble, which the CPU does not forward from its store buffer.
+    let anyfunc = unsafe { &*anyfunc };
+    unsafe {
+        wasmer_vm::wasmer_call_trampoline(
+            storeref.signal_handler(),
+            config,
+            anyfunc.vmctx,
+            anyfunc.call_trampoline,
+            anyfunc.func_ptr,
+            args_rets.cast(),
+        )
+    }
+    .map_err(RuntimeError::from)
+}
 
 macro_rules! impl_native_traits {
     (  $( $x:ident ),* ) => {
@@ -27,14 +64,13 @@ macro_rules! impl_native_traits {
             #[allow(unused_mut)]
             #[allow(clippy::too_many_arguments)]
             pub(crate) fn call_wrapped_sys(&self, store: &mut impl AsStoreMut, wrapper: Option<&mut dyn CallWrapper>, $( $x: $x, )* ) -> Result<Rets, RuntimeError> {
-                let anyfunc = unsafe {
-                    *self.func.as_sys()
-                        .handle
-                        .get(store.as_store_ref().objects().as_sys())
-                        .anyfunc
-                        .as_ptr()
-                        .as_ref()
-                };
+                let anyfunc_ptr = self.func.as_sys()
+                    .handle
+                    .get(store.as_store_ref().objects().as_sys())
+                    .anyfunc
+                    .as_ptr()
+                    .as_ptr()
+                    .cast_const();
                 // Ensure all parameters come from the same context.
                 if $(!FromToNativeWasmType::is_from_store(&$x, store) ||)* false {
                     return Err(RuntimeError::new(
@@ -61,43 +97,30 @@ macro_rules! impl_native_traits {
                     rets_list.as_mut()
                 };
 
-                #[cfg(feature = "experimental-host-interrupt")]
-                let interrupt_guard = match interrupt_registry::install(store.objects_mut().id()) {
+                let interrupt_guard = match interrupt_registry::install(store.as_store_ref().objects().as_sys()) {
                     Ok(x) => x,
                     Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                         return Err(Trap::lib(TrapCode::HostInterrupt).into());
                     }
                 };
 
-                // The trampoline writes the results over the arguments, so a
-                // wrapper that enters again gets them restored first.
-                let original_args = wrapper.is_some().then(|| args_rets.to_vec());
-
-                let r = call_wrapped(store, wrapper, |store| {
-                    if let Some(original_args) = &original_args {
-                        args_rets.copy_from_slice(original_args);
+                // Without a wrapper, the entry is inlined here rather than
+                // made through a closure that `call_wrapped` would keep out
+                // of line, with a frame of its own.
+                let r = match wrapper {
+                    None => unsafe { enter_trampoline(store, anyfunc_ptr, args_rets.as_mut_ptr()) },
+                    Some(wrapper) => {
+                        // The trampoline writes the results over the
+                        // arguments, so a wrapper that enters again gets them
+                        // restored first.
+                        let original_args = args_rets.to_vec();
+                        call_wrapped(store, Some(wrapper), |store| {
+                            args_rets.copy_from_slice(&original_args);
+                            unsafe { enter_trampoline(store, anyfunc_ptr, args_rets.as_mut_ptr()) }
+                        })
                     }
-                    // Installed only while Wasm runs: the wrapper holds the
-                    // store between entries, so it must not be lendable then.
-                    let store_entry =
-                        unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
-                    let _store_install_guard = unsafe { store_entry.install() };
-                    let storeref = store.as_store_ref();
-                    let config = storeref.engine().tunables().vmconfig();
-                    unsafe {
-                        wasmer_vm::wasmer_call_trampoline(
-                            storeref.signal_handler(),
-                            config,
-                            anyfunc.vmctx,
-                            anyfunc.call_trampoline,
-                            anyfunc.func_ptr,
-                            args_rets.as_mut_ptr() as *mut u8,
-                        )
-                    }
-                    .map_err(RuntimeError::from)
-                });
+                };
 
-                #[cfg(feature = "experimental-host-interrupt")]
                 drop(interrupt_guard);
 
                 r?;
@@ -115,30 +138,18 @@ macro_rules! impl_native_traits {
                     }
                 }
                 Ok(unsafe { Rets::from_array(store, rets_list_array) })
-                // TODO: When the Host ABI and Wasm ABI are the same, we could do this instead:
-                // but we can't currently detect whether that's safe.
-                //
-                // let results = unsafe {
-                //     wasmer_vm::catch_traps_with_result(self.vmctx, || {
-                //         let f = std::mem::transmute::<_, unsafe extern "C" fn( *mut VMContext, $( $x, )*) -> Rets::CStruct>(self.address());
-                //         // We always pass the vmctx
-                //         f( self.vmctx, $( $x, )* )
-                //     }).map_err(RuntimeError::from_trap)?
-                // };
-                // Ok(Rets::from_c_struct(results))
             }
 
             /// See [`TypedFunction::call_raw`], which checks the number of
             /// arguments.
             pub(crate) unsafe fn call_raw_sys(&self, store: &mut impl AsStoreMut, mut params_list: Vec<RawValue> ) -> Result<Rets, RuntimeError> {
-                let anyfunc = unsafe {
-                    *self.func.as_sys()
-                        .handle
-                        .get(store.as_store_ref().objects().as_sys())
-                        .anyfunc
-                        .as_ptr()
-                        .as_ref()
-                };
+                let anyfunc_ptr = self.func.as_sys()
+                    .handle
+                    .get(store.as_store_ref().objects().as_sys())
+                    .anyfunc
+                    .as_ptr()
+                    .as_ptr()
+                    .cast_const();
                 // TODO: when `const fn` related features mature more, we can declare a single array
                 // of the correct size here.
                 let mut rets_list_array = Rets::empty_array();
@@ -155,37 +166,15 @@ macro_rules! impl_native_traits {
                     rets_list.as_mut()
                 };
 
-                #[cfg(feature = "experimental-host-interrupt")]
-                let interrupt_guard = match interrupt_registry::install(store.objects_mut().id()) {
+                let interrupt_guard = match interrupt_registry::install(store.as_store_ref().objects().as_sys()) {
                     Ok(x) => x,
                     Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                         return Err(Trap::lib(TrapCode::HostInterrupt).into());
                     }
                 };
 
-                // Install the store into the store context
-                let store_entry =
-                    unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
-                let store_install_guard = unsafe { store_entry.install() };
+                let r = unsafe { enter_trampoline(store, anyfunc_ptr, args_rets.as_mut_ptr()) };
 
-                let r = call_wrapped(store, None, |store| {
-                    let storeref = store.as_store_ref();
-                    let config = storeref.engine().tunables().vmconfig();
-                    unsafe {
-                        wasmer_vm::wasmer_call_trampoline(
-                            storeref.signal_handler(),
-                            config,
-                            anyfunc.vmctx,
-                            anyfunc.call_trampoline,
-                            anyfunc.func_ptr,
-                            args_rets.as_mut_ptr() as *mut u8,
-                        )
-                    }
-                    .map_err(RuntimeError::from)
-                });
-
-                drop(store_install_guard);
-                #[cfg(feature = "experimental-host-interrupt")]
                 drop(interrupt_guard);
 
                 r?;
@@ -203,17 +192,6 @@ macro_rules! impl_native_traits {
                     }
                 }
                 Ok(unsafe { Rets::from_array(store, rets_list_array) })
-                // TODO: When the Host ABI and Wasm ABI are the same, we could do this instead:
-                // but we can't currently detect whether that's safe.
-                //
-                // let results = unsafe {
-                //     wasmer_vm::catch_traps_with_result(self.vmctx, || {
-                //         let f = std::mem::transmute::<_, unsafe extern "C" fn( *mut VMContext, $( $x, )*) -> Rets::CStruct>(self.address());
-                //         // We always pass the vmctx
-                //         f( self.vmctx, $( $x, )* )
-                //     }).map_err(RuntimeError::from_trap)?
-                // };
-                // Ok(Rets::from_c_struct(results))
             }
         }
     };

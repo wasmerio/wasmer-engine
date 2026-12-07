@@ -49,6 +49,7 @@ pub enum CpuFeature {
     FMA,
     // ARM features
     NEON,
+    DOTPROD,
 }
 
 impl CpuFeature {
@@ -113,6 +114,9 @@ impl CpuFeature {
         if std::arch::is_aarch64_feature_detected!("neon") {
             features.insert(Self::NEON);
         }
+        if std::arch::is_aarch64_feature_detected!("dotprod") {
+            features.insert(Self::DOTPROD);
+        }
 
         features
     }
@@ -158,6 +162,7 @@ impl FromStr for CpuFeature {
             "avx512f" => Ok(Self::AVX512F),
             "lzcnt" => Ok(Self::LZCNT),
             "neon" => Ok(Self::NEON),
+            "dotprod" => Ok(Self::DOTPROD),
             _ => Err(ParseCpuFeatureError::Missing(s.to_string())),
         }
     }
@@ -185,6 +190,7 @@ impl std::fmt::Display for CpuFeature {
                 Self::AVX512F => "avx512f",
                 Self::LZCNT => "lzcnt",
                 Self::NEON => "neon",
+                Self::DOTPROD => "dotprod",
             }
         )
     }

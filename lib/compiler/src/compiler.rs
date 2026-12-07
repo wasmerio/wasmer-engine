@@ -11,7 +11,7 @@ use crate::elf::CompileOutput;
 use crate::misc::{CompiledFunctionExt, CompiledKind};
 use crate::progress::ProgressContext;
 use crate::types::{function::Compilation, module::CompileModuleInfo};
-use crate::{EH_FRAME_SECTION_NAME, get_object_for_target};
+use crate::{ELF_EH_FRAME_SECTION_NAME, get_object_for_target};
 use crate::{
     FunctionBodyData, ModuleTranslationState, WASMER_FUNCTION_OFFSETS_SECTION_NAME,
     WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME, translator::ModuleMiddleware,
@@ -86,6 +86,8 @@ pub enum DeterministicIdComponent {
     EnableM0,
     #[strum(serialize = "unaligned_mem")]
     ExperimentalUnalignedMemoryAccesses,
+    #[strum(serialize = "host_interrupts")]
+    HostInterrupts,
 }
 
 /// The compiler configuration options.
@@ -151,6 +153,12 @@ pub trait CompilerConfig {
         // in case they create an IR that they can verify.
     }
 
+    /// Control emission of host interrupt polls at function entry and loop headers.
+    ///
+    /// Disabled by default on the built-in compilers. Disabled polls also avoid
+    /// mapping the store's poll page for modules compiled with this setting.
+    fn enable_host_interrupts(&mut self, _enable: bool) {}
+
     /// Gets the custom compiler config
     fn compiler(self: Box<Self>) -> Box<dyn Compiler>;
 
@@ -195,6 +203,9 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// adds the compiler's middlewares.
     fn deterministic_id(&self) -> String;
 
+    /// Whether this compiler is configured to emit host interrupt polls.
+    fn host_interrupts_enabled(&self) -> bool;
+
     /// Validates a module.
     ///
     /// It returns the a successful Result in case is valid, `CompileError` in case is not.
@@ -229,6 +240,10 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 
     /// Compiles a parsed module.
     ///
+    /// The caller initializes `compile_info.host_interrupts` from
+    /// [`Compiler::host_interrupts_enabled`]. The compiler uses that value to
+    /// decide whether to emit polls and must preserve it in the artifact.
+    ///
     /// Updates compilation metadata and returns the compiled native container
     /// or a [`CompileError`].
     fn compile_module(
@@ -246,6 +261,11 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 
     /// For the LLVM compiler, whether functions pass the first memory as a hidden first argument.
     fn m0_pass_param_enabled(&self, _memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>) -> bool {
+        false
+    }
+
+    /// Whether local function entry points use Cranelift's tail calling convention.
+    fn uses_tail_call_conv(&self) -> bool {
         false
     }
 
@@ -454,13 +474,31 @@ fn emit_wasmer_meta_object(
         };
     }
 
-    // Emit zero sentinel for the .eh_frame section.
+    // The version of the ABI between compiled code and the runtime, checked
+    // when the artifact is loaded.
     let section_id = obj.add_section(
-        obj.segment_name(StandardSegment::Debug).to_vec(),
-        EH_FRAME_SECTION_NAME.to_vec(),
-        SectionKind::Other,
+        obj.segment_name(StandardSegment::Data).to_vec(),
+        crate::WASMER_ARTIFACT_VERSION_SECTION_NAME.to_vec(),
+        SectionKind::ReadOnlyData,
     );
-    obj.append_section_data(section_id, &0u64.to_ne_bytes(), 4);
+    obj.append_section_data(section_id, &wasmer_types::ARTIFACT_VERSION.to_le_bytes(), 4);
+    if obj.format() == object::BinaryFormat::Elf {
+        obj.section_mut(section_id).flags = SectionFlags::Elf {
+            sh_type: elf::SHT_PROGBITS,
+            sh_flags: elf::SHF_GNU_RETAIN,
+        };
+    }
+
+    // ELF/libgcc registration requires a zero sentinel. Mach-O/libunwind
+    // registers individual FDEs from __TEXT,__eh_frame instead.
+    if obj.format() == object::BinaryFormat::Elf {
+        let section_id = obj.add_section(
+            obj.segment_name(StandardSegment::Debug).to_vec(),
+            ELF_EH_FRAME_SECTION_NAME.to_vec(),
+            SectionKind::Other,
+        );
+        obj.append_section_data(section_id, &0u64.to_ne_bytes(), 4);
+    }
 
     // Emit offsets of the functions
     let section_id = obj.add_section(

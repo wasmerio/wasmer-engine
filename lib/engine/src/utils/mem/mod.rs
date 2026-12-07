@@ -356,17 +356,17 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
     /// Reads this `WasmSlice` into a `BytesMut`
     #[inline]
     pub fn read_to_bytes(self) -> Result<bytes::BytesMut, MemoryAccessError> {
-        let len = self.len.try_into().expect("WasmSlice length overflow");
-        let mut ret = bytes::BytesMut::with_capacity(len);
+        let len: usize = self.len.try_into().expect("WasmSlice length overflow");
+        let byte_len = len
+            .checked_mul(mem::size_of::<T>())
+            .expect("WasmSlice length overflow");
+        let mut ret = bytes::BytesMut::with_capacity(byte_len);
         let bytes = unsafe {
-            slice::from_raw_parts_mut(
-                ret.as_mut_ptr() as *mut MaybeUninit<u8>,
-                len * mem::size_of::<T>(),
-            )
+            slice::from_raw_parts_mut(ret.as_mut_ptr() as *mut MaybeUninit<u8>, byte_len)
         };
         self.buffer.read_uninit(self.offset, bytes)?;
         unsafe {
-            ret.set_len(len);
+            ret.set_len(byte_len);
         }
         Ok(ret)
     }

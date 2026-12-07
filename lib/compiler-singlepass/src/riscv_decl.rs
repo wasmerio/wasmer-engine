@@ -1,6 +1,6 @@
 //! RISC-V structures.
 
-use crate::location::{CombinedRegister, Reg as AbstractReg};
+use crate::{location::Reg as AbstractReg, machine::Machine, machine_riscv::MachineRiscv};
 use std::slice::Iter;
 use wasmer_types::{CompileError, Type};
 
@@ -364,15 +364,6 @@ pub enum RiscvRegister {
     FPR(FPR),
 }
 
-impl CombinedRegister for RiscvRegister {
-    fn from_gpr(x: u16) -> Self {
-        RiscvRegister::GPR(GPR::from_index(x as usize).unwrap())
-    }
-    fn from_simd(x: u16) -> Self {
-        RiscvRegister::FPR(FPR::from_index(x as usize).unwrap())
-    }
-}
-
 /// Allocator for function argument registers according to the RISC-V ABI.
 #[derive(Default)]
 pub struct ArgumentRegisterAllocator {
@@ -382,33 +373,11 @@ pub struct ArgumentRegisterAllocator {
 
 impl ArgumentRegisterAllocator {
     /// Allocates a register for argument type `ty`. Returns `None` if no register is available.
-    #[allow(dead_code)]
     pub fn next(&mut self, ty: Type) -> Result<Option<RiscvRegister>, CompileError> {
         let ret = {
-            static GPR_SEQ: &[GPR] = &[
-                GPR::X10,
-                GPR::X11,
-                GPR::X12,
-                GPR::X13,
-                GPR::X14,
-                GPR::X15,
-                GPR::X16,
-                GPR::X17,
-            ];
-            static FPR_SEQ: &[FPR] = &[
-                FPR::F10,
-                FPR::F11,
-                FPR::F12,
-                FPR::F13,
-                FPR::F14,
-                FPR::F15,
-                FPR::F16,
-                FPR::F17,
-            ];
             match ty {
                 Type::I32 | Type::I64 | Type::FuncRef | Type::ExternRef => {
-                    if self.n_gprs < GPR_SEQ.len() {
-                        let gpr = GPR_SEQ[self.n_gprs];
+                    if let Some(&gpr) = MachineRiscv::PARAM_GPRS.get(self.n_gprs) {
                         self.n_gprs += 1;
                         Some(RiscvRegister::GPR(gpr))
                     } else {
@@ -416,12 +385,11 @@ impl ArgumentRegisterAllocator {
                     }
                 }
                 Type::F32 | Type::F64 => {
-                    if self.n_fprs < FPR_SEQ.len() {
-                        let neon = FPR_SEQ[self.n_fprs];
+                    if let Some(&fpr) = MachineRiscv::PARAM_SIMDS.get(self.n_fprs) {
                         self.n_fprs += 1;
-                        Some(RiscvRegister::FPR(neon))
+                        Some(RiscvRegister::FPR(fpr))
                     } else {
-                        None
+                        self.next(Type::I64)?
                     }
                 }
                 _ => {

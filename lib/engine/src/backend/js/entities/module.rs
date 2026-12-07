@@ -399,6 +399,36 @@ impl Module {
         }
     }
 
+    /// Calls `f` with the name and type of each export, in the order and with
+    /// the types of [`Self::exports`]; without copying them when this
+    /// module's types were parsed.
+    pub(crate) fn for_each_export_type(&self, f: &mut dyn FnMut(&str, &ExternType)) {
+        if let (Some(info), Some(hints)) = (self.parsed_info(), &self.type_hints) {
+            for (name, ty) in info.exports.keys().zip(&hints.exports) {
+                f(name, ty);
+            }
+        } else {
+            for export in self.exports() {
+                f(export.name(), export.ty());
+            }
+        }
+    }
+
+    /// What the exports of `instance`, an instance of this module, are, in
+    /// the order of [`Self::exports`], with every function among them
+    /// annotated with its type (see `VMFunction::type_from_js`): in one call,
+    /// as an instance can export thousands of functions.
+    pub(crate) fn export_values(&self, instance: &WebAssembly::Instance) -> js_sys::Array {
+        use crate::js::vm::VMFunction;
+
+        let (module, exports) = (self.local_module(), instance.exports());
+        if let Some(values) = VMFunction::export_values(&module, &exports) {
+            return values;
+        }
+        VMFunction::set_export_types(&module, |f| self.for_each_export_type(f));
+        VMFunction::export_values(&module, &exports).expect("the export types were just set")
+    }
+
     pub fn name(&self) -> Option<&str> {
         self.name.as_ref().map(|s| s.as_ref())
     }
@@ -576,6 +606,8 @@ impl Module {
             }
         }
         self.type_hints = Some(type_hints);
+        // `export_values` would annotate functions with the former types.
+        crate::js::vm::VMFunction::forget_export_types(&self.local_module());
         Ok(())
     }
 

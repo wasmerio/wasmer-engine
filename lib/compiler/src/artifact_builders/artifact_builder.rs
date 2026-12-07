@@ -85,6 +85,7 @@ impl ArtifactBuild {
         }
 
         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
+        module.uses_tail_call_conv = compiler.uses_tail_call_conv();
         module.hash = Some(ModuleHash::new(data));
         let cpu_features = compiler.get_cpu_features_used(target.cpu_features());
         let mut compile_info = CompileModuleInfo {
@@ -100,6 +101,7 @@ impl ArtifactBuild {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             cpu_features: cpu_features.as_u64(),
+            host_interrupts: compiler.host_interrupts_enabled(),
         };
         let compilation = compiler.compile_module(
             target,

@@ -4,6 +4,8 @@ pub(crate) mod env;
 pub(crate) mod typed;
 
 #[cfg(feature = "async")]
+use crate::entities::store::StoreMut;
+#[cfg(feature = "async")]
 use crate::{
     AsyncEnv, AsyncHostFunction, Deferred, PollScope, PollStore, ReturnsDeferred, ReturnsFuture,
     WithSlice,
@@ -33,17 +35,12 @@ use std::{
 #[cfg(feature = "async")]
 use std::{pin::Pin, rc::Rc};
 use wasmer_types::{NativeWasmType, RawValue, StoreId, Type};
-#[cfg(feature = "async")]
-use crate::entities::store::StoreMut;
-#[cfg(feature = "experimental-host-interrupt")]
-use wasmer_vm::interrupt_registry;
 use wasmer_vm::{
     MaybeInstanceOwned, StoreHandle, VMCallerCheckedAnyfunc, VMContext, VMDynamicFunctionContext,
     VMFuncRef, VMFunction, VMFunctionContext, VMFunctionKind, VMTrampoline, on_host_stack,
     raise_user_trap, resume_panic, wasmer_call_trampoline,
 };
-#[cfg(any(feature = "async", feature = "experimental-host-interrupt"))]
-use wasmer_vm::{Trap, TrapCode, raise_lib_trap};
+use wasmer_vm::{Trap, TrapCode, interrupt_registry, raise_lib_trap};
 
 /// The values of a synchronous call (its arguments and results, raw or not,
 /// and the types of its results), inline for as many as most signatures
@@ -142,6 +139,7 @@ impl Function {
         let call_trampoline = host_data.ctx.call_trampoline_address();
         let anyfunc = VMCallerCheckedAnyfunc {
             include_m0_param: false,
+            uses_tail_call_conv: false,
             func_ptr,
             type_signature_hash,
             vmctx,
@@ -200,7 +198,9 @@ impl Function {
                 let slice = WithSlice::enter(store_id);
                 // Safety: the slice is the only holder of the store.
                 let store = unsafe { StoreMut::from_raw(slice.ptr()) };
-                let raw = values.iter().map(|value| dynamic_result_as_raw(value, &store));
+                let raw = values
+                    .iter()
+                    .map(|value| dynamic_result_as_raw(value, &store));
                 raw.collect()
             });
             HostCallOutcome::Future { future, store }
@@ -227,6 +227,7 @@ impl Function {
         let call_trampoline = host_data.ctx.call_trampoline_address();
         let anyfunc = VMCallerCheckedAnyfunc {
             include_m0_param: false,
+            uses_tail_call_conv: false,
             func_ptr,
             type_signature_hash,
             vmctx,
@@ -274,6 +275,7 @@ impl Function {
             <F as HostFunction<(), Args, Rets, WithoutEnv>>::call_trampoline_address().unwrap_sys();
         let anyfunc = VMCallerCheckedAnyfunc {
             include_m0_param: false,
+            uses_tail_call_conv: false,
             func_ptr,
             type_signature_hash,
             vmctx,
@@ -323,6 +325,7 @@ impl Function {
             <F as HostFunction<T, Args, Rets, WithEnv>>::call_trampoline_address().unwrap_sys();
         let anyfunc = VMCallerCheckedAnyfunc {
             include_m0_param: false,
+            uses_tail_call_conv: false,
             func_ptr,
             type_signature_hash,
             vmctx,
@@ -380,6 +383,7 @@ impl Function {
             <F as AsyncHostTrampolines<T, Args, Rets, Kind>>::call_trampoline_address();
         let anyfunc = VMCallerCheckedAnyfunc {
             include_m0_param: false,
+            uses_tail_call_conv: false,
             func_ptr,
             type_signature_hash,
             vmctx,
@@ -472,52 +476,29 @@ impl Function {
     ) -> Result<(), RuntimeError> {
         // Call the trampoline.
         let result = {
-            #[cfg(feature = "experimental-host-interrupt")]
-            let store_id = store.objects_mut().id();
+            let interrupt_guard =
+                match interrupt_registry::install(store.as_store_ref().objects().as_sys()) {
+                    Ok(x) => x,
+                    Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
+                        return Err(Trap::lib(TrapCode::HostInterrupt).into());
+                    }
+                };
 
-            #[cfg(feature = "experimental-host-interrupt")]
-            let interrupt_guard = match interrupt_registry::install(store_id) {
-                Ok(x) => x,
-                Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
-                    return Err(Trap::lib(TrapCode::HostInterrupt).into());
+            // Without a wrapper, the entry is inlined here rather than made
+            // through a closure that `call_wrapped` would keep out of line.
+            let r = match wrapper {
+                None => unsafe { self.enter_trampoline(store, trampoline, params) },
+                Some(wrapper) => {
+                    // The trampoline writes the results over the arguments,
+                    // so a wrapper that enters again gets them restored first.
+                    let original_params = InlineValues::<RawValue>::from_slice(params);
+                    call_wrapped(store, Some(wrapper), |store| {
+                        params.copy_from_slice(&original_params);
+                        unsafe { self.enter_trampoline(store, trampoline, params) }
+                    })
                 }
             };
 
-            // The trampoline writes the results over the arguments, so a
-            // wrapper that enters again gets them restored first.
-            let original_params = wrapper
-                .is_some()
-                .then(|| InlineValues::<RawValue>::from_slice(params));
-
-            let r = call_wrapped(store, wrapper, |store| {
-                if let Some(original_params) = &original_params {
-                    params.copy_from_slice(original_params);
-                }
-                // Safety: the store context is uninstalled before this entry
-                // returns, and the store mut is valid for its duration. It is
-                // installed only while Wasm runs: the wrapper holds the store
-                // between entries, so it must not be lendable then.
-                let store_entry =
-                    unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
-                let _store_install_guard = unsafe { store_entry.install() };
-                let storeref = store.as_store_ref();
-                let vm_function = self.handle.get(storeref.objects().as_sys());
-                let config = storeref.engine().tunables().vmconfig();
-                let signal_handler = storeref.signal_handler();
-                unsafe {
-                    wasmer_call_trampoline(
-                        signal_handler,
-                        config,
-                        vm_function.anyfunc.as_ptr().as_ref().vmctx,
-                        trampoline,
-                        vm_function.anyfunc.as_ptr().as_ref().func_ptr,
-                        params.as_mut_ptr() as *mut u8,
-                    )
-                }
-                .map_err(RuntimeError::from)
-            });
-
-            #[cfg(feature = "experimental-host-interrupt")]
             drop(interrupt_guard);
 
             r
@@ -525,6 +506,45 @@ impl Function {
 
         result?;
         Ok(())
+    }
+
+    /// Enters the function once through `trampoline`, with the store
+    /// installed as the one executing on this thread. The trampoline reads
+    /// the arguments from `params` and writes the results over them.
+    ///
+    /// # Safety
+    ///
+    /// `trampoline` must be the function's, and `params` must hold its
+    /// arguments and have room for its results.
+    #[inline(always)]
+    unsafe fn enter_trampoline(
+        &self,
+        store: &mut impl AsStoreMut,
+        trampoline: VMTrampoline,
+        params: &mut [RawValue],
+    ) -> Result<(), RuntimeError> {
+        // Safety: the store context is uninstalled before this returns, and
+        // the store mut is valid for its duration. It is installed only while
+        // Wasm runs: a wrapper holds the store between entries, so it must
+        // not be lendable then.
+        let store_entry = unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
+        let _store_install_guard = unsafe { store_entry.install() };
+        let storeref = store.as_store_ref();
+        let vm_function = self.handle.get(storeref.objects().as_sys());
+        let config = storeref.engine().tunables().vmconfig();
+        let signal_handler = storeref.signal_handler();
+        let anyfunc = unsafe { vm_function.anyfunc.as_ptr().as_ref() };
+        unsafe {
+            wasmer_call_trampoline(
+                signal_handler,
+                config,
+                anyfunc.vmctx,
+                trampoline,
+                anyfunc.func_ptr,
+                params.as_mut_ptr() as *mut u8,
+            )
+        }
+        .map_err(RuntimeError::from)
     }
 
     /// What `call_async` needs to enter the function on a stack of its own.
@@ -554,7 +574,10 @@ impl Function {
             types.collect::<Vec<String>>().join(", ")
         };
         if signature.params().len() != params.len()
-            || params.iter().zip(signature.params()).any(|(param, ty)| param.ty() != *ty)
+            || params
+                .iter()
+                .zip(signature.params())
+                .any(|(param, ty)| param.ty() != *ty)
         {
             return Err(RuntimeError::new(format!(
                 "Parameters of type [{}] did not match signature {signature}",
@@ -564,7 +587,10 @@ impl Function {
         if params.iter().any(|param| !param.is_from_store(&store_ref)) {
             return Err(RuntimeError::new("cross-`Store` values are not supported"));
         }
-        if params.iter().any(|param| !param.is_funcref_usable(&store_ref)) {
+        if params
+            .iter()
+            .any(|param| !param.is_funcref_usable(&store_ref))
+        {
             return Err(crate::entities::function::dynamic_funcref_error());
         }
         let mut values = RawValues::from_elem(
@@ -672,7 +698,11 @@ impl Function {
     /// See [`crate::Function::set_calls_on_native_stack`].
     pub(crate) fn set_calls_on_native_stack(&self, store: &mut impl AsStoreMut, always: bool) {
         let objects = store.objects_mut().as_sys_mut();
-        if let Some(data) = self.handle.get(objects).host_data.downcast_ref::<HostFunctionData>()
+        if let Some(data) = self
+            .handle
+            .get(objects)
+            .host_data
+            .downcast_ref::<HostFunctionData>()
             && data.in_place
         {
             data.on_native_stack().store(always, Ordering::Relaxed);
@@ -820,10 +850,7 @@ fn write_dynamic_results(
 /// A result of a dynamic host function as the guest takes it, which is
 /// refused if it is a reference of another store.
 #[inline]
-fn dynamic_result_as_raw(
-    value: &Value,
-    store: &impl AsStoreRef,
-) -> Result<RawValue, RuntimeError> {
+fn dynamic_result_as_raw(value: &Value, store: &impl AsStoreRef) -> Result<RawValue, RuntimeError> {
     if !value.is_from_store(store) {
         return Err(cross_store_error());
     }
@@ -903,7 +930,10 @@ where
             let mut cx = AsyncEnv::new(env.env.clone(), store_id);
             let func = Rc::clone(&env.func.func);
             // In the block of the last call's future, if that one was ready.
-            let future = env.func.block.place(async move { func.invoke(&mut cx, args).await });
+            let future = env
+                .func
+                .block
+                .place(async move { func.invoke(&mut cx, args).await });
             let into_pending = |future: Pin<Box<_>>| -> RawHostFuture {
                 Box::pin(async move {
                     let rets: Rets = future.await?;
@@ -1104,8 +1134,7 @@ where
 /// What the host function of a typed trampoline gave it: its results, with the
 /// pointer of the store's active entry to convert them with, or the exception
 /// or trap it returned, or the panic it unwound with.
-type TypedHostResult<Rets> =
-    Result<InvocationResult<(Rets, *mut StoreInner)>, Box<dyn Any + Send>>;
+type TypedHostResult<Rets> = Result<InvocationResult<(Rets, *mut StoreInner)>, Box<dyn Any + Send>>;
 
 /// What the trampoline of a typed host function does with what the host
 /// function returned, back on the Wasm stack: gives its results to Wasm, or
@@ -1129,8 +1158,7 @@ unsafe fn finish_typed_host_call<Rets: WasmTypeList>(
     // See: https://github.com/wasmerio/wasmer/pull/5700
     match result {
         Ok(InvocationResult::Success((rets, store))) => unsafe {
-            #[cfg(feature = "experimental-host-interrupt")]
-            if interrupt_registry::is_interrupted(store_id) {
+            if interrupt_registry::is_interrupted((*store).objects.as_sys()) {
                 raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
             }
             // Safety: the pointer of the active entry, which nothing has
@@ -1145,8 +1173,7 @@ unsafe fn finish_typed_host_call<Rets: WasmTypeList>(
             // `is_interrupted`.
             let store_wrapper = StoreContext::get_current_transient(store_id);
             let store = store_wrapper.as_mut().unwrap();
-            #[cfg(feature = "experimental-host-interrupt")]
-            if interrupt_registry::is_interrupted(store.objects.id()) {
+            if interrupt_registry::is_interrupted(store.objects.as_sys()) {
                 raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
             }
             wasmer_vm::libcalls::throw(
@@ -1256,12 +1283,13 @@ where
         match result {
             // The results are in `values_vec` already, so the store is not
             // looked up again.
-            Ok(InvocationResult::Success(())) => {
-                #[cfg(feature = "experimental-host-interrupt")]
-                if interrupt_registry::is_interrupted(this.ctx.store_id) {
-                    unsafe { raise_lib_trap(Trap::lib(TrapCode::HostInterrupt)) }
+            Ok(InvocationResult::Success(())) => unsafe {
+                // Safety: the pointer is only used for the check.
+                let store = StoreContext::get_current_transient(this.ctx.store_id);
+                if interrupt_registry::is_interrupted((*store).objects.as_sys()) {
+                    raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
                 }
-            }
+            },
             Ok(InvocationResult::Exception(exception)) => unsafe {
                 // Note: can't acquire a proper ref-counted context ref here, since we can switch
                 // away from the WASM stack at any time.
@@ -1269,8 +1297,7 @@ where
                 // `is_interrupted`.
                 let store_wrapper = StoreContext::get_current_transient(this.ctx.store_id);
                 let store = store_wrapper.as_mut().unwrap();
-                #[cfg(feature = "experimental-host-interrupt")]
-                if interrupt_registry::is_interrupted(store.objects.id()) {
+                if interrupt_registry::is_interrupted(store.objects.as_sys()) {
                     raise_lib_trap(Trap::lib(TrapCode::HostInterrupt))
                 }
                 wasmer_vm::libcalls::throw(

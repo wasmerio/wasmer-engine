@@ -1,5 +1,7 @@
 ;; Tests for i32x4.relaxed_trunc_f32x4_s, i32x4.relaxed_trunc_f32x4_u, i32x4.relaxed_trunc_f64x2_s_zero, and i32x4.relaxed_trunc_f64x2_u_zero.
-;; TODO: remove once https://github.com/wasmerio/wasmer-engine/pull/116 got merged
+;; The spec was relaxed so that any out-of-range input may return an arbitrary value
+;; (https://github.com/WebAssembly/spec/pull/1906), but we keep this test to check
+;; the specific results our backends produce.
 
 (module
     (func (export "i32x4.relaxed_trunc_f32x4_s") (param v128) (result v128) (i32x4.relaxed_trunc_f32x4_s (local.get 0)))

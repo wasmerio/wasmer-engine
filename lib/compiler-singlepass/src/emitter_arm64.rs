@@ -1,11 +1,14 @@
 pub use crate::{
     arm64_decl::{ARM64Register, ArgumentRegisterAllocator, GPR, NEON},
-    location::{Multiplier, Reg},
+    location::Multiplier,
     machine::{Label, Offset},
 };
 use crate::{
-    codegen_error, common_decl::Size, location::Location as AbstractLocation,
-    machine::NATIVE_PAGE_SIZE, machine_arm64::ARM64_RETURN_VALUE_REGISTERS,
+    codegen_error,
+    common_decl::Size,
+    location::Location as AbstractLocation,
+    machine::{Machine, NATIVE_PAGE_SIZE},
+    machine_arm64::{ARM64_RETURN_VALUE_REGISTERS, MachineARM64},
     output_reporter::ChunkedOutputReporter,
 };
 pub use dynasmrt::aarch64::{encode_logical_immediate_32bit, encode_logical_immediate_64bit};
@@ -13,10 +16,11 @@ use dynasmrt::{
     AssemblyOffset, DynamicLabel, DynasmApi, DynasmLabelApi, VecAssembler,
     aarch64::Aarch64Relocation,
 };
+use itertools::Itertools;
 use wasmer_compiler::types::function::Compilation;
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, Type, VMOffsets,
-    target::CallingConvention, vmctx_offset,
+    CompilationProgressCallback, CompileError, FunctionType, Type, VMOffsets,
+    target::CallingConvention,
 };
 
 type Assembler = VecAssembler<Aarch64Relocation>;
@@ -2834,6 +2838,7 @@ fn allocate_stack_with_probe(
 }
 
 pub fn gen_std_trampoline_arm64(
+    machine: &MachineARM64,
     sig: &FunctionType,
     calling_convention: CallingConvention,
     progress_callback: Option<&CompilationProgressCallback>,
@@ -2853,12 +2858,21 @@ pub fn gen_std_trampoline_arm64(
         ; mov X(args), x2
     );
 
-    let stack_args = sig.params().len().saturating_sub(7); //1st arg is ctx, not an actual arg
-    let stack_return_slots = sig
+    let mut stack_offset = 8 * sig
         .results()
         .len()
         .saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
-    let mut stack_offset = u32::try_from((stack_args + stack_return_slots) * 8)
+    let param_types = std::iter::once(Type::I64)
+        .chain(sig.params().iter().copied())
+        .collect_vec();
+    let param_locations = machine.get_typed_param_locations(
+        &param_types,
+        sig.results().len(),
+        false,
+        &mut stack_offset,
+        calling_convention,
+    )?;
+    let mut stack_offset = u32::try_from(stack_offset)
         .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
     if stack_offset > 0 {
         stack_offset = stack_offset.next_multiple_of(16);
@@ -2867,8 +2881,7 @@ pub fn gen_std_trampoline_arm64(
 
     // Move arguments to their locations.
     // `callee_vmctx` is already in the first argument register, so no need to move.
-    let mut caller_stack_offset = stack_return_slots as u32 * 8;
-    for (i, param) in sig.params().iter().enumerate() {
+    for (i, (param, dst)) in sig.params().iter().zip(&param_locations[1..]).enumerate() {
         let sz = match *param {
             Type::I32 | Type::F32 => Size::S32,
             Type::I64 | Type::F64 => Size::S64,
@@ -2879,42 +2892,15 @@ pub fn gen_std_trampoline_arm64(
                 *param
             ),
         };
-        match i {
-            0..=6 => {
-                a.emit_ldr(
-                    sz,
-                    Location::GPR(GPR::from_index(i + 1).unwrap()),
-                    Location::Memory(args, (i * 16) as i32),
-                )?;
-            }
-            _ => {
-                #[allow(clippy::single_match)]
-                match calling_convention {
-                    CallingConvention::AppleAarch64 => {
-                        // align first
-                        caller_stack_offset = caller_stack_offset.next_multiple_of(sz.bytes());
-                    }
-                    _ => (),
-                };
-                a.emit_ldr(
-                    sz,
-                    Location::GPR(SCRATCH_REG),
-                    Location::Memory(args, (i * 16) as i32),
-                )?;
-                a.emit_str(
-                    sz,
-                    Location::GPR(SCRATCH_REG),
-                    Location::Memory(GPR::XzrSp, caller_stack_offset as _),
-                )?;
-                match calling_convention {
-                    CallingConvention::AppleAarch64 => {
-                        caller_stack_offset += sz.bytes();
-                    }
-                    _ => {
-                        caller_stack_offset += 8;
-                    }
-                }
-            }
+        if matches!(dst, Location::Memory(_, _)) {
+            a.emit_ldr(
+                sz,
+                Location::GPR(SCRATCH_REG),
+                Location::Memory(args, (i * 16) as i32),
+            )?;
+            a.emit_str(sz, Location::GPR(SCRATCH_REG), *dst)?;
+        } else {
+            a.emit_ldr(sz, *dst, Location::Memory(args, (i * 16) as i32))?;
         }
         output_reporter.check(a.offset().0)?;
     }
@@ -2924,8 +2910,10 @@ pub fn gen_std_trampoline_arm64(
     // Write return values.
     let mut n_stack_return_slots: usize = 0;
     for i in 0..sig.results().len() {
-        let src = if let Some(&reg) = ARM64_RETURN_VALUE_REGISTERS.get(i) {
-            reg
+        let src = if sig.results().len() == 1 {
+            machine.get_scalar_return_location(sig.results()[i])
+        } else if let Some(&reg) = ARM64_RETURN_VALUE_REGISTERS.get(i) {
+            Location::GPR(reg)
         } else {
             a.emit_ldr(
                 Size::S64,
@@ -2933,13 +2921,9 @@ pub fn gen_std_trampoline_arm64(
                 Location::Memory(GPR::XzrSp, (n_stack_return_slots as u32 * 8) as _),
             )?;
             n_stack_return_slots += 1;
-            SCRATCH_REG
+            Location::GPR(SCRATCH_REG)
         };
-        a.emit_str(
-            Size::S64,
-            Location::GPR(src),
-            Location::Memory(args, (i * 16) as _),
-        )?;
+        a.emit_str(Size::S64, src, Location::Memory(args, (i * 16) as _))?;
         output_reporter.check(a.offset().0)?;
     }
 
@@ -3065,11 +3049,12 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
     // Fetch return value.
     if !sig.results().is_empty() {
         assert_eq!(sig.results().len(), 1);
-        a.emit_ldr(
-            Size::S64,
-            Location::GPR(GPR::X0),
-            Location::Memory(GPR::XzrSp, 0),
-        )?;
+        let (size, dst) = match sig.results()[0] {
+            Type::F32 => (Size::S32, Location::SIMD(NEON::V0)),
+            Type::F64 => (Size::S64, Location::SIMD(NEON::V0)),
+            _ => (Size::S64, Location::GPR(GPR::X0)),
+        };
+        a.emit_ldr(size, dst, Location::Memory(GPR::XzrSp, 0))?;
     }
 
     // Release values array.
@@ -3106,191 +3091,4 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
     body.shrink_to_fit();
     output_reporter.finish(body.len())?;
     Ok(body)
-}
-// Singlepass calls import functions through a trampoline.
-pub fn gen_import_call_trampoline_arm64(
-    vmoffsets: &VMOffsets,
-    index: FunctionIndex,
-    sig: &FunctionType,
-    calling_convention: CallingConvention,
-    progress_callback: Option<&CompilationProgressCallback>,
-) -> Result<Vec<u8>, CompileError> {
-    let mut a = Assembler::new(0);
-    let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
-
-    // Singlepass internally treats all arguments as integers
-    // For the standard System V calling convention requires
-    //  floating point arguments to be passed in NEON registers.
-    //  Translation is expensive, so only do it if needed.
-    if sig
-        .params()
-        .iter()
-        .any(|&x| x == Type::F32 || x == Type::F64)
-    {
-        #[allow(clippy::match_single_binding)]
-        match calling_convention {
-            _ => {
-                // Allocate stack space for arguments.
-                let mut stack_offset: u32 = if sig.params().len() > 7 {
-                    7 * 8
-                } else {
-                    (sig.params().len() as u32) * 8
-                };
-                stack_offset = stack_offset.next_multiple_of(16);
-                if stack_offset != 0 {
-                    if stack_offset < 0x1000 {
-                        a.emit_sub(
-                            Size::S64,
-                            Location::GPR(GPR::XzrSp),
-                            Location::Imm32(stack_offset as u32),
-                            Location::GPR(GPR::XzrSp),
-                        )?;
-                    } else {
-                        a.emit_mov_imm(Location::GPR(SCRATCH_REG), stack_offset as u64)?;
-                        a.emit_sub(
-                            Size::S64,
-                            Location::GPR(GPR::XzrSp),
-                            Location::GPR(SCRATCH_REG),
-                            Location::GPR(GPR::XzrSp),
-                        )?;
-                    }
-                }
-
-                // Store all arguments to the stack to prevent overwrite.
-                static PARAM_REGS: &[GPR] = &[
-                    GPR::X1,
-                    GPR::X2,
-                    GPR::X3,
-                    GPR::X4,
-                    GPR::X5,
-                    GPR::X6,
-                    GPR::X7,
-                ];
-                let mut param_locations = vec![];
-                for (i, param_reg) in PARAM_REGS.iter().enumerate().take(sig.params().len()) {
-                    let loc = match i {
-                        0..=6 => {
-                            let loc = Location::Memory(GPR::XzrSp, (i * 8) as i32);
-                            a.emit_str(Size::S64, Location::GPR(*param_reg), loc)?;
-                            loc
-                        }
-                        _ => {
-                            Location::Memory(GPR::XzrSp, (stack_offset + (i as u32 - 7) * 8) as i32)
-                        }
-                    };
-                    param_locations.push(loc);
-                    output_reporter.check(a.offset().0)?;
-                }
-
-                // Copy arguments.
-                let mut caller_stack_offset: u32 = 0;
-                let mut argalloc = ArgumentRegisterAllocator::default();
-                argalloc.next(Type::I64, calling_convention).unwrap(); // skip VMContext
-                for (i, ty) in sig.params().iter().enumerate() {
-                    let prev_loc = param_locations[i];
-                    let targ = match argalloc.next(*ty, calling_convention)? {
-                        Some(ARM64Register::GPR(gpr)) => Location::GPR(gpr),
-                        Some(ARM64Register::NEON(neon)) => Location::SIMD(neon),
-                        None => {
-                            // No register can be allocated. Put this argument on the stack.
-                            a.emit_ldr(Size::S64, Location::GPR(SCRATCH_REG), prev_loc)?;
-                            a.emit_str(
-                                Size::S64,
-                                Location::GPR(SCRATCH_REG),
-                                Location::Memory(
-                                    GPR::XzrSp,
-                                    (stack_offset + caller_stack_offset) as i32,
-                                ),
-                            )?;
-                            caller_stack_offset += 8;
-                            output_reporter.check(a.offset().0)?;
-                            continue;
-                        }
-                    };
-                    a.emit_ldr(Size::S64, targ, prev_loc)?;
-                    output_reporter.check(a.offset().0)?;
-                }
-
-                // Restore stack pointer.
-                if stack_offset > 0 {
-                    if stack_offset < 0x1000 {
-                        a.emit_add(
-                            Size::S64,
-                            Location::GPR(GPR::XzrSp),
-                            Location::Imm32(stack_offset as u32),
-                            Location::GPR(GPR::XzrSp),
-                        )?;
-                    } else {
-                        a.emit_mov_imm(Location::GPR(SCRATCH_REG), stack_offset as u64)?;
-                        a.emit_add(
-                            Size::S64,
-                            Location::GPR(GPR::XzrSp),
-                            Location::GPR(SCRATCH_REG),
-                            Location::GPR(GPR::XzrSp),
-                        )?;
-                    }
-                }
-            }
-        }
-    }
-
-    // Emits a tail call trampoline that loads the address of the target import function
-    // from Ctx and jumps to it.
-
-    let offset = vmoffsets.vmctx_vmfunction_import(index);
-    // for ldr, offset needs to be a multiple of 8, which often is not
-    // so use ldur, but then offset is limited to -255 .. +255. It will be positive here
-    let offset =
-        if (offset > 0) && ((offset < 0xF8) || (offset < 0x7FF8 && offset.is_multiple_of(8))) {
-            offset
-        } else {
-            a.emit_mov_imm(Location::GPR(SCRATCH_REG), (offset as i64) as u64)?;
-            a.emit_add(
-                Size::S64,
-                Location::GPR(GPR::X0),
-                Location::GPR(SCRATCH_REG),
-                Location::GPR(GPR::X0),
-            )?;
-            0
-        };
-    let ptr_arg_offset = vmctx_offset(offset)?;
-    let vmctx_arg_offset = vmctx_offset(offset.saturating_add(8))?;
-
-    #[allow(clippy::match_single_binding)]
-    match calling_convention {
-        _ => {
-            if (ptr_arg_offset as u32).is_multiple_of(8) {
-                a.emit_ldr(
-                    Size::S64,
-                    Location::GPR(SCRATCH_REG),
-                    Location::Memory(GPR::X0, ptr_arg_offset), // function pointer
-                )?;
-                a.emit_ldr(
-                    Size::S64,
-                    Location::GPR(GPR::X0),
-                    Location::Memory(GPR::X0, vmctx_arg_offset), // target vmctx
-                )?;
-            } else {
-                a.emit_ldur(
-                    Size::S64,
-                    Location::GPR(SCRATCH_REG),
-                    GPR::X0,
-                    ptr_arg_offset, // function pointer
-                )?;
-                a.emit_ldur(
-                    Size::S64,
-                    Location::GPR(GPR::X0),
-                    GPR::X0,
-                    vmctx_arg_offset, // target vmctx
-                )?;
-            }
-        }
-    }
-    a.emit_b_register(SCRATCH_REG)?;
-
-    let mut contents = a.finalize().unwrap();
-    contents.shrink_to_fit();
-    output_reporter.finish(contents.len())?;
-
-    Ok(contents)
 }

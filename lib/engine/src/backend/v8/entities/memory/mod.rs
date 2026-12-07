@@ -163,13 +163,6 @@ impl Memory {
         Ok(())
     }
 
-    pub fn reset(&self, store: &mut impl AsStoreMut) -> Result<(), MemoryError> {
-        check_owner(store, self.store_id);
-        Err(MemoryError::UnsupportedOperation {
-            message: "reset not supported for V8 memory".to_owned(),
-        })
-    }
-
     pub(crate) fn from_vm_extern(store: &mut impl AsStoreMut, internal: VMExternMemory) -> Self {
         check_isolate(store);
         Self {

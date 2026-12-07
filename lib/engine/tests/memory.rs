@@ -123,6 +123,155 @@ fn test_shared_memory_copy_is_independent() {
     assert_eq!(&buf, b"before");
 }
 
+#[cfg(feature = "sys")]
+#[test]
+fn test_shared_memory_created_by_the_host_outlives_its_store() {
+    let mut store = Store::default();
+    let memory = Memory::new(&mut store, memory_type(1, 2, true)).unwrap();
+    memory.view(&store).write(8, b"kept").unwrap();
+    let shared = memory.as_shared(&store).unwrap();
+    let engine = store.engine().clone();
+    drop(store);
+
+    let mut other_store = Store::new(engine);
+    assert!(shared.can_attach(&other_store));
+    let attached = shared.attach(&mut other_store);
+    assert_eq!(attached.view(&other_store).data_size(), 65536);
+    let mut buf = [0; 4];
+    attached.view(&other_store).read(8, &mut buf).unwrap();
+    assert_eq!(&buf, b"kept");
+}
+
+// A shared memory that a module defines owns its definition, like one that
+// the host creates, so it can be attached to another store and outlives the
+// store of the instance that defined it.
+#[cfg(feature = "sys")]
+#[test]
+#[cfg_attr(
+    feature = "v8-default",
+    ignore = "the default v8 backend cannot wait from the host"
+)]
+fn test_shared_memory_defined_by_an_instance_outlives_its_store() {
+    use wasmer_engine::AtomicsError;
+
+    let mut store = Store::default();
+    let module = Module::new(
+        &store,
+        r#"(module
+            (memory (export "memory") 1 3 shared)
+            (func (export "size") (result i32) (memory.size))
+            (func (export "store") (param i32 i32) (i32.store (local.get 0) (local.get 1))))"#,
+    )
+    .unwrap();
+    let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
+    let size = instance
+        .exports
+        .get_typed_function::<(), i32>(&store, "size")
+        .unwrap();
+    let store_i32 = instance
+        .exports
+        .get_typed_function::<(i32, i32), ()>(&store, "store")
+        .unwrap();
+    store_i32.call(&mut store, 8, 0x6b657074).unwrap();
+    let memory = instance.exports.get_memory("memory").unwrap().clone();
+    let shared = memory.as_shared(&store).unwrap();
+
+    let mut other_store = Store::new(store.engine().clone());
+    assert!(shared.can_attach(&other_store));
+    let attached = shared.clone().try_attach(&mut other_store).unwrap();
+    #[allow(deprecated)]
+    let shared_in_store = memory.share_in_store(&store, &mut other_store);
+    assert!(shared_in_store.is_ok());
+
+    // Growing it in the other store is seen by the instance's code.
+    attached.grow(&mut other_store, Pages::ONE).unwrap();
+    assert_eq!(size.call(&mut store).unwrap(), 2);
+    assert_eq!(memory.view(&store).data_size(), 2 * 65536);
+
+    drop((instance, size, store_i32, memory, shared_in_store, store));
+
+    // The memory no longer depends on the instance that defined it.
+    let view = attached.view(&other_store);
+    assert_eq!(view.data_size(), 2 * 65536);
+    let mut buf = [0; 4];
+    view.read(8, &mut buf).unwrap();
+    assert_eq!(u32::from_le_bytes(buf), 0x6b657074);
+    attached.grow(&mut other_store, Pages::ONE).unwrap();
+    assert_eq!(attached.view(&other_store).data_size(), 3 * 65536);
+    attached
+        .view(&other_store)
+        .write(2 * 65536, b"grown")
+        .unwrap();
+
+    let mut third_store = Store::new(other_store.engine().clone());
+    let again = shared.clone().attach(&mut third_store);
+    assert_eq!(again.view(&third_store).data_size(), 3 * 65536);
+    let mut buf = [0; 5];
+    again.view(&third_store).read(2 * 65536, &mut buf).unwrap();
+    assert_eq!(&buf, b"grown");
+
+    drop((attached, other_store, again, third_store));
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(8), 0, None).unwrap(),
+        1
+    );
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(3 * 65536), 0, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+}
+
+#[cfg(feature = "sys")]
+#[test]
+#[cfg_attr(
+    feature = "v8-default",
+    ignore = "the default v8 backend cannot wait from the host"
+)]
+fn test_shared_memory_wait_compares_the_value() {
+    use std::time::Duration;
+    use wasmer_engine::AtomicsError;
+
+    let mut store = Store::default();
+    let memory = Memory::new(&mut store, memory_type(1, 1, true)).unwrap();
+    memory.view(&store).write(16, &7u64.to_le_bytes()).unwrap();
+    let shared = memory.as_shared(&store).unwrap();
+
+    // Not equal, and timed out.
+    assert_eq!(shared.wait32(MemoryLocation::new_32(16), 6, None), Ok(1));
+    assert_eq!(shared.wait64(MemoryLocation::new_32(16), 6, None), Ok(1));
+    assert_eq!(
+        shared.wait32(
+            MemoryLocation::new_32(16),
+            7,
+            Some(Duration::from_millis(1))
+        ),
+        Ok(2)
+    );
+    // Misaligned, and out of bounds.
+    assert_eq!(
+        shared.wait32(MemoryLocation::new_32(18), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+    assert_eq!(
+        shared.wait64(MemoryLocation::new_32(20), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+    assert_eq!(
+        shared.wait64(MemoryLocation::new_32(65536 - 4), 7, None),
+        Err(AtomicsError::InvalidAddress)
+    );
+
+    // Woken by a notify.
+    let waiter = {
+        let shared = shared.clone();
+        std::thread::spawn(move || shared.wait32(MemoryLocation::new_32(16), 7, None))
+    };
+    while shared.notify(MemoryLocation::new_32(16), 1).unwrap() == 0 {
+        std::thread::yield_now();
+    }
+    assert_eq!(waiter.join().unwrap(), Ok(0));
+}
+
 #[engine_test]
 fn test_non_shared_memory_copy_is_rejected() -> Result<(), String> {
     let mut store = Store::default();
@@ -183,6 +332,27 @@ fn test_wasm_slice_new_rejects_out_of_bounds_ranges() {
         slice.err(),
         Some(wasmer_engine::MemoryAccessError::HeapOutOfBounds)
     ));
+}
+
+#[test]
+fn test_wasm_slice_read_to_bytes_copies_every_element() {
+    let mut store = Store::default();
+    let mem = Memory::new(
+        &mut store,
+        MemoryType::new(Pages::try_from_pages(2).unwrap(), None, false),
+    )
+    .unwrap();
+    let view = mem.view(&store);
+    let pattern: Vec<u8> = (0..2000 * 8).map(|i| (i % 251) as u8).collect();
+    view.write(0, &pattern).unwrap();
+
+    let s = wasmer_engine::WasmPtr::<u64>::new(0)
+        .slice(&view, 2000)
+        .unwrap();
+    let b = s.read_to_bytes().unwrap();
+
+    assert_eq!(b.len(), 2000 * std::mem::size_of::<u64>());
+    assert_eq!(&b[..], &pattern[..]);
 }
 
 #[test]

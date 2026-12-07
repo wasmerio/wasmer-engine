@@ -18,11 +18,7 @@ pub(crate) struct StoreInner {
     #[cfg(feature = "async")]
     pub(crate) shared: std::rc::Weak<super::SharedState>,
     /// Releases what forgotten calls left registered for this store.
-    #[cfg(all(
-        feature = "sys",
-        feature = "async",
-        feature = "experimental-host-interrupt"
-    ))]
+    #[cfg(all(unix, feature = "sys", feature = "async", not(feature = "baremetal")))]
     pub(crate) _teardown: crate::backend::sys::async_runtime::StoreTeardown,
 }
 

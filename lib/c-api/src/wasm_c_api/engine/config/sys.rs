@@ -112,34 +112,38 @@ pub fn wasm_sys_engine_new_with_config(config: wasm_config_t) -> Option<Box<wasm
                             Box::<wasmer_compiler_cranelift::Cranelift>::default()
                         }
                         _ => {
-                            update_last_error("Wasmer has not been compiled with the `cranelift` feature.");
+                            update_last_error(
+                                "Wasmer has not been compiled with the `cranelift` feature.",
+                            );
                             return None;
                         }
                     }
-                },
+                }
                 wasmer_backend_t::LLVM => {
                     cfg_select! {
-                        feature = "llvm" => {
-                            Box::<wasmer_compiler_llvm::LLVM>::default()
-                        }
+                        feature = "llvm" => Box::<wasmer_compiler_llvm::LLVM>::default(),
                         _ => {
-                            update_last_error("Wasmer has not been compiled with the `llvm` feature.");
+                            update_last_error(
+                                "Wasmer has not been compiled with the `llvm` feature.",
+                            );
                             return None;
                         }
                     }
-                },
+                }
                 wasmer_backend_t::SINGLEPASS => {
                     cfg_select! {
                         feature = "singlepass" => {
                             Box::<wasmer_compiler_singlepass::Singlepass>::default()
                         }
                         _ => {
-                            update_last_error("Wasmer has not been compiled with the `singlepass` feature.");
+                            update_last_error(
+                                "Wasmer has not been compiled with the `singlepass` feature.",
+                            );
                             return None;
                         }
                     }
-                },
-                _ => panic!("not a `sys` backend!")
+                }
+                _ => panic!("not a `sys` backend!"),
             };
 
             #[cfg(feature = "middlewares")]
@@ -184,7 +188,9 @@ pub fn wasm_sys_engine_new_with_config(config: wasm_config_t) -> Option<Box<wasm
             Some(Box::new(wasm_engine_t { inner }))
         }
         _ => {
-            update_last_error("No backend enabled for the `sys` engine: enable one of `compiler` or `compiler-headless`!");
+            update_last_error(
+                "No backend enabled for the `sys` engine: enable one of `compiler` or `compiler-headless`!",
+            );
             None
         }
     }
