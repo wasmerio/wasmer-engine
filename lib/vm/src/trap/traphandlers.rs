@@ -1105,7 +1105,10 @@ impl WasmStack {
 pub unsafe fn check_stack_space() {
     #[cfg(not(miri))]
     {
-        // Reserve space for the native unwinder (including sanitizer overhead).
+        // Headroom that must be left on the guest stack for the runtime
+        // functions (libcalls) called from Wasm, which run in place on it.
+        //
+        // 8 KiB is a balance between those callees and the guest stack.
         const UNWIND_STACK_HEADROOM: usize = ByteSize::kib(8).as_u64() as usize;
 
         if let Some(stack) = with_stacks(|stacks| stacks.wasm.get()) {
