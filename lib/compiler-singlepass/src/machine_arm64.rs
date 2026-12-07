@@ -1216,8 +1216,8 @@ impl MachineARM64 {
 
     fn set_default_nan(&mut self) -> Result<GPR, CompileError> {
         // Return registers may already be populated. Keep the saved FPCR out of
-        // the temp pool and X17, which move_location uses as scratch.
-        let old_fpcr = GPR::X16;
+        // the temp pool and X16, which move_location uses as scratch.
+        let old_fpcr = SCRATCH2_REG;
         self.assembler.emit_read_fpcr(old_fpcr)?;
         // DN is bit 25 of FPCR.
         self.assembler.emit_or(

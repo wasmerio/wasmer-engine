@@ -26,6 +26,7 @@ use wasmer_types::{
 type Assembler = VecAssembler<Aarch64Relocation>;
 
 pub(crate) const SCRATCH_REG: GPR = GPR::X16;
+pub(crate) const SCRATCH2_REG: GPR = GPR::X17;
 
 /// Force `dynasm!` to use the correct arch (aarch64) when cross-compiling.
 /// `dynasm!` proc-macro tries to auto-detect it by default by looking at the
