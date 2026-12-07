@@ -104,20 +104,20 @@ pub trait Machine {
     ///
     /// This method does not mark the register as used
     fn pick_gpr(&self) -> Option<Self::GPR>;
-    /// Picks an unused general purpose register for internal temporary use.
-    ///
-    /// This method does not mark the register as used
-    fn pick_temp_gpr(&self) -> Option<Self::GPR>;
     /// Get all used GPR
     fn get_used_gprs(&self) -> Vec<Self::GPR>;
     /// Get all used SIMD regs
     fn get_used_simd(&self) -> Vec<Self::SIMD>;
-    /// Picks an unused general purpose register and mark it as used
-    fn acquire_temp_gpr(&mut self) -> Option<Self::GPR>;
+    /// Acquires an unused temporary general purpose register and marks it as used.
+    ///
+    /// Returns an error if no temporary GPR is available.
+    fn acquire_temp_gpr(&mut self) -> Result<Self::GPR, CompileError>;
     /// Releases a temporary GPR.
     fn release_gpr(&mut self, gpr: Self::GPR);
-    /// Specify that a given register is in use.
-    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Self::GPR;
+    /// Marks the given currently unused GPR as used and returns it.
+    ///
+    /// Returns an error if the register is already in use.
+    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Result<Self::GPR, CompileError>;
     /// reserve a GPR
     fn reserve_gpr(&mut self, gpr: Self::GPR);
     /// Push used gpr to the stack. Return the bytes taken on the stack.
@@ -128,12 +128,10 @@ pub trait Machine {
     ///
     /// This method does not mark the register as used
     fn pick_simd(&self) -> Option<Self::SIMD>;
-    /// Picks an unused SIMD register for internal temporary use.
+    /// Acquires an unused temporary SIMD register and marks it as used.
     ///
-    /// This method does not mark the register as used
-    fn pick_temp_simd(&self) -> Option<Self::SIMD>;
-    /// Acquires a temporary XMM register.
-    fn acquire_temp_simd(&mut self) -> Option<Self::SIMD>;
+    /// Returns an error if no temporary SIMD register is available.
+    fn acquire_temp_simd(&mut self) -> Result<Self::SIMD, CompileError>;
     /// reserve a SIMD register
     fn reserve_simd(&mut self, simd: Self::SIMD);
     /// Releases a temporary XMM register.
