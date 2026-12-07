@@ -673,8 +673,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             }),
             Location::Imm64(_) => codegen_error!("memory.atomic address must be i32"),
             _ => {
-                let effective_addr = self.machine.acquire_temp_gpr().unwrap();
-                let upper_bound = self.machine.acquire_temp_gpr().unwrap();
+                let effective_addr = self.machine.acquire_temp_gpr()?;
+                let upper_bound = self.machine.acquire_temp_gpr()?;
                 self.machine.move_location_extend(
                     Size::S32,
                     false,
@@ -1045,11 +1045,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         if !self.host_interrupts {
             return Ok(());
         }
-        let reg = self.machine.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen(
-                "singlepass cannot acquire a register for the interrupt poll".into(),
-            )
-        })?;
+        let reg = self.machine.acquire_temp_gpr()?;
         self.machine.move_location(
             Size::S64,
             Location::Memory(
@@ -1331,7 +1327,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )
                 } else {
                     // Imported globals require one level of indirection.
-                    let tmp = self.machine.acquire_temp_gpr().unwrap();
+                    let tmp = self.machine.acquire_temp_gpr()?;
                     let offset = self
                         .vmoffsets
                         .vmctx_vmglobal_import_definition(global_index);
@@ -1367,7 +1363,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )
                 } else {
                     // Imported globals require one level of indirection.
-                    let tmp = self.machine.acquire_temp_gpr().unwrap();
+                    let tmp = self.machine.acquire_temp_gpr()?;
                     let offset = self
                         .vmoffsets
                         .vmctx_vmglobal_import_definition(global_index);
@@ -1963,8 +1959,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 let ret = self.acquire_location(&WpType::F32)?;
                 self.value_stack.push((ret, CanonicalizeType::None));
 
-                let tmp1 = self.machine.acquire_temp_gpr().unwrap();
-                let tmp2 = self.machine.acquire_temp_gpr().unwrap();
+                let tmp1 = self.machine.acquire_temp_gpr()?;
+                let tmp2 = self.machine.acquire_temp_gpr()?;
 
                 if self.config.enable_nan_canonicalization {
                     for ((loc, fp), tmp) in [(loc_a, tmp1), (loc_b, tmp2)] {
@@ -2114,8 +2110,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 let ret = self.acquire_location(&WpType::F64)?;
                 self.value_stack.push((ret, CanonicalizeType::None));
 
-                let tmp1 = self.machine.acquire_temp_gpr().unwrap();
-                let tmp2 = self.machine.acquire_temp_gpr().unwrap();
+                let tmp1 = self.machine.acquire_temp_gpr()?;
+                let tmp2 = self.machine.acquire_temp_gpr()?;
 
                 if self.config.enable_nan_canonicalization {
                     for ((loc, fp), tmp) in [(loc_a, tmp1), (loc_b, tmp2)] {
@@ -2537,9 +2533,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                 }
 
-                let table_base = self.machine.acquire_temp_gpr().unwrap();
-                let table_count = self.machine.acquire_temp_gpr().unwrap();
-                let sig_hash = self.machine.acquire_temp_gpr().unwrap();
+                let table_base = self.machine.acquire_temp_gpr()?;
+                let table_count = self.machine.acquire_temp_gpr()?;
+                let sig_hash = self.machine.acquire_temp_gpr()?;
 
                 if let Some(local_table_index) = local_fixed_funcref_table {
                     self.machine.move_location(
