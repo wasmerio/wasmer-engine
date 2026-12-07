@@ -113,7 +113,7 @@ pub trait Machine {
     /// Releases a temporary GPR.
     fn release_gpr(&mut self, gpr: Self::GPR);
     /// Specify that a given register is in use.
-    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Self::GPR;
+    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Result<Self::GPR, CompileError>;
     /// reserve a GPR
     fn reserve_gpr(&mut self, gpr: Self::GPR);
     /// Push used gpr to the stack. Return the bytes taken on the stack.

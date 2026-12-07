@@ -807,7 +807,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         }
         // mark the GPR used for Call as used
         self.machine
-            .reserve_unused_temp_gpr(self.machine.get_gpr_for_call());
+            .reserve_unused_temp_gpr(self.machine.get_gpr_for_call())?;
 
         let calling_convention = self.calling_convention;
 

@@ -1376,10 +1376,12 @@ impl Machine for MachineARM64 {
         assert!(self.used_gprs_remove(&gpr));
     }
 
-    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> GPR {
-        assert!(!self.used_gprs_contains(&gpr));
+    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> Result<GPR, CompileError> {
+        if self.used_gprs_contains(&gpr) {
+            codegen_error!("Singlepass cannot reserve already used GPR {gpr:?}");
+        }
         self.used_gprs_insert(gpr);
-        gpr
+        Ok(gpr)
     }
 
     fn reserve_gpr(&mut self, gpr: GPR) {

@@ -1945,10 +1945,12 @@ impl Machine for MachineRiscv {
         assert!(self.used_gprs_remove(&gpr));
     }
 
-    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Self::GPR {
-        assert!(!self.used_gprs_contains(&gpr));
+    fn reserve_unused_temp_gpr(&mut self, gpr: Self::GPR) -> Result<Self::GPR, CompileError> {
+        if self.used_gprs_contains(&gpr) {
+            codegen_error!("Singlepass cannot reserve already used GPR {gpr:?}");
+        }
         self.used_gprs_insert(gpr);
-        gpr
+        Ok(gpr)
     }
 
     fn reserve_gpr(&mut self, gpr: Self::GPR) {

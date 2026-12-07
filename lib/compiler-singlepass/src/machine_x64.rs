@@ -577,7 +577,7 @@ impl MachineX86_64 {
 
         let mut temps = vec![];
 
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         temps.push(compare);
         let value = self.acquire_temp_gpr()?;
         temps.push(value);
@@ -1956,10 +1956,12 @@ impl Machine for MachineX86_64 {
         assert!(self.used_gprs_remove(&gpr));
     }
 
-    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> GPR {
-        assert!(!self.used_gprs_contains(&gpr));
+    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> Result<GPR, CompileError> {
+        if self.used_gprs_contains(&gpr) {
+            codegen_error!("Singlepass cannot reserve already used GPR {gpr:?}");
+        }
         self.used_gprs_insert(gpr);
-        gpr
+        Ok(gpr)
     }
 
     fn reserve_gpr(&mut self, gpr: GPR) {
@@ -2357,7 +2359,7 @@ impl Machine for MachineX86_64 {
             Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
                 // Argument registers may still contain later parameters in the prologue,
                 // so use RAX (never an argument register) instead of picking any temp GPR.
-                Location::GPR(self.reserve_unused_temp_gpr(GPR::RAX))
+                Location::GPR(self.reserve_unused_temp_gpr(GPR::RAX)?)
             }
             Location::GPR(_) | Location::SIMD(_) => dest,
             _ => codegen_error!("singlepass move_location_extend unreachable"),
@@ -2718,7 +2720,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S32, loc_a, Location::GPR(GPR::RAX))?;
@@ -2747,7 +2749,7 @@ impl Machine for MachineX86_64 {
         _integer_overflow: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S32, loc_a, Location::GPR(GPR::RAX))?;
@@ -2774,7 +2776,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S32, loc_a, Location::GPR(GPR::RAX))?;
@@ -2802,7 +2804,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         let normal_path = self.assembler.get_label();
         let end = self.assembler.get_label();
@@ -4236,7 +4238,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -4268,7 +4270,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -4300,7 +4302,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -4373,7 +4375,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S64, loc_a, Location::GPR(GPR::RAX))?;
@@ -4402,7 +4404,7 @@ impl Machine for MachineX86_64 {
         _integer_overflow: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S64, loc_a, Location::GPR(GPR::RAX))?;
@@ -4429,7 +4431,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         self.assembler
             .emit_mov(Size::S64, loc_a, Location::GPR(GPR::RAX))?;
@@ -4457,7 +4459,7 @@ impl Machine for MachineX86_64 {
         integer_division_by_zero: Label,
     ) -> Result<usize, CompileError> {
         for reg in DIV_REM_REGISTERS {
-            self.reserve_unused_temp_gpr(reg);
+            self.reserve_unused_temp_gpr(reg)?;
         }
         let normal_path = self.assembler.get_label();
         let end = self.assembler.get_label();
@@ -6290,7 +6292,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -6322,7 +6324,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -6354,7 +6356,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
@@ -6386,7 +6388,7 @@ impl Machine for MachineX86_64 {
         heap_access_oob: Label,
         unaligned_atomic: Label,
     ) -> Result<(), CompileError> {
-        let compare = self.reserve_unused_temp_gpr(GPR::RAX);
+        let compare = self.reserve_unused_temp_gpr(GPR::RAX)?;
         self.memory_op(
             target,
             memarg,
