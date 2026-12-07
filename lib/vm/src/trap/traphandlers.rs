@@ -2237,17 +2237,30 @@ pub fn host_call_in_place() -> Option<HostCallInPlace> {
     })
 }
 
-/// The current stack pointer.
+/// The current stack pointer, or an address in the current frame where it
+/// cannot be read directly.
 #[inline(always)]
 fn stack_pointer() -> usize {
-    #[cfg(not(miri))]
-    {
-        psm::stack_pointer().addr()
+    let sp: usize;
+    cfg_select! {
+        target_arch = "aarch64" => {
+            unsafe { std::arch::asm!("mov {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+        }
+        target_arch = "x86_64" => {
+            unsafe { std::arch::asm!("mov {}, rsp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+        }
+        target_arch = "riscv64" => {
+            unsafe { std::arch::asm!("mv {}, sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+        }
+        target_arch = "loongarch64" => {
+            unsafe { std::arch::asm!("move {}, $sp", out(reg) sp, options(nomem, nostack, preserves_flags)) };
+        }
+        _ => {
+            let probe = 0u8;
+            sp = std::hint::black_box(ptr::from_ref(&probe)) as usize;
+        }
     }
-    #[cfg(miri)]
-    {
-        0
-    }
+    sp
 }
 
 #[cfg(windows)]
