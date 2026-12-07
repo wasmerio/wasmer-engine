@@ -316,6 +316,36 @@ fn test_wasm_slice_read_to_bytes_copies_every_element() {
 }
 
 #[test]
+fn test_wasm_slice_read_to_slice_returns_bytes_copied() {
+    let mut store = Store::default();
+    let mem = Memory::new(
+        &mut store,
+        MemoryType::new(wasmer_engine::Pages(1), None, false),
+    )
+    .unwrap();
+    let view = mem.view(&store);
+    let pattern: Vec<u8> = (0..64).map(|i| i as u8).collect();
+    view.write(0, &pattern).unwrap();
+
+    let s = wasmer_engine::WasmPtr::<u64>::new(0)
+        .slice(&view, 4)
+        .unwrap();
+    let mut buf = [std::mem::MaybeUninit::<u8>::new(0xff); 64];
+    let n = s.read_to_slice(&mut buf).unwrap();
+
+    assert_eq!(n, 4 * std::mem::size_of::<u64>());
+    let got: Vec<u8> = buf.iter().map(|b| unsafe { b.assume_init() }).collect();
+    assert_eq!(&got[..n], &pattern[..n]);
+    assert!(got[n..].iter().all(|&b| b == 0xff));
+
+    let mut small = [std::mem::MaybeUninit::<u8>::uninit(); 31];
+    assert!(matches!(
+        s.read_to_slice(&mut small),
+        Err(wasmer_engine::MemoryAccessError::BufferTooSmall)
+    ));
+}
+
+#[test]
 fn test_wasm_memory_size() {
     let mut store = Store::default();
 

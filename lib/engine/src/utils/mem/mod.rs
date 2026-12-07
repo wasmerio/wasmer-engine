@@ -29,6 +29,9 @@ pub enum MemoryAccessError {
     /// Pointer to memory is unaligned.
     #[error("unaligned pointer read")]
     UnalignedPointerRead,
+    /// Destination buffer is too small.
+    #[error("destination buffer is too small")]
+    BufferTooSmall,
 }
 
 impl From<MemoryAccessError> for RuntimeError {
@@ -300,12 +303,22 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
         self.buffer.write(self.offset, bytes)
     }
 
-    /// Reads this `WasmSlice` into a `slice`.
+    /// Reads the raw bytes of this `WasmSlice` into the start of `buf`.
+    ///
+    /// Returns the number of bytes written to `buf`, or
+    /// [`MemoryAccessError::BufferTooSmall`] if `buf` is shorter than
+    /// `len * size_of::<T>()` bytes.
     #[inline]
     pub fn read_to_slice(self, buf: &mut [MaybeUninit<u8>]) -> Result<usize, MemoryAccessError> {
-        let len = self.len.try_into().expect("WasmSlice length overflow");
+        let len: usize = self.len.try_into().expect("WasmSlice length overflow");
+        let byte_len = len
+            .checked_mul(mem::size_of::<T>())
+            .expect("WasmSlice length overflow");
+        let buf = buf
+            .get_mut(..byte_len)
+            .ok_or(MemoryAccessError::BufferTooSmall)?;
         self.buffer.read_uninit(self.offset, buf)?;
-        Ok(len)
+        Ok(byte_len)
     }
 
     /// Reads this `WasmSlice` into a `Vec`.
