@@ -281,36 +281,29 @@ fn test_non_shared_memory_copy_is_rejected() -> Result<(), String> {
     Ok(())
 }
 
-/// See https://github.com/wasmerio/wasmer/issues/5444
 #[test]
-#[cfg(feature = "sys")]
 fn test_wasm_slice_issue_5444() {
     let mut store = Store::default();
-    let wat = r#"(module
-(import "host" "memory" (memory 10 65536))
-)"#;
-    let module = Module::new(&store, wat)
-        .map_err(|e| format!("{e:?}"))
-        .unwrap();
-
     let mem = Memory::new(&mut store, MemoryType::new(10, Some(65536), false)).unwrap();
-
-    let imports = imports! {
-        "host" => {
-            "memory" => mem.clone(),
-        },
-    };
-
-    let _inst = Instance::new(&mut store, &module, &imports).unwrap();
-
     let view = mem.view(&store);
-    let slice = wasmer_engine::WasmSlice::<u64>::new(&view, 1, 10).unwrap();
-    let access = slice.access();
 
-    assert!(matches!(
-        access.err(),
-        Some(wasmer_engine::MemoryAccessError::UnalignedPointerRead)
-    ))
+    // Unaligned slices are now supported.
+    let data: Vec<u64> = (0..10)
+        .map(|i| 0x0102_0304_0506_0708u64 * (i + 1))
+        .collect();
+    let slice = wasmer_engine::WasmSlice::<u64>::new(&view, 1, 10).unwrap();
+    slice.write_slice(&data).unwrap();
+    assert_eq!(slice.read_to_vec().unwrap(), data);
+
+    let mut raw = [0u8; 80];
+    view.read(1, &mut raw).unwrap();
+    let expected: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(&raw[..], &expected[..]);
+
+    // Unaligned pointers are supported as well.
+    let ptr = wasmer_engine::WasmPtr::<u64>::new(1);
+    ptr.write(&view, 0xdead_beef_cafe_babe).unwrap();
+    assert_eq!(ptr.read(&view).unwrap(), 0xdead_beef_cafe_babe);
 }
 
 #[test]
@@ -345,6 +338,36 @@ fn test_wasm_slice_read_to_bytes_copies_every_element() {
 
     assert_eq!(b.len(), 2000 * std::mem::size_of::<u64>());
     assert_eq!(&b[..], &pattern[..]);
+}
+
+#[test]
+fn test_wasm_slice_read_to_slice_returns_bytes_copied() {
+    let mut store = Store::default();
+    let mem = Memory::new(
+        &mut store,
+        MemoryType::new(wasmer_engine::Pages(1), None, false),
+    )
+    .unwrap();
+    let view = mem.view(&store);
+    let pattern: Vec<u8> = (0..64).map(|i| i as u8).collect();
+    view.write(0, &pattern).unwrap();
+
+    let s = wasmer_engine::WasmPtr::<u64>::new(0)
+        .slice(&view, 4)
+        .unwrap();
+    let mut buf = [std::mem::MaybeUninit::<u8>::new(0xff); 64];
+    let n = s.read_to_slice(&mut buf).unwrap();
+
+    assert_eq!(n, 4 * std::mem::size_of::<u64>());
+    let got: Vec<u8> = buf.iter().map(|b| unsafe { b.assume_init() }).collect();
+    assert_eq!(&got[..n], &pattern[..n]);
+    assert!(got[n..].iter().all(|&b| b == 0xff));
+
+    let mut small = [std::mem::MaybeUninit::<u8>::uninit(); 31];
+    assert!(matches!(
+        s.read_to_slice(&mut small),
+        Err(wasmer_engine::MemoryAccessError::BufferTooSmall)
+    ));
 }
 
 #[test]
