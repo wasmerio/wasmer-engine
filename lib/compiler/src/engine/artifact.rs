@@ -531,7 +531,7 @@ impl Artifact {
                             .collect_vec()
                     });
                 }
-                crate::EH_FRAME_SECTION_NAME => {
+                crate::ELF_EH_FRAME_SECTION_NAME | crate::MACHO_EH_FRAME_SECTION_NAME => {
                     code.publish_eh_frame_section(section.address(), section.size())
                         .map_err(|e| {
                             CompileError::Resource(format!(
