@@ -895,13 +895,12 @@ pub unsafe extern "C" fn wasmer_vm_memory32_atomic_notify(
     cnt: u32,
 ) -> u32 {
     unsafe {
-        check_stack_space();
-        let result = {
+        let result = on_host_stack(|| {
             let instance = (*vmctx).instance_mut();
             let memory_index = LocalMemoryIndex::from_u32(memory_index);
 
             instance.local_memory_notify(memory_index, dst, cnt)
-        };
+        });
         if let Err(trap) = result {
             raise_lib_trap(trap);
         }
@@ -922,13 +921,12 @@ pub unsafe extern "C" fn wasmer_vm_imported_memory32_atomic_notify(
     cnt: u32,
 ) -> u32 {
     unsafe {
-        check_stack_space();
-        let result = {
+        let result = on_host_stack(|| {
             let instance = (*vmctx).instance_mut();
             let memory_index = MemoryIndex::from_u32(memory_index);
 
             instance.imported_memory_notify(memory_index, dst, cnt)
-        };
+        });
         if let Err(trap) = result {
             raise_lib_trap(trap);
         }
