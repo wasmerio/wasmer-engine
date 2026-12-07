@@ -17,16 +17,18 @@ __attribute__((visibility("hidden"))) bool wasmer_using_libunwind(void) {
   return __unw_add_dynamic_fde != NULL;
 }
 
-// Registers a whole zero-terminated `.eh_frame` section with libunwind, and
-// returns false without registering anything if the linked libunwind cannot.
+// Whether the linked libunwind can register a whole `.eh_frame` section.
 __attribute__((visibility("hidden"))) bool
+wasmer_libunwind_has_eh_frame_op(void) {
+  return __unw_add_dynamic_eh_frame_section != NULL &&
+         __unw_remove_dynamic_eh_frame_section != NULL;
+}
+
+// Registers a whole zero-terminated `.eh_frame` section with libunwind.
+// Only when `wasmer_libunwind_has_eh_frame_op` returns true.
+__attribute__((visibility("hidden"))) void
 wasmer_libunwind_add_eh_frame_section(const void* eh_frame) {
-  if (__unw_add_dynamic_eh_frame_section == NULL ||
-      __unw_remove_dynamic_eh_frame_section == NULL) {
-    return false;
-  }
   __unw_add_dynamic_eh_frame_section((uintptr_t)eh_frame);
-  return true;
 }
 
 // Only for a section that `wasmer_libunwind_add_eh_frame_section` registered.

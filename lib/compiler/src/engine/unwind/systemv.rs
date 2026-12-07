@@ -7,14 +7,21 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use gimli::{BaseAddresses, CieOrFde, EhFrame, NativeEndian, UnwindSection};
 use std::sync::Once;
 
+/// How the `.eh_frame` section of a registry is registered with the unwinder.
+enum RegisteredUnwindSection {
+    /// libgcc takes the whole zero-terminated `.eh_frame` section.
+    LibGcc(*const u8),
+    /// libunwind takes each FDE on its own.
+    LibunwindPerFde(Vec<*const u8>),
+    /// libunwind takes the whole `.eh_frame` section as one registration.
+    Libunwind(*const u8),
+}
+
 /// Represents a registry of function unwind information for System V ABI.
 pub struct UnwindRegistry {
     published: bool,
     eh_frames_published: bool,
-    registrations: Vec<*const u8>,
-    /// The `.eh_frame` section that libunwind holds as one registration, in
-    /// place of one of the `registrations` per FDE.
-    libunwind_section: Option<*const u8>,
+    registration: Option<RegisteredUnwindSection>,
     #[cfg(target_os = "macos")]
     compact_unwind_mgr: compact_unwind::CompactUnwindManager,
 }
@@ -24,7 +31,8 @@ unsafe extern "C" {
     fn __register_frame(fde: *const u8);
     fn __deregister_frame(fde: *const u8);
     fn wasmer_using_libunwind() -> bool;
-    fn wasmer_libunwind_add_eh_frame_section(eh_frame: *const u8) -> bool;
+    fn wasmer_libunwind_has_eh_frame_op() -> bool;
+    fn wasmer_libunwind_add_eh_frame_section(eh_frame: *const u8);
     fn wasmer_libunwind_remove_eh_frame_section(eh_frame: *const u8);
 }
 
@@ -59,6 +67,56 @@ fn using_libunwind() -> bool {
     cfg!(target_os = "macos") || unsafe { wasmer_using_libunwind() }
 }
 
+/// Validates the entries of an `.eh_frame` section, which must end with a
+/// four-byte zero terminator, and decides how to register it with the
+/// unwinder that is linked in.
+///
+/// We validate the section even for libgcc, which takes it as a whole.
+fn classify_unwind_section(eh_frame: &[u8]) -> Result<RegisteredUnwindSection, String> {
+    if !eh_frame.ends_with(&[0u8; 4]) {
+        return Err(
+            "The `.eh_frame` section must end with a four-byte zero terminator".to_string(),
+        );
+    }
+
+    let start = eh_frame.as_ptr() as usize;
+    let section = EhFrame::new(eh_frame, NativeEndian);
+    let bases = BaseAddresses::default().set_eh_frame(start as u64);
+    let mut entries = section.entries(&bases);
+    let mut fdes = Vec::new();
+    let mut last_cie = None;
+
+    // Note libunwind can only take a section as a whole when every FDE follows its own CIE.
+    let mut fdes_follow_cies = true;
+    let using_libunwind = using_libunwind();
+
+    while let Some(entry) = entries
+        .next()
+        .map_err(|err| format!("invalid `.eh_frame` entry: {err}"))?
+    {
+        match entry {
+            CieOrFde::Cie(cie) => last_cie = Some(cie.offset()),
+            CieOrFde::Fde(fde) => {
+                fdes_follow_cies &= last_cie == Some(fde.cie_offset().0);
+                if using_libunwind {
+                    fdes.push((start + fde.offset()) as *const u8);
+                }
+            }
+        }
+    }
+
+    let start = start as *const u8;
+    if !using_libunwind {
+        return Ok(RegisteredUnwindSection::LibGcc(start));
+    }
+
+    if !fdes.is_empty() && fdes_follow_cies && unsafe { wasmer_libunwind_has_eh_frame_op() } {
+        Ok(RegisteredUnwindSection::Libunwind(start))
+    } else {
+        Ok(RegisteredUnwindSection::LibunwindPerFde(fdes))
+    }
+}
+
 impl UnwindRegistry {
     /// Creates a new unwind registry with the given base address.
     pub fn new() -> Self {
@@ -76,8 +134,7 @@ impl UnwindRegistry {
         Self {
             published: false,
             eh_frames_published: false,
-            registrations: Vec::new(),
-            libunwind_section: None,
+            registration: None,
             #[cfg(target_os = "macos")]
             compact_unwind_mgr: Default::default(),
         }
@@ -89,82 +146,25 @@ impl UnwindRegistry {
             return Err("unwind registry has already been published".to_string());
         }
 
-        unsafe {
-            if let Some(eh_frame) = eh_frame {
-                self.register_eh_frames(eh_frame)?;
-            }
-        }
-
-        self.eh_frames_published = true;
-
-        Ok(())
-    }
-
-    unsafe fn register_eh_frames(&mut self, eh_frame: &[u8]) -> Result<(), String> {
-        let start = eh_frame.as_ptr() as usize;
-
-        // We're going to make a validation even for libgcc where we generally pass the entire
-        // input slice.
-        let section = EhFrame::new(eh_frame, NativeEndian);
-        let bases = BaseAddresses::default().set_eh_frame(start as u64);
-        let mut entries = section.entries(&bases);
-        let mut records = Vec::new();
-        let terminated = eh_frame.ends_with(&[0u8; 4]);
-
-        if using_libunwind() {
-            // libunwind walks a whole section up to its terminator, and stops
-            // without an error at the first FDE whose CIE is not the last one
-            // before it.
-            let mut last_cie = None;
-            let mut fdes_follow_their_cie = true;
-            while let Some(entry) = entries
-                .next()
-                .map_err(|err| format!("invalid `.eh_frame` entry: {err}"))?
-            {
-                match entry {
-                    CieOrFde::Cie(cie) => last_cie = Some(cie.offset()),
-                    CieOrFde::Fde(fde) => {
-                        fdes_follow_their_cie &= last_cie == Some(fde.cie_offset().0);
-                        records.push((start + fde.offset()) as *const u8);
+        if let Some(eh_frame) = eh_frame {
+            let section = classify_unwind_section(eh_frame)?;
+            unsafe {
+                match &section {
+                    RegisteredUnwindSection::LibGcc(start) => __register_frame(*start),
+                    RegisteredUnwindSection::LibunwindPerFde(fdes) => {
+                        for fde in fdes {
+                            __register_frame(*fde);
+                        }
+                    }
+                    RegisteredUnwindSection::Libunwind(start) => {
+                        wasmer_libunwind_add_eh_frame_section(*start)
                     }
                 }
             }
-
-            // Deregistering goes through all the records that libunwind
-            // holds: once for a section, but once per FDE for FDEs that were
-            // registered one by one, which takes seconds for a large module.
-            // A section without FDEs has nothing to register: on macOS, where
-            // the unwind info is published another way, that is every section.
-            if !records.is_empty()
-                && terminated
-                && fdes_follow_their_cie
-                && unsafe { wasmer_libunwind_add_eh_frame_section(start as *const u8) }
-            {
-                self.libunwind_section = Some(start as *const u8);
-                return Ok(());
-            }
-
-            for record in records {
-                unsafe { __register_frame(record) };
-                self.registrations.push(record);
-            }
-        } else {
-            while entries
-                .next()
-                .map_err(|err| format!("invalid `.eh_frame` entry: {err}"))?
-                .is_some()
-            {}
-
-            if !terminated {
-                return Err(
-                    "The `.eh_frame` section must end with a four-byte zero terminator".to_string(),
-                );
-            }
-
-            let start = start as *const u8;
-            unsafe { __register_frame(start) };
-            self.registrations.push(start);
+            self.registration = Some(section);
         }
+
+        self.eh_frames_published = true;
 
         Ok(())
     }
@@ -198,34 +198,29 @@ extern "C" fn atexit_handler() {
 impl Drop for UnwindRegistry {
     fn drop(&mut self) {
         if self.published || self.eh_frames_published {
-            if let Some(section) = self.libunwind_section {
-                // As below: leave the records alone during program shutdown.
-                if EXIT_CALLED.load(Ordering::SeqCst) {
-                    return;
-                }
-
-                unsafe { wasmer_libunwind_remove_eh_frame_section(section) };
+            // We don't want to deregister frames in UnwindRegistry::Drop as that could be called during
+            // program shutdown and can collide with release_registered_frames and lead to
+            // crashes.
+            if EXIT_CALLED.load(Ordering::SeqCst) {
+                return;
             }
 
-            // libgcc stores the frame entries as a linked list in decreasing sort order
-            // based on the PC value of the registered entry.
-            //
-            // As we store the registrations in increasing order, it would be O(N^2) to
-            // deregister in that order.
-            //
-            // To ensure that we just pop off the first element in the list upon every
-            // deregistration, walk our list of registrations backwards.
-            for registration in self.registrations.iter().rev() {
-                // We don't want to deregister frames in UnwindRegistry::Drop as that could be called during
-                // program shutdown and can collide with release_registered_frames and lead to
-                // crashes.
-                if EXIT_CALLED.load(Ordering::SeqCst) {
-                    return;
+            match &self.registration {
+                Some(RegisteredUnwindSection::LibGcc(start)) => unsafe {
+                    __deregister_frame(*start);
+                },
+                Some(RegisteredUnwindSection::LibunwindPerFde(fdes)) => {
+                    for fde in fdes {
+                        if EXIT_CALLED.load(Ordering::SeqCst) {
+                            return;
+                        }
+                        unsafe { __deregister_frame(*fde) };
+                    }
                 }
-
-                unsafe {
-                    __deregister_frame(*registration as *const _);
-                }
+                Some(RegisteredUnwindSection::Libunwind(start)) => unsafe {
+                    wasmer_libunwind_remove_eh_frame_section(*start);
+                },
+                None => {}
             }
 
             #[cfg(target_os = "macos")]
