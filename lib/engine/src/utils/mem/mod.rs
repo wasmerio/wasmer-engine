@@ -111,7 +111,23 @@ impl<'a, T: ValueType> WasmRef<'a, T> {
             unsafe { slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, mem::size_of::<T>()) };
         self.buffer.read(self.offset, buf)?;
         Ok(unsafe { out.assume_init() })
-        // Ok(self.access()?.read())
+    }
+
+    /// Writes to the location pointed to by this `WasmRef`.
+    ///
+    /// The value is copied into Wasm memory with its padding bytes zeroed.
+    #[inline]
+    pub fn write(self, val: T) -> Result<(), MemoryAccessError> {
+        let mut data = MaybeUninit::new(val);
+        let bytes = unsafe {
+            slice::from_raw_parts_mut(
+                data.as_mut_ptr() as *mut MaybeUninit<u8>,
+                mem::size_of::<T>(),
+            )
+        };
+        val.zero_padding_bytes(bytes);
+        let bytes = unsafe { slice::from_raw_parts(bytes.as_ptr() as *const u8, bytes.len()) };
+        self.buffer.write(self.offset, bytes)
     }
 }
 
@@ -244,6 +260,12 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
     #[inline]
     pub fn read(self, idx: u64) -> Result<T, MemoryAccessError> {
         self.index(idx).read()
+    }
+
+    /// Writes to an element of this slice.
+    #[inline]
+    pub fn write(self, idx: u64, val: T) -> Result<(), MemoryAccessError> {
+        self.index(idx).write(val)
     }
 
     /// Reads the entire slice into the given buffer.

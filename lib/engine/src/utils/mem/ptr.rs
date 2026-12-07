@@ -149,6 +149,12 @@ impl<T: ValueType, M: MemorySize> WasmPtr<T, M> {
         self.deref(view).read()
     }
 
+    /// Writes to the address pointed to by this `WasmPtr` in a memory.
+    #[inline]
+    pub fn write(&self, view: &MemoryView, val: T) -> Result<(), MemoryAccessError> {
+        self.deref(view).write(val)
+    }
+
     /// Creates a `WasmSlice` starting at this `WasmPtr` which allows reading
     /// and mutating of an array of value being pointed to.
     ///
