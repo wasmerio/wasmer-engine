@@ -52,29 +52,21 @@ impl Instance {
         module: &Module,
         instance: WebAssembly::Instance,
     ) -> Result<(Self, Exports), InstantiationError> {
-        let instance_exports = instance.exports();
-
-        let exports = module
-            .exports()
-            .map(|export_type| {
-                let name = export_type.name();
-                let extern_type = export_type.ty();
-                // Annotation is here to prevent spurious IDE warnings.
-                #[allow(unused_unsafe)]
-                let js_export =
-                    unsafe { js_sys::Reflect::get(&instance_exports, &name.into()).unwrap() };
-                let extern_ = match extern_type {
-                    ExternType::Function(function_type) => {
-                        Function::from_export_jsvalue(&mut *store, function_type, &js_export)
-                            .map(Extern::Function)
-                    }
-                    _ => Extern::from_jsvalue(&mut *store, extern_type, &js_export),
+        let js_module = module.as_js();
+        let mut values = js_module.export_values(&instance).into_iter();
+        let mut exports = Exports::new();
+        js_module.for_each_export_type(&mut |name, extern_type| {
+            let js_export = values.next().expect("a value for each export");
+            let extern_ = match extern_type {
+                ExternType::Function(function_type) => {
+                    Function::from_export_jsvalue(&mut *store, function_type, &js_export).map(Extern::Function)
                 }
-                .map_err(wasm_bindgen::JsValue::from)
-                .unwrap();
-                Ok((name.to_string(), extern_))
-            })
-            .collect::<Result<Exports, InstantiationError>>()?;
+                _ => Extern::from_jsvalue(&mut *store, extern_type, &js_export),
+            }
+            .map_err(wasm_bindgen::JsValue::from)
+            .unwrap();
+            exports.insert(name, extern_);
+        });
 
         let instance = Self {
             _handle: JsHandle::new(instance),

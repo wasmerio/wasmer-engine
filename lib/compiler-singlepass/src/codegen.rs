@@ -970,7 +970,11 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         };
 
         let local_memory_index = self.module.local_memory_index(memory_index);
-        let is_imported = local_memory_index.is_none();
+        // The definition of a local memory is stored inline in the vmctx,
+        // unless it is shared: a shared memory owns its definition so that it
+        // can outlive the instance, and its slot holds a pointer to it, like
+        // an imported memory.
+        let is_indirect = local_memory_index.is_none() || self.module.memories[memory_index].shared;
         let offset = if let Some(local_memory_index) = local_memory_index {
             self.vmoffsets.vmctx_vmmemory_definition(local_memory_index)
         } else {
@@ -980,7 +984,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         cb(
             self,
             need_check,
-            is_imported,
+            is_indirect,
             vmctx_offset(offset)?,
             self.special_labels.heap_access_oob,
             self.special_labels.unaligned_atomic,

@@ -18,6 +18,7 @@ mod middlewares;
 mod multi_value_imports;
 mod progress;
 mod serialize;
+mod shared_memory;
 mod traps;
 mod typed_functions;
 #[cfg(feature = "wast")]

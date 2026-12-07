@@ -156,6 +156,8 @@ pub struct VMMemory(pub(super) *mut wasm_memory_t);
 struct SharedMemoryPointer(*mut wasm_shared_memory_t);
 pub struct VMSharedMemory(Arc<SharedMemoryPointer>);
 pub(crate) type VMExternMemory = *mut wasm_memory_t;
+/// What a [`crate::SharedMemory`] holds on this backend.
+pub(crate) type VMDetachedMemory = VMSharedMemory;
 
 impl SharedMemoryPointer {
     fn new(ptr: *mut wasm_shared_memory_t) -> Self {

@@ -1,9 +1,9 @@
-use std::any::Any;
+use std::{any::Any, collections::HashMap};
 
 use crate::js::utils::js_handle::JsHandle;
-use js_sys::{Array, Function as JsFunction, Reflect, Symbol};
-use wasm_bindgen::{JsCast, JsValue};
-use wasmer_types::{FunctionType, RawValue, Type};
+use js_sys::{Array, Function as JsFunction, Object, Reflect, Symbol, WebAssembly};
+use wasm_bindgen::{JsCast, JsValue, prelude::wasm_bindgen};
+use wasmer_types::{ExternType, FunctionType, RawValue, Type};
 
 fn type_key() -> Symbol {
     Symbol::for_("wasmer.function-type")
@@ -28,6 +28,39 @@ fn decode_types(types: &Array) -> Option<Vec<Type>> {
             _ => None,
         })
         .collect()
+}
+
+// An instance can export thousands of functions: one call reads them all and
+// writes their types on them, from names and encoded types kept for each
+// module.
+#[wasm_bindgen(inline_js = r#"
+const plans = new WeakMap();
+export function set_plan(module, names, types) {
+  plans.set(module, { names, types });
+}
+export function forget_plan(module) {
+  plans.delete(module);
+}
+export function export_values(module, exports, key) {
+  const plan = plans.get(module);
+  if (plan === undefined) return undefined;
+  const { names, types } = plan;
+  const values = new Array(names.length);
+  for (let i = 0; i < names.length; i++) {
+    const value = exports[names[i]];
+    // As `Reflect.set`, which is slower: a function that cannot take its
+    // type goes without, as with `annotate_type`.
+    if (types[i] !== undefined) try { value[key] = types[i]; } catch {}
+    values[i] = value;
+  }
+  return values;
+}
+"#)]
+extern "C" {
+    fn set_plan(module: &WebAssembly::Module, names: &Array, types: &Array);
+    fn forget_plan(module: &WebAssembly::Module);
+    fn export_values(module: &WebAssembly::Module, exports: &Object, key: &Symbol)
+    -> Option<Array>;
 }
 
 /// The VM Function type
@@ -63,11 +96,61 @@ impl VMFunction {
     }
 
     pub(crate) fn annotate_type(function: &JsFunction, ty: &FunctionType) {
-        let encoded = Array::of2(
+        let _ = Reflect::set(function, type_key().as_ref(), &Self::encode_type(ty));
+    }
+
+    fn encode_type(ty: &FunctionType) -> Array {
+        Array::of2(
             &encode_types(ty.params()).into(),
             &encode_types(ty.results()).into(),
-        );
-        let _ = Reflect::set(function, type_key().as_ref(), &encoded);
+        )
+    }
+
+    /// The values that `exports`, the exports of an instance of `module`,
+    /// has for the names given to [`Self::set_export_types`] for `module`, in
+    /// order, with every function among them annotated with the type given
+    /// for it. `None` if none were given for `module` on this thread.
+    pub(crate) fn export_values(module: &WebAssembly::Module, exports: &Object) -> Option<Array> {
+        export_values(module, exports, &type_key())
+    }
+
+    /// Keeps `exports`, the name and type of each export of `module` in
+    /// order, for [`Self::export_values`]; functions of one type share one
+    /// encoded type.
+    pub(crate) fn set_export_types(
+        module: &WebAssembly::Module,
+        exports: impl FnOnce(&mut dyn FnMut(&str, &ExternType)),
+    ) {
+        let (names, types) = (Array::new(), Array::new());
+        let mut encoded = HashMap::<FunctionType, Array>::new();
+        exports(&mut |name, ty| {
+            names.push(&name.into());
+            types.push(&match ty {
+                ExternType::Function(ty) => match encoded.get(ty) {
+                    Some(array) => array.clone().into(),
+                    None => {
+                        let array = Self::encode_type(ty);
+                        encoded.insert(ty.clone(), array.clone());
+                        array.into()
+                    }
+                },
+                _ => JsValue::UNDEFINED,
+            });
+        });
+        set_plan(module, &names, &types);
+    }
+
+    /// Forgets what [`Self::set_export_types`] kept for `module`.
+    pub(crate) fn forget_export_types(module: &WebAssembly::Module) {
+        forget_plan(module);
+    }
+
+    /// A function that is already annotated with `ty`.
+    pub(crate) fn annotated(function: JsFunction, ty: FunctionType) -> Self {
+        Self {
+            function: JsHandle::new(function),
+            ty,
+        }
     }
 
     pub(crate) fn type_from_js(function: &JsFunction) -> Option<FunctionType> {

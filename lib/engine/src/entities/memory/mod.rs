@@ -216,8 +216,7 @@ impl Memory {
     /// backend supports shared memory operations.
     ///
     /// The handle keeps the memory's storage alive and can be sent to other
-    /// threads. A memory that a WebAssembly module defines, rather than
-    /// imports, can only be attached back to this store; see
+    /// threads, and attached to other stores; see
     /// [`SharedMemory::can_attach`].
     ///
     /// See [`SharedMemory`] and its methods for more information.

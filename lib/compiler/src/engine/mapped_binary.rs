@@ -17,7 +17,9 @@ use wasmer_vm::libcalls::function_pointer;
 
 use crate::GlobalFrameInfoRegistration;
 #[cfg(unix)]
-use crate::engine::unwind::UnwindRegistry;
+use crate::engine::unwind::{EXIT_CALLED, UnwindRegistry};
+#[cfg(unix)]
+use std::sync::atomic::Ordering;
 
 /// The `gimli` reader type used for DWARF sections loaded from an ELF image.
 ///
@@ -873,6 +875,12 @@ impl Drop for MemoryMappedBinary {
         // The registered `.eh_frame` records point into this mmap, so deregister
         // them while the mapping is still live.
         drop(self.unwind_registry.take());
+
+        // At process exit the unwind records are left registered (see
+        // `EXIT_CALLED`), so the code they point into must stay mapped.
+        if EXIT_CALLED.load(Ordering::SeqCst) {
+            return;
+        }
 
         if !self.base.is_null() && self.size != 0 {
             unsafe {

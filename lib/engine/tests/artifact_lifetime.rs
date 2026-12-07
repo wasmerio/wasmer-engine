@@ -1,0 +1,211 @@
+//! The native code of a module lives as long as something can run it: its
+//! `Module`, or a store with an instance or a function that points into it.
+//! After the last of them is gone, the engine must not keep it.
+#![cfg(all(
+    not(target_arch = "wasm32"),
+    any(feature = "cranelift", feature = "llvm", feature = "singlepass")
+))]
+
+use std::sync::Mutex;
+use wasmer_engine::*;
+use wasmer_types::TrapCode;
+
+/// The tests count the mappings of the whole process, so they run one at a
+/// time, and they are the only tests in this binary.
+static SERIAL: Mutex<()> = Mutex::new(());
+
+fn sys_engine() -> Engine {
+    #[cfg(feature = "cranelift")]
+    let engine: Engine =
+        wasmer_engine::sys::EngineBuilder::new(wasmer_engine::sys::Cranelift::default())
+            .engine()
+            .into();
+    #[cfg(all(not(feature = "cranelift"), feature = "singlepass"))]
+    let engine: Engine =
+        wasmer_engine::sys::EngineBuilder::new(wasmer_engine::sys::Singlepass::default())
+            .engine()
+            .into();
+    #[cfg(all(
+        not(feature = "cranelift"),
+        not(feature = "singlepass"),
+        feature = "llvm"
+    ))]
+    let engine: Engine =
+        wasmer_engine::sys::EngineBuilder::new(wasmer_engine::sys::LLVM::default())
+            .engine()
+            .into();
+    engine
+}
+
+const RUN_WAT: &str = r#"(module
+    (func (export "run") (result i32) i32.const 42)
+    (func $unreachable unreachable)
+    (func (export "trap") call $unreachable))"#;
+
+/// The number of executable mappings of this process, where the platform
+/// lists them: a loaded native artifact maps its code as one of them.
+#[cfg(unix)]
+fn executable_mappings() -> usize {
+    if !cfg!(target_os = "linux") {
+        return 0;
+    }
+    std::fs::read_to_string("/proc/self/maps")
+        .expect("read /proc/self/maps")
+        .lines()
+        // address perms offset dev inode [path]
+        .filter(|line| {
+            line.split_whitespace()
+                .nth(1)
+                .is_some_and(|perms| perms.contains('x'))
+        })
+        .count()
+}
+
+/// The number of open files of this process: an artifact that is mapped from
+/// a file keeps it open, to read its debug info and trap tables from it.
+#[cfg(unix)]
+fn open_files() -> usize {
+    std::fs::read_dir("/dev/fd").expect("read /dev/fd").count()
+}
+
+/// Loads a module with `load`, runs it and drops it with its store, many
+/// times on one engine: the process must not hold more for it afterwards.
+#[cfg(unix)]
+fn assert_loads_are_released(
+    engine: &Engine,
+    how: &str,
+    load: impl Fn(&Store) -> Result<Module, String>,
+) -> Result<(), String> {
+    let load_run_drop = || -> Result<(), String> {
+        let mut store = Store::new(engine.clone());
+        let module = load(&store)?;
+        let instance =
+            Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
+        let run = instance
+            .exports
+            .get_typed_function::<(), i32>(&store, "run")
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(run.call(&mut store).map_err(|e| format!("{e:?}"))?, 42);
+        Ok(())
+    };
+
+    // The first load may set up process-wide state.
+    load_run_drop()?;
+    let before = (executable_mappings(), open_files());
+    const LOADS: usize = 16;
+    for _ in 0..LOADS {
+        load_run_drop()?;
+    }
+    let after = (executable_mappings(), open_files());
+    assert!(
+        after.0 <= before.0 && after.1 <= before.1,
+        "{LOADS} loads of one {how} module on one engine, each dropped with its store, \
+         left more (executable mappings, open files): {before:?} -> {after:?}"
+    );
+    Ok(())
+}
+
+#[cfg(unix)]
+#[test]
+fn dropped_modules_release_their_code() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let module = Module::new(&engine, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    let artifact = module.serialize().map_err(|e| format!("{e:?}"))?;
+    drop(module);
+    let file = tempfile::NamedTempFile::new().map_err(|e| format!("{e:?}"))?;
+    std::fs::write(file.path(), &artifact).map_err(|e| format!("{e:?}"))?;
+
+    assert_loads_are_released(&engine, "compiled", |store| {
+        Module::new(store, RUN_WAT).map_err(|e| format!("{e:?}"))
+    })?;
+    assert_loads_are_released(&engine, "deserialized", |store| {
+        unsafe { Module::deserialize(store, artifact.clone()) }.map_err(|e| format!("{e:?}"))
+    })?;
+    assert_loads_are_released(&engine, "file-mapped", |store| {
+        unsafe { Module::deserialize_from_file(store, file.path()) }.map_err(|e| format!("{e:?}"))
+    })
+}
+
+#[test]
+fn instance_runs_after_module_is_dropped() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let mut store = Store::new(sys_engine());
+    let module = Module::new(&store, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    let instance =
+        Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
+    let run = instance
+        .exports
+        .get_typed_function::<(), i32>(&store, "run")
+        .map_err(|e| format!("{e:?}"))?;
+    let trap = instance
+        .exports
+        .get_typed_function::<(), ()>(&store, "trap")
+        .map_err(|e| format!("{e:?}"))?;
+    drop(instance);
+    drop(module);
+
+    // The store runs the code, and still finds its frames.
+    assert_eq!(run.call(&mut store).map_err(|e| format!("{e:?}"))?, 42);
+    let error = trap.call(&mut store).expect_err("unreachable traps");
+    assert_eq!(
+        error.clone().to_trap(),
+        Some(TrapCode::UnreachableCodeReached)
+    );
+    // The frame of the caller is only found through the unwind records of the
+    // code, which are kept with it, like its frame info.
+    assert_eq!(
+        error.trace().len(),
+        2,
+        "a trap after the module was dropped lost Wasm frames: {:?}",
+        error.trace()
+    );
+    Ok(())
+}
+
+#[test]
+fn table_calls_into_dropped_module() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let mut store = Store::new(engine.clone());
+    let callee = Module::new(
+        &store,
+        r#"(module (func (export "f") (result i32) i32.const 7))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let caller = Module::new(
+        &store,
+        r#"(module
+            (import "callee" "f" (func $f (result i32)))
+            (type $t (func (result i32)))
+            (table 1 funcref)
+            (elem (i32.const 0) $f)
+            (func (export "call") (result i32) i32.const 0 call_indirect (type $t)))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let callee_instance =
+        Instance::new(&mut store, &callee, &imports! {}).map_err(|e| format!("{e:?}"))?;
+    let f = callee_instance
+        .exports
+        .get_function("f")
+        .map_err(|e| format!("{e:?}"))?
+        .clone();
+    let caller_instance =
+        Instance::new(&mut store, &caller, &imports! { "callee" => { "f" => f } })
+            .map_err(|e| format!("{e:?}"))?;
+    let call = caller_instance
+        .exports
+        .get_typed_function::<(), i32>(&store, "call")
+        .map_err(|e| format!("{e:?}"))?;
+    drop((callee_instance, caller_instance, callee, caller));
+
+    // Load and drop other modules, so that freed code addresses get reused.
+    for _ in 0..8 {
+        let other = Store::new(engine.clone());
+        Module::new(&other, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    }
+
+    // The table of the caller still calls into the code of the callee.
+    assert_eq!(call.call(&mut store).map_err(|e| format!("{e:?}"))?, 7);
+    Ok(())
+}

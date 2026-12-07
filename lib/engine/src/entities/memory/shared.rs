@@ -1,7 +1,5 @@
 use std::{sync::Arc, time::Duration};
 
-use wasmer_types::StoreId;
-
 use crate::{
     AsStoreMut, AsStoreRef, Memory, MemoryError,
     error::AtomicsError,
@@ -15,9 +13,6 @@ use crate::{
 pub struct SharedMemory {
     pub(crate) memory: VMSharedMemory,
     ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>>,
-    /// The only store this memory can be attached to, when it reads its size
-    /// through the instance that defined it.
-    origin: Option<StoreId>,
 }
 
 /// Shared memory operations that do not hold the underlying memory alive.
@@ -46,7 +41,6 @@ impl Clone for SharedMemory {
         Self {
             memory: self.memory.clone(),
             ops: self.ops.clone(),
-            origin: self.origin,
         }
     }
 }
@@ -54,11 +48,7 @@ impl Clone for SharedMemory {
 impl SharedMemory {
     /// Create a new shared memory.
     pub(crate) fn new(memory: VMSharedMemory) -> Self {
-        Self {
-            memory,
-            ops: None,
-            origin: None,
-        }
+        Self { memory, ops: None }
     }
 
     /// Create a new shared memory with memory operations.
@@ -69,31 +59,17 @@ impl SharedMemory {
         Self {
             memory,
             ops: Some(ops),
-            origin: None,
         }
-    }
-
-    /// Restricts attaching to `origin`, the store of the instance that
-    /// defined the memory.
-    pub(crate) fn with_origin(mut self, origin: Option<StoreId>) -> Self {
-        self.origin = origin;
-        self
     }
 
     /// Whether [`SharedMemory::try_attach`] accepts `store`.
     ///
-    /// A memory can be attached to a store of the backend that created it.
-    /// A memory that a WebAssembly module defines itself, rather than
-    /// imports, keeps its size in the instance that defined it, so it can
-    /// only be attached to that instance's store. A memory created by the
-    /// host (with [`Memory::new`]) can be attached to any store of its
-    /// backend, on any thread, and outlives the store that created it.
+    /// A memory can be attached to any store of the backend that created
+    /// it, on any thread, and outlives the store that created it, whether it
+    /// was created by the host (with [`Memory::new`]) or defined by a
+    /// WebAssembly module.
     pub fn can_attach(&self, store: &impl AsStoreRef) -> bool {
-        let store = store.as_store_ref();
-        self.memory.is_for_store(&store)
-            && self
-                .origin
-                .is_none_or(|origin| origin == store.objects().id())
+        self.memory.is_for_store(&store.as_store_ref())
     }
 
     /// Attach this shared memory to the provided store.
@@ -109,13 +85,13 @@ impl SharedMemory {
     ///
     /// On the `js` backend this fails if the memory has not been delivered to
     /// the current worker (see `wasmer_engine::js::receive_shared_object_message`).
-    /// Other backends always succeed.
+    /// On the `sys` backend this fails if a custom `LinearMemory` cannot be
+    /// cloned for another attachment. Other backends always succeed.
     pub fn try_attach(self, store: &mut impl AsStoreMut) -> Result<Memory, MemoryError> {
         if !self.can_attach(store) {
             return Err(MemoryError::InvalidMemory {
                 reason: "this shared memory cannot be attached to this store: it belongs to \
-                         another backend, or it was defined by a WebAssembly instance of \
-                         another store"
+                         another backend"
                     .into(),
             });
         }
