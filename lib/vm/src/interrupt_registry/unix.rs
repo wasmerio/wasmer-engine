@@ -220,14 +220,14 @@ impl InterruptHandle {
             return Err(InterruptError::StoreNotRunning);
         }
         if entries & INTERRUPTED == 0 {
-            state.page.set_readable(false);
+            // Mark the store interrupted and register the page before revoking
+            // access.
+            state.entries.fetch_or(INTERRUPTED, Ordering::SeqCst);
             if !slow.registered && state.page.0.get().is_some() {
                 register_page(state);
                 slow.registered = true;
             }
-            // If the last entry exits in the meantime, it does not restore
-            // the page; the next entry does.
-            state.entries.fetch_or(INTERRUPTED, Ordering::SeqCst);
+            state.page.set_readable(false);
         }
         drop(slow);
         // A blocking `memory.atomic.wait` never reaches a poll, so wake it
