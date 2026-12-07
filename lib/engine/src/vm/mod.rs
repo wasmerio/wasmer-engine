@@ -26,7 +26,11 @@ define_vm_like!(FunctionCallback, Debug);
 define_vm_like!(Trampoline, Debug);
 
 define_vm_like!(Memory, Debug);
-define_vm_like!(SharedMemory);
+// A shared memory detached from any store. `sys` keeps the `LinearMemory` it
+// was detached from; the other backends detach to their `VMSharedMemory`.
+gen_rt_ty! {
+    pub(crate) VMSharedMemory(vm::VMDetachedMemory);
+}
 
 // Only `sys` has exceptions (see `crate::Exception`), so in a build with
 // other backends theirs are made but never read.

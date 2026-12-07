@@ -246,13 +246,13 @@ impl Instance {
             self.memory(local_index)
         } else {
             let import = self.imported_memory(index);
-            unsafe { *import.definition.as_ref() }
+            unsafe { VMMemoryDefinition::load(import.definition) }
         }
     }
 
     /// Return the indexed `VMMemoryDefinition`.
     fn memory(&self, index: LocalMemoryIndex) -> VMMemoryDefinition {
-        unsafe { *self.memory_ptr(index).as_ref() }
+        unsafe { VMMemoryDefinition::load(self.memory_ptr(index)) }
     }
 
     #[allow(dead_code)]
@@ -264,9 +264,30 @@ impl Instance {
     }
 
     /// Return the indexed `VMMemoryDefinition`.
+    ///
+    /// The definition of a local memory is stored inline in the `VMContext`,
+    /// unless the memory is shared: a shared memory owns its definition so
+    /// that it can outlive this instance, and its slot holds a pointer to it,
+    /// like an imported memory (see [`Self::is_local_memory_shared`]).
     fn memory_ptr(&self, index: LocalMemoryIndex) -> NonNull<VMMemoryDefinition> {
+        let slot = self.memory_slot_ptr(index);
+        if self.is_local_memory_shared(index) {
+            unsafe { *slot.cast::<NonNull<VMMemoryDefinition>>().as_ptr() }
+        } else {
+            slot
+        }
+    }
+
+    /// Return the `VMContext` slot of the indexed local memory.
+    fn memory_slot_ptr(&self, index: LocalMemoryIndex) -> NonNull<VMMemoryDefinition> {
         let index = usize::try_from(index.as_u32()).unwrap();
         NonNull::new(unsafe { self.memories_ptr().add(index) }).unwrap()
+    }
+
+    /// Whether the indexed local memory is shared, so that its `VMContext`
+    /// slot holds a pointer to its definition rather than the definition.
+    fn is_local_memory_shared(&self, index: LocalMemoryIndex) -> bool {
+        self.module.memories[self.module.memory_index(index)].shared
     }
 
     /// Return a pointer to the `VMMemoryDefinition`s.
@@ -424,14 +445,11 @@ impl Instance {
 
     /// Return the memory index for the given `VMMemoryDefinition`.
     pub(crate) fn memory_index(&self, memory: &VMMemoryDefinition) -> LocalMemoryIndex {
-        let begin: *const VMMemoryDefinition = self.memories_ptr() as *const _;
-        let end: *const VMMemoryDefinition = memory;
-        // TODO: Use `offset_from` once it stabilizes.
-        let index = LocalMemoryIndex::new(
-            (end as usize - begin as usize) / mem::size_of::<VMMemoryDefinition>(),
-        );
-        assert_lt!(index.index(), self.memories.len());
-        index
+        let memory: *const VMMemoryDefinition = memory;
+        (0..self.memories.len())
+            .map(LocalMemoryIndex::new)
+            .find(|&index| ptr::eq(self.memory_ptr(index).as_ptr(), memory))
+            .expect("the memory definition does not belong to this instance")
     }
 
     /// Grow memory by the specified amount of pages.
@@ -803,9 +821,9 @@ impl Instance {
         len: u32,
     ) -> Result<(), Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = unsafe { VMMemoryDefinition::load(import.definition) };
         // The following memory fill is not synchronized and is not atomic:
-        unsafe { memory_fill(memory, dst, val, len) }
+        unsafe { memory_fill(&memory, dst, val, len) }
     }
 
     /// Performs the `memory.init` operation.
@@ -835,7 +853,7 @@ impl Instance {
             .and_then(|d| d.as_deref())
             .unwrap_or(&[]);
 
-        let current_length = unsafe { memory.vmmemory().as_ref().current_length };
+        let current_length = unsafe { VMMemoryDefinition::load_current_length(memory.vmmemory()) };
         if src.checked_add(len).is_none_or(|n| n as usize > data.len())
             || dst
                 .checked_add(len)
@@ -949,7 +967,7 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         //if ! memory.shared {
         // We should trap according to spec, but official test rely on not trapping...
         //}
@@ -1006,7 +1024,7 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         //if ! memory.shared {
         // We should trap according to spec, but official test rely on not trapping...
         //}
@@ -1047,7 +1065,7 @@ impl Instance {
         count: u32,
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
-        let memory = unsafe { import.definition.as_ref() };
+        let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
         memory32_atomic_check_notify(memory, dst)?;
         let memory = self.get_vmmemory_mut(memory_index);
         Ok(memory.do_notify(dst, count))
@@ -1221,6 +1239,23 @@ impl VMInstance {
                 instance.imported_globals_ptr(),
                 imports.globals.len(),
             );
+            // A shared memory owns its definition, so that it stays valid for
+            // every store the memory is attached to after this instance is
+            // gone; compiled code reaches it through a pointer in the slot.
+            for (index, memory) in instance.memories.iter() {
+                if instance.is_local_memory_shared(index) {
+                    let slot = instance.memory_slot_ptr(index);
+                    let definition = memory.get(instance.context()).vmmemory();
+                    assert_ne!(
+                        slot, definition,
+                        "a shared memory must own its `VMMemoryDefinition`"
+                    );
+                    ptr::write(
+                        slot.cast::<NonNull<VMMemoryDefinition>>().as_ptr(),
+                        definition,
+                    );
+                }
+            }
             // these should already be set, add asserts here? for:
             // - instance.tables_ptr() as *mut VMTableDefinition
             // - instance.memories_ptr() as *mut VMMemoryDefinition
@@ -1459,7 +1494,7 @@ unsafe fn get_memory_slice<'instance>(
             instance.memory(local_memory_index)
         } else {
             let import = instance.imported_memory(init.location.memory_index);
-            *import.definition.as_ref()
+            VMMemoryDefinition::load(import.definition)
         };
         slice::from_raw_parts_mut(memory.base, memory.current_length)
     }
@@ -1649,7 +1684,7 @@ fn initialize_memories(
         }
         let start = start as usize;
         unsafe {
-            let current_length = memory.vmmemory().as_ref().current_length;
+            let current_length = VMMemoryDefinition::load_current_length(memory.vmmemory());
             if start
                 .checked_add(init.data.len())
                 .is_none_or(|end| end > current_length)
@@ -1729,6 +1764,7 @@ fn build_funcrefs(
         let anyfunc = VMCallerCheckedAnyfunc {
             func_ptr: func_ptr.0,
             include_m0_param: module_info.m0_pass_param_enabled,
+            uses_tail_call_conv: module_info.uses_tail_call_conv,
             type_signature_hash,
             vmctx: VMFunctionContext { vmctx: vmctx_ptr },
             call_trampoline,

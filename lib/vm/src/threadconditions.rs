@@ -22,6 +22,8 @@ pub enum WaiterError {
     TooManyWaiters,
     /// Atomic operations are disabled.
     AtomicsDisabled,
+    /// The address is out of bounds, or not aligned to the size of the value.
+    InvalidAddress,
 }
 
 impl std::fmt::Display for WaiterError {

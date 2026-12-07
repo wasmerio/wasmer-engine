@@ -1,7 +1,7 @@
-use std::sync::Arc;
+use std::{sync::Arc, time::Duration};
 
 use crate::{
-    AsStoreMut, Memory, MemoryError,
+    AsStoreMut, AsStoreRef, Memory, MemoryError,
     error::AtomicsError,
     location::{MemoryLocation, SharedMemoryOps},
     vm::VMSharedMemory,
@@ -62,6 +62,16 @@ impl SharedMemory {
         }
     }
 
+    /// Whether [`SharedMemory::try_attach`] accepts `store`.
+    ///
+    /// A memory can be attached to any store of the backend that created
+    /// it, on any thread, and outlives the store that created it, whether it
+    /// was created by the host (with [`Memory::new`]) or defined by a
+    /// WebAssembly module.
+    pub fn can_attach(&self, store: &impl AsStoreRef) -> bool {
+        self.memory.is_for_store(&store.as_store_ref())
+    }
+
     /// Attach this shared memory to the provided store.
     ///
     /// # Panics
@@ -75,8 +85,16 @@ impl SharedMemory {
     ///
     /// On the `js` backend this fails if the memory has not been delivered to
     /// the current worker (see `wasmer_engine::js::receive_shared_object_message`).
-    /// Other backends always succeed.
+    /// On the `sys` backend this fails if a custom `LinearMemory` cannot be
+    /// cloned for another attachment. Other backends always succeed.
     pub fn try_attach(self, store: &mut impl AsStoreMut) -> Result<Memory, MemoryError> {
+        if !self.can_attach(store) {
+            return Err(MemoryError::InvalidMemory {
+                reason: "this shared memory cannot be attached to this store: it belongs to \
+                         another backend"
+                    .into(),
+            });
+        }
         let memory = self.memory.try_into_vm_memory(store)?;
         Ok(Memory::new_from_existing(store, memory))
     }
@@ -110,6 +128,38 @@ impl SharedMemory {
         self.shared_ops()?.wait(location, timeout)
     }
 
+    /// Wait for the memory location to be notified, if it holds `expected`,
+    /// like `memory.atomic.wait32`.
+    ///
+    /// The value is compared atomically with registering the waiter, so a
+    /// notify that follows a store of another value is never missed. Returns
+    /// `0` when woken by a notify, `1` when the location does not hold
+    /// `expected`, and `2` when the timeout elapsed.
+    ///
+    /// Fails with [`AtomicsError::InvalidAddress`] when the location is out
+    /// of bounds or not 4-byte aligned.
+    pub fn wait32(
+        &self,
+        location: MemoryLocation,
+        expected: u32,
+        timeout: Option<Duration>,
+    ) -> Result<u32, AtomicsError> {
+        self.memory
+            .wait(location.address, WaitValue::U32(expected), timeout)
+    }
+
+    /// Like [`SharedMemory::wait32`], for a 64-bit value at an 8-byte
+    /// aligned location, like `memory.atomic.wait64`.
+    pub fn wait64(
+        &self,
+        location: MemoryLocation,
+        expected: u64,
+        timeout: Option<Duration>,
+    ) -> Result<u32, AtomicsError> {
+        self.memory
+            .wait(location.address, WaitValue::U64(expected), timeout)
+    }
+
     /// Disable atomics for this memory.
     ///
     /// All subsequent atomic wait calls will produce a trap.
@@ -132,6 +182,13 @@ impl SharedMemory {
     pub fn wake_all_atomic_waiters(&self) -> Result<(), AtomicsError> {
         self.shared_ops()?.wake_all_atomic_waiters()
     }
+}
+
+/// The value [`SharedMemory::wait32`] and [`SharedMemory::wait64`] expect.
+#[derive(Clone, Copy)]
+pub(crate) enum WaitValue {
+    U32(u32),
+    U64(u64),
 }
 
 impl MemoryOps {

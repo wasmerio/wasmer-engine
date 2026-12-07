@@ -1,6 +1,7 @@
 //! The `vm` module re-exports wasmer-vm types.
 use crate::entities::{Function, Global, Memory, Table, Tag};
 use crate::store::AsStoreMut;
+use std::{sync::Arc, time::Duration};
 pub use wasmer_vm::*;
 // Deliberately shadow the glob re-export: `VMExternRef` is an implementation
 // detail of `ExternRef` and is not part of the public API.
@@ -24,6 +25,44 @@ pub(crate) type VMExternTag = InternalStoreHandle<VMTag>;
 
 /// The type of function callbacks in the `sys` VM.
 pub type VMFunctionCallback = *const VMFunctionBody;
+
+/// What a [`crate::SharedMemory`] holds in the `sys` VM.
+///
+/// It keeps the [`VMMemory`] it was detached from, which may be an embedder's
+/// `LinearMemory` wrapper from its `Tunables` (such as one that accounts for
+/// memory), and attaches that rather than the [`VMSharedMemory`] it wraps,
+/// so that the wrapper sees growth in every store.
+#[derive(Debug, Clone)]
+pub(crate) struct VMDetachedMemory {
+    memory: Arc<VMMemory>,
+    shared: VMSharedMemory,
+}
+
+impl VMDetachedMemory {
+    /// Detaches `memory`, which must be shared.
+    pub(crate) fn new(memory: VMMemory) -> Result<Self, MemoryError> {
+        Ok(Self {
+            shared: memory.as_shared()?,
+            memory: Arc::new(memory),
+        })
+    }
+
+    /// The memory to attach to a store: the last handle's own memory, or a
+    /// clone of it while other handles remain.
+    pub(crate) fn into_vm_memory(self) -> Result<VMMemory, MemoryError> {
+        Arc::try_unwrap(self.memory).or_else(|memory| memory.try_clone())
+    }
+
+    /// See [`crate::SharedMemory::wait32`].
+    pub(crate) fn wait(
+        &self,
+        address: u32,
+        expected: ExpectedValue,
+        timeout: Option<Duration>,
+    ) -> Result<u32, WaiterError> {
+        self.shared.wait(address, expected, timeout)
+    }
+}
 
 impl crate::VMExternToExtern for VMExtern {
     fn to_extern(self, store: &mut impl AsStoreMut) -> crate::Extern {

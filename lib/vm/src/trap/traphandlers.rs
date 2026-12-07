@@ -877,6 +877,11 @@ pub unsafe fn resume_panic(payload: Box<dyn Any + Send>) -> ! {
 /// # Safety
 ///
 /// Highly unsafe since `closure` won't have any dtors run.
+//
+// Always inlined: the switch to the Wasm stack makes this save every
+// callee-saved register, and a caller that is not inlined into saves them
+// again; the result would also come back through memory.
+#[inline(always)]
 pub unsafe fn catch_traps<F, R: 'static>(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     config: &VMConfig,
@@ -925,6 +930,9 @@ struct VmThread {
     /// the global `STACK_POOL`, whose atomics it saves, and a coroutine that
     /// is done puts its stack back here.
     stack_cache: ManuallyDrop<Cell<Option<DefaultStack>>>,
+    /// The top of the embedder's stack of executing stores (see
+    /// [`store_context_slot`]).
+    store_context: Cell<*const ()>,
 }
 
 const _: () = assert!(!mem::needs_drop::<VmThread>());
@@ -951,6 +959,7 @@ impl VmThread {
             suspendable: Cell::new(None),
             entries: ManuallyDrop::new(EntrySlots::new()),
             stack_cache: ManuallyDrop::new(Cell::new(None)),
+            store_context: Cell::new(ptr::null()),
         }
     }
 
@@ -993,6 +1002,19 @@ impl VmThread {
     fn keeps(&self) -> bool {
         self.setup.get() == Setup::Ready
     }
+}
+
+/// A thread-local slot that the embedder keeps the top of its stack of
+/// executing stores in: null until it installs one, and never touched here.
+///
+/// It lives in the VM's own thread-local so that a call that installs a store
+/// and then enters Wasm looks the thread up once, not once for each: where a
+/// thread-local access is a function call, as on macOS, that call is a good
+/// part of what entering Wasm costs.
+#[doc(hidden)]
+#[inline(always)]
+pub fn store_context_slot() -> &'static Cell<*const ()> {
+    &VmThread::get().store_context
 }
 
 /// Releases what a thread caches when it exits (see [`THREAD_EXIT`]): the
@@ -1669,9 +1691,14 @@ unsafe fn resume_entry(
     trap_handler: Option<*const TrapHandlerFn<'static>>,
 ) -> Result<(), UnwindReason> {
     let stacks = &thread.stacks;
-    if let Some(in_place) = stacks.in_place.get() {
-        return unsafe { resume_entry_from_in_place(thread, in_place, entry, job, trap_handler) };
+    // A trap handler context is installed while Wasm runs on the thread: this
+    // call is made from a host function that Wasm called, and resumes its
+    // coroutine out of line (see `resume_nested_entry`).
+    if !thread.trap_handler.load(Ordering::Relaxed).is_null() {
+        return unsafe { resume_nested_entry(thread, entry, job, trap_handler) };
     }
+    // Host code runs in place only while Wasm runs.
+    debug_assert!(stacks.in_place.get().is_none());
     // However the call ends, even if the coroutine panics, the thread is back
     // in the host code that called. Host code runs with the Wasm stack
     // taken, wherever it runs; a host function that called back into Wasm
@@ -1686,18 +1713,25 @@ unsafe fn resume_entry(
     unsafe { entry_outcome(coro, resumed) }
 }
 
-/// [`resume_entry`] from host code in place on `in_place`: the coroutine is
-/// resumed from the stack beneath it (see [`Stacks::in_place`]). Out of line,
-/// so that the common case does not carry it.
+/// [`resume_entry`] for a call made while Wasm runs on the thread: from a host
+/// function that Wasm called, on the native stack or in place on a Wasm stack,
+/// in which case the coroutine is resumed from the stack beneath it (see
+/// [`Stacks::in_place`]).
+///
+/// Out of line, unlike the outermost call's resume. With the switch inlined
+/// into its caller, a typed call from a host function on the native stack
+/// back into Wasm took about 5 ns more (21 ns, against 16 ns out of line, on
+/// Apple M5), while the same inlined code is the fastest for the outermost
+/// call. Neither code alignment nor the frame's stack address changed that.
+/// `#[cold]`, so that the outermost call does not branch around it.
 ///
 /// # Safety
 ///
 /// As for [`resume_entry`].
 #[cold]
 #[inline(never)]
-unsafe fn resume_entry_from_in_place(
+unsafe fn resume_nested_entry(
     thread: &VmThread,
-    in_place: NonNull<WasmStack>,
     entry: &mut EntryCoroutine,
     job: &EntryJob,
     trap_handler: Option<*const TrapHandlerFn<'static>>,
@@ -1708,7 +1742,12 @@ unsafe fn resume_entry_from_in_place(
     }
     let coro = &mut entry.coro;
     let resumed = TrapHandlerContext::install(thread, trap_handler, coro.trap_handler(), || {
-        on_parent_of_in_place(stacks, in_place, || coro.resume(ptr::from_ref(job)))
+        match stacks.in_place.get() {
+            None => coro.resume(ptr::from_ref(job)),
+            Some(in_place) => {
+                on_parent_of_in_place(stacks, in_place, || coro.resume(ptr::from_ref(job)))
+            }
+        }
     });
     unsafe { entry_outcome(coro, resumed) }
 }

@@ -15,7 +15,7 @@ use crate::{VMBuiltinFunctionIndex, VMFunction};
 use std::convert::TryFrom;
 use std::hash::{Hash, Hasher};
 use std::ptr::{self, NonNull};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use wasmer_types::RawValue;
 
 /// Union representing the first parameter passed when calling a function.
@@ -75,6 +75,9 @@ pub struct VMFunctionImport {
 
     /// Flag if the function requires extra the m0 argument (used for m0 optimization dispatch).
     pub include_m0_param: bool,
+
+    /// Whether the imported entry point uses Cranelift's tail calling convention.
+    pub uses_tail_call_conv: bool,
 }
 
 #[cfg(test)]
@@ -100,6 +103,10 @@ mod test_vmfunction_import {
         assert_eq!(
             offset_of!(VMFunctionImport, environment),
             usize::from(offsets.vmfunction_import_vmctx())
+        );
+        assert_eq!(
+            offset_of!(VMFunctionImport, uses_tail_call_conv),
+            usize::from(offsets.vmfunction_import_uses_tail_call_conv())
         );
     }
 }
@@ -622,6 +629,8 @@ pub struct VMCallerCheckedAnyfunc {
     pub type_signature_hash: VMSignatureHash,
     /// Whether the function entry point takes a hidden memory #0 base parameter.
     pub include_m0_param: bool,
+    /// Whether the entry point uses Cranelift's tail calling convention.
+    pub uses_tail_call_conv: bool,
     /// Function `VMContext` or host env.
     pub vmctx: VMFunctionContext,
     /// Address of the function call trampoline to invoke this function using
@@ -649,6 +658,7 @@ impl VMCallerCheckedAnyfunc {
             },
             call_trampoline: null_call_trampoline,
             include_m0_param: false,
+            uses_tail_call_conv: false,
         }
     }
 }
@@ -659,6 +669,7 @@ impl PartialEq for VMCallerCheckedAnyfunc {
             && self.type_signature_hash == other.type_signature_hash
             && self.vmctx == other.vmctx
             && self.include_m0_param == other.include_m0_param
+            && self.uses_tail_call_conv == other.uses_tail_call_conv
             && ptr::fn_addr_eq(self.call_trampoline, other.call_trampoline)
     }
 }
@@ -671,6 +682,7 @@ impl Hash for VMCallerCheckedAnyfunc {
         self.type_signature_hash.hash(state);
         self.vmctx.hash(state);
         self.include_m0_param.hash(state);
+        self.uses_tail_call_conv.hash(state);
         ptr::hash(self.call_trampoline as *const (), state);
     }
 }
@@ -702,6 +714,10 @@ mod test_vmcaller_checked_anyfunc {
         assert_eq!(
             offset_of!(VMCallerCheckedAnyfunc, vmctx),
             usize::from(offsets.vmcaller_checked_anyfunc_vmctx())
+        );
+        assert_eq!(
+            offset_of!(VMCallerCheckedAnyfunc, uses_tail_call_conv),
+            usize::from(offsets.vmcaller_checked_anyfunc_uses_tail_call_conv())
         );
         assert_eq!(
             offset_of!(VMCallerCheckedAnyfunc, call_trampoline),
@@ -865,6 +881,52 @@ pub struct VMMemoryDefinition {
 
     /// The current logical size of this linear memory in bytes.
     pub current_length: usize,
+}
+
+impl VMMemoryDefinition {
+    /// Returns a copy of the definition at `definition`, whose
+    /// `current_length` is loaded atomically.
+    ///
+    /// The `current_length` of a shared memory changes while other threads
+    /// read it, so it is only ever accessed atomically, like compiled code's
+    /// `memory.size` of a shared memory does. Its `base` never changes, so
+    /// it is read as is.
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`.
+    pub unsafe fn load(definition: NonNull<Self>) -> Self {
+        unsafe {
+            Self {
+                base: (*definition.as_ptr()).base,
+                current_length: Self::load_current_length(definition),
+            }
+        }
+    }
+
+    /// Atomically loads the `current_length` of the definition at
+    /// `definition`. See [`Self::load`].
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`.
+    pub unsafe fn load_current_length(definition: NonNull<Self>) -> usize {
+        unsafe {
+            AtomicUsize::from_ptr(&raw mut (*definition.as_ptr()).current_length)
+                .load(Ordering::Acquire)
+        }
+    }
+
+    /// Atomically stores the `current_length` of the definition at
+    /// `definition`, after the memory has grown to it. See [`Self::load`].
+    ///
+    /// # Safety
+    /// `definition` must point to a valid `VMMemoryDefinition`, and the
+    /// memory must be accessible up to `current_length`.
+    pub(crate) unsafe fn store_current_length(definition: NonNull<Self>, current_length: usize) {
+        unsafe {
+            AtomicUsize::from_ptr(&raw mut (*definition.as_ptr()).current_length)
+                .store(current_length, Ordering::SeqCst)
+        }
+    }
 }
 
 /// # Safety

@@ -3,9 +3,9 @@
 use crate::{
     codegen_error,
     common_decl::Size,
-    location::{Location as AbstractLocation, Reg},
-    machine::{MaybeImmediate, NATIVE_PAGE_SIZE},
-    machine_riscv::{ImmType, RISCV_RETURN_VALUE_REGISTERS},
+    location::Location as AbstractLocation,
+    machine::{Machine, MaybeImmediate, NATIVE_PAGE_SIZE},
+    machine_riscv::{ImmType, MachineRiscv, RISCV_RETURN_VALUE_REGISTERS},
     output_reporter::ChunkedOutputReporter,
     riscv_decl::{ArgumentRegisterAllocator, RiscvRegister},
 };
@@ -14,11 +14,11 @@ pub use crate::{
     riscv_decl::{FPR, GPR},
 };
 use dynasmrt::{DynasmApi, DynasmLabelApi, VecAssembler, riscv::RiscvRelocation};
+use itertools::Itertools;
 use wasmer_compiler::types::function::Compilation;
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, Type, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, Type, VMOffsets,
     target::{CallingConvention, CpuFeature},
-    vmctx_offset,
 };
 
 type Assembler = VecAssembler<RiscvRelocation>;
@@ -1779,8 +1779,9 @@ fn allocate_stack_with_probe(
 }
 
 pub fn gen_std_trampoline_riscv(
+    machine: &MachineRiscv,
     sig: &FunctionType,
-    _calling_convention: CallingConvention,
+    calling_convention: CallingConvention,
     progress_callback: Option<&CompilationProgressCallback>,
 ) -> Result<Compilation, CompileError> {
     let mut a = Assembler::new(0);
@@ -1801,12 +1802,21 @@ pub fn gen_std_trampoline_riscv(
         ; mv X(args), a2
     );
 
-    let stack_args = sig.params().len().saturating_sub(7); //1st arg is ctx, not an actual arg
-    let stack_return_slots = sig
+    let mut stack_offset = 8 * sig
         .results()
         .len()
         .saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len());
-    let mut stack_offset = u32::try_from((stack_args + stack_return_slots) * 8)
+    let param_types = std::iter::once(Type::I64)
+        .chain(sig.params().iter().copied())
+        .collect_vec();
+    let param_locations = machine.get_typed_param_locations(
+        &param_types,
+        sig.results().len(),
+        false,
+        &mut stack_offset,
+        calling_convention,
+    )?;
+    let mut stack_offset = u32::try_from(stack_offset)
         .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
     if stack_offset > 0 {
         stack_offset = stack_offset.next_multiple_of(16);
@@ -1815,8 +1825,7 @@ pub fn gen_std_trampoline_riscv(
 
     // Move arguments to their locations.
     // `callee_vmctx` is already in the first argument register, so no need to move.
-    let mut caller_stack_offset: i32 = stack_return_slots as i32 * 8;
-    for (i, param) in sig.params().iter().enumerate() {
+    for (i, (param, dst)) in sig.params().iter().zip(&param_locations[1..]).enumerate() {
         let sz = match *param {
             Type::I32 | Type::F32 => Size::S32,
             Type::I64 | Type::F64 => Size::S64,
@@ -1827,25 +1836,13 @@ pub fn gen_std_trampoline_riscv(
                 *param
             ),
         };
-        match i {
-            0..=6 => {
-                a.emit_ld(
-                    sz,
-                    false,
-                    Location::GPR(GPR::from_index(i + 10 + 1).unwrap()),
-                    Location::Memory(args, (i * 16) as i32),
-                )?;
-            }
-            _ => {
-                let args_offset = (i * 16) as i32;
-                let arg_location = mem_addr_with_immediate(&mut a, args, args_offset, SCRATCH_REG)?;
-                a.emit_ld(sz, false, Location::GPR(SCRATCH_REG), arg_location)?;
-
-                let arg_dest_location =
-                    mem_addr_with_immediate(&mut a, GPR::Sp, caller_stack_offset, SCRATCH2_REG)?;
-                a.emit_sd(sz, Location::GPR(SCRATCH_REG), arg_dest_location)?;
-                caller_stack_offset += 8;
-            }
+        let src = mem_addr_with_immediate(&mut a, args, (i * 16) as i32, SCRATCH_REG)?;
+        if let Location::Memory(base, offset) = *dst {
+            a.emit_ld(sz, true, Location::GPR(SCRATCH_REG), src)?;
+            let dst = mem_addr_with_immediate(&mut a, base, offset, SCRATCH2_REG)?;
+            a.emit_sd(Size::S64, Location::GPR(SCRATCH_REG), dst)?;
+        } else {
+            a.emit_ld(sz, true, *dst, src)?;
         }
         output_reporter.check(a.offset().0)?;
     }
@@ -1856,8 +1853,10 @@ pub fn gen_std_trampoline_riscv(
     // Write return values.
     let mut n_stack_return_slots: usize = 0;
     for i in 0..sig.results().len() {
-        let src = if let Some(&reg) = RISCV_RETURN_VALUE_REGISTERS.get(i) {
-            reg
+        let src = if sig.results().len() == 1 {
+            machine.get_scalar_return_location(sig.results()[i])
+        } else if let Some(&reg) = RISCV_RETURN_VALUE_REGISTERS.get(i) {
+            Location::GPR(reg)
         } else {
             let addr = mem_addr_with_immediate(
                 &mut a,
@@ -1867,11 +1866,11 @@ pub fn gen_std_trampoline_riscv(
             )?;
             a.emit_ld(Size::S64, false, Location::GPR(SCRATCH_REG), addr)?;
             n_stack_return_slots += 1;
-            SCRATCH_REG
+            Location::GPR(SCRATCH_REG)
         };
         let offset = 16 * i as i32;
         let addr = mem_addr_with_immediate(&mut a, args, offset, SCRATCH2_REG)?;
-        a.emit_sd(Size::S64, Location::GPR(src), addr)?;
+        a.emit_sd(Size::S64, src, addr)?;
         output_reporter.check(a.offset().0)?;
     }
 
@@ -1920,7 +1919,7 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
     // Copy arguments.
     if !sig.params().is_empty() {
         let mut argalloc = ArgumentRegisterAllocator::default();
-        argalloc.next(Type::I64).unwrap(); // skip VMContext
+        argalloc.next(Type::I64)?; // skip VMContext
 
         let mut stack_param_count: u32 = 0;
 
@@ -1933,7 +1932,14 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
                         &mut a,
                         GPR::Sp,
                         // We push 2 values onto the stack (16B).
-                        (stack_offset + stack_param_count + 16) as _,
+                        (stack_offset
+                            + stack_param_count
+                            + 16
+                            + 8 * sig
+                                .results()
+                                .len()
+                                .saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len())
+                                as u32) as _,
                         SCRATCH_REG,
                     )?;
                     a.emit_ld(Size::S64, false, Location::GPR(SCRATCH_REG), arg_location)?;
@@ -1974,9 +1980,15 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
     if !sig.results().is_empty() {
         assert_eq!(sig.results().len(), 1);
         a.emit_ld(
-            Size::S64,
+            match sig.results()[0] {
+                Type::F32 => Size::S32,
+                _ => Size::S64,
+            },
             false,
-            Location::GPR(GPR::X10),
+            match sig.results()[0] {
+                Type::F32 | Type::F64 => Location::SIMD(FPR::F10),
+                _ => Location::GPR(GPR::X10),
+            },
             Location::Memory(GPR::Sp, 0),
         )?;
     }
@@ -2010,157 +2022,6 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
     body.shrink_to_fit();
     output_reporter.finish(body.len())?;
     Ok(body)
-}
-
-// Singlepass calls import functions through a trampoline.
-pub fn gen_import_call_trampoline_riscv(
-    vmoffsets: &VMOffsets,
-    index: FunctionIndex,
-    sig: &FunctionType,
-    _calling_convention: CallingConvention,
-    progress_callback: Option<&CompilationProgressCallback>,
-) -> Result<Vec<u8>, CompileError> {
-    let mut a = Assembler::new(0);
-    let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
-
-    // Singlepass internally treats all arguments as integers
-    // For the standard System V calling convention requires
-    //  floating point arguments to be passed in FPR registers.
-    //  Translation is expensive, so only do it if needed.
-    if sig
-        .params()
-        .iter()
-        .any(|&x| x == Type::F32 || x == Type::F64)
-    {
-        const PARAM_REGS: &[GPR] = &[
-            // X10 is skipped intentionally
-            GPR::X11,
-            GPR::X12,
-            GPR::X13,
-            GPR::X14,
-            GPR::X15,
-            GPR::X16,
-            GPR::X17,
-        ];
-        const PARAM_REGS_COUNT: usize = PARAM_REGS.len();
-
-        // Allocate stack space for arguments.
-        let stack_offset: i32 = if sig.params().len() > PARAM_REGS_COUNT {
-            (PARAM_REGS_COUNT * 8) as i32
-        } else {
-            (sig.params().len() as i32) * 8
-        };
-        if stack_offset > 0 {
-            if ImmType::Bits12Subtraction.compatible_imm(stack_offset as _) {
-                a.emit_sub(
-                    Size::S64,
-                    Location::GPR(GPR::Sp),
-                    Location::Imm64(stack_offset as _),
-                    Location::GPR(GPR::Sp),
-                )?;
-            } else {
-                a.emit_mov_imm(Location::GPR(SCRATCH_REG), stack_offset as _)?;
-                a.emit_sub(
-                    Size::S64,
-                    Location::GPR(GPR::Sp),
-                    Location::GPR(SCRATCH_REG),
-                    Location::GPR(GPR::Sp),
-                )?;
-            }
-        }
-
-        // Store all arguments to the stack to prevent overwrite.
-
-        let mut param_locations = vec![];
-        /* Clippy is wrong about using `i` to index `PARAM_REGS` here. */
-        #[allow(clippy::needless_range_loop)]
-        for i in 0..sig.params().len() {
-            let loc = match i {
-                0..PARAM_REGS_COUNT => {
-                    let loc = Location::Memory(GPR::Sp, (i * 8) as i32);
-                    a.emit_sd(Size::S64, Location::GPR(PARAM_REGS[i]), loc)?;
-                    loc
-                }
-                _ => Location::Memory(GPR::Sp, stack_offset + ((i - PARAM_REGS_COUNT) * 8) as i32),
-            };
-            param_locations.push(loc);
-            output_reporter.check(a.offset().0)?;
-        }
-
-        // Copy arguments.
-        let mut caller_stack_offset: i32 = 0;
-        let mut argalloc = ArgumentRegisterAllocator::default();
-        argalloc.next(Type::I64).unwrap(); // skip VMContext
-        for (i, ty) in sig.params().iter().enumerate() {
-            let prev_loc = param_locations[i];
-            let targ = match argalloc.next(*ty)? {
-                Some(RiscvRegister::GPR(gpr)) => Location::GPR(gpr),
-                Some(RiscvRegister::FPR(neon)) => Location::SIMD(neon),
-                None => {
-                    // No register can be allocated. Put this argument on the stack.
-                    a.emit_ld(Size::S64, false, Location::GPR(SCRATCH_REG), prev_loc)?;
-                    a.emit_sd(
-                        Size::S64,
-                        Location::GPR(SCRATCH_REG),
-                        Location::Memory(GPR::Sp, stack_offset + caller_stack_offset),
-                    )?;
-                    caller_stack_offset += 8;
-                    output_reporter.check(a.offset().0)?;
-                    continue;
-                }
-            };
-            a.emit_ld(Size::S64, false, targ, prev_loc)?;
-            output_reporter.check(a.offset().0)?;
-        }
-
-        // Restore stack pointer.
-        if stack_offset > 0 {
-            if ImmType::Bits12.compatible_imm(stack_offset as _) {
-                a.emit_add(
-                    Size::S64,
-                    Location::GPR(GPR::Sp),
-                    Location::Imm64(stack_offset as _),
-                    Location::GPR(GPR::Sp),
-                )?;
-            } else {
-                a.emit_mov_imm(Location::GPR(SCRATCH_REG), stack_offset as _)?;
-                a.emit_add(
-                    Size::S64,
-                    Location::GPR(GPR::Sp),
-                    Location::GPR(SCRATCH_REG),
-                    Location::GPR(GPR::Sp),
-                )?;
-            }
-        }
-    }
-
-    // Emits a tail call trampoline that loads the address of the target import function
-    // from Ctx and jumps to it.
-
-    let offset = vmoffsets.vmctx_vmfunction_import(index);
-    let ptr_arg_offset = vmctx_offset(offset)?;
-    let vmctx_arg_offset = vmctx_offset(offset.saturating_add(8))?;
-
-    a.emit_ld(
-        Size::S64,
-        false,
-        Location::GPR(SCRATCH_REG),
-        Location::Memory(GPR::X10, ptr_arg_offset), // function pointer
-    )?;
-    a.emit_ld(
-        Size::S64,
-        false,
-        Location::GPR(GPR::X10),
-        Location::Memory(GPR::X10, vmctx_arg_offset), // target vmctx
-    )?;
-
-    a.emit_j_register(SCRATCH_REG)?;
-
-    let mut contents = a.finalize().unwrap();
-    contents.shrink_to_fit();
-    output_reporter.finish(contents.len())?;
-
-    Ok(contents)
 }
 
 fn mem_addr_with_immediate(
