@@ -51,13 +51,13 @@ impl From<FromUtf8Error> for MemoryAccessError {
 /// trait which guarantees that reading and writing such a value to untrusted
 /// memory is safe.
 ///
-/// The address is required to be aligned: unaligned accesses cause undefined behavior.
+/// The address is not required to be aligned: unaligned accesses are fully
+/// supported.
 ///
 /// This wrapper safely handles concurrent modifications of the data by another
 /// thread.
 #[derive(Clone, Copy)]
 pub struct WasmRef<'a, T: ValueType> {
-    #[allow(unused)]
     pub(crate) buffer: MemoryBuffer<'a>,
     pub(crate) offset: u64,
     marker: PhantomData<*mut T>,
@@ -313,6 +313,8 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
     /// Write the given slice into this `WasmSlice`.
     ///
     /// The length of the slice must match the length of the `WasmSlice`.
+    ///
+    /// The values are copied into Wasm memory with their padding bytes zeroed.
     #[inline]
     pub fn write_slice(self, data: &[T]) -> Result<(), MemoryAccessError> {
         assert_eq!(
@@ -320,8 +322,20 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
             self.len,
             "slice length doesn't match WasmSlice length"
         );
+        // Stage the values in a host buffer so padding bytes can be zeroed
+        // before the raw bytes are copied into Wasm memory.
+        let mut staging: Vec<MaybeUninit<T>> = data.iter().map(|v| MaybeUninit::new(*v)).collect();
+        for (elem, val) in staging.iter_mut().zip(data) {
+            let bytes = unsafe {
+                slice::from_raw_parts_mut(
+                    elem.as_mut_ptr() as *mut MaybeUninit<u8>,
+                    mem::size_of::<T>(),
+                )
+            };
+            val.zero_padding_bytes(bytes);
+        }
         let size = std::mem::size_of_val(data);
-        let bytes = unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, size) };
+        let bytes = unsafe { slice::from_raw_parts(staging.as_ptr() as *const u8, size) };
         self.buffer.write(self.offset, bytes)
     }
 
