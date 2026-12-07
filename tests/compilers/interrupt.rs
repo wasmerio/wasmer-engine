@@ -37,16 +37,6 @@ const INFINITE_ATOMIC_WAIT_WAT: &str = r#"
       )
     )"#;
 
-const INFINITE_RETURN_CALL_WAT: &str = r#"
-    (module
-      (func $ping (export "infinite")
-        return_call $pong
-      )
-      (func $pong
-        return_call $ping
-      )
-    )"#;
-
 fn interruptible_store(mut config: crate::Config) -> Store {
     config.set_host_interrupts(true);
     config.store()
@@ -68,6 +58,16 @@ fn interrupt_return_call(mut config: crate::Config) -> Result<()> {
     if config.compiler != crate::Compiler::LLVM {
         return Ok(());
     }
+
+    const INFINITE_RETURN_CALL_WAT: &str = r#"
+    (module
+      (func $ping (export "infinite")
+        return_call $pong
+      )
+      (func $pong
+        return_call $ping
+      )
+    )"#;
 
     test_interruptible(config, INFINITE_RETURN_CALL_WAT)
 }

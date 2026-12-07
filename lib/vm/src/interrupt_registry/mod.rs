@@ -31,6 +31,4 @@ pub enum InstallError {
 pub enum InterruptError {
     #[error("Store not running")]
     StoreNotRunning,
-    #[error("Could not change interrupt page protection: {0}")]
-    PageProtection(String),
 }

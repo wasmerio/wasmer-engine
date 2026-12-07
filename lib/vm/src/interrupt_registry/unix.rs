@@ -42,19 +42,22 @@ impl InterruptPage {
         unsafe { region::protect(page.as_ptr(), page.len(), protection) }
     }
 
-    fn set_readable(&self, readable: bool) -> Result<(), InterruptError> {
+    /// Panics if the protection cannot be changed: polls would then miss the
+    /// interrupt or keep faulting after it.
+    fn set_readable(&self, readable: bool) {
         // Only instantiation can allocate the page. Without one, we still
         // interrupt at host boundaries and wake suspended calls.
         let Some(Ok(page)) = self.0.get() else {
-            return Ok(());
+            return;
         };
         let protection = if readable {
             Protection::READ
         } else {
             Protection::NONE
         };
-        Self::protect(page, protection)
-            .map_err(|err| InterruptError::PageProtection(err.to_string()))
+        if let Err(err) = Self::protect(page, protection) {
+            panic!("could not change interrupt page protection: {err}");
+        }
     }
 }
 
@@ -101,14 +104,13 @@ impl InterruptState {
 
     /// Restore the page once no entry can observe the interrupt, and clear the
     /// interrupt. Called with `slow` held.
-    fn clear_interrupt(self: &Arc<Self>, slow: &mut SlowState) -> Result<(), InterruptError> {
-        self.page.set_readable(true)?;
+    fn clear_interrupt(self: &Arc<Self>, slow: &mut SlowState) {
+        self.page.set_readable(true);
         if slow.registered {
             unregister_page(self);
             slow.registered = false;
         }
         self.entries.fetch_and(!INTERRUPTED, Ordering::SeqCst);
-        Ok(())
     }
 
     /// Record the thread that runs the store's entries. `None` for a thread
@@ -128,12 +130,14 @@ impl InterruptState {
     #[cold]
     fn install_interrupted(self: &Arc<Self>) -> Result<(), InstallError> {
         let mut slow = self.slow.lock();
-        // A failed restore on exit leaves the store interrupted. Retry only
-        // when there are no remaining entries to observe the interrupt.
+        // An interrupt that raced with the last exit leaves the store
+        // interrupted. Restore only when no other entry can observe it.
         let entries = self.entries.load(Ordering::SeqCst);
-        if entries & INTERRUPTED == 0
-            || (entries < 2 * ENTRY && self.clear_interrupt(&mut slow).is_ok())
-        {
+        if entries & INTERRUPTED == 0 {
+            return Ok(());
+        }
+        if entries < 2 * ENTRY {
+            self.clear_interrupt(&mut slow);
             return Ok(());
         }
         drop(slow);
@@ -147,9 +151,7 @@ impl InterruptState {
     fn uninstall_interrupted(self: &Arc<Self>) {
         let mut slow = self.slow.lock();
         if self.entries.load(Ordering::SeqCst) == INTERRUPTED {
-            // On failure the store stays interrupted, and the next entry
-            // retries.
-            let _ = self.clear_interrupt(&mut slow);
+            self.clear_interrupt(&mut slow);
         }
     }
 }
@@ -218,7 +220,7 @@ impl InterruptHandle {
             return Err(InterruptError::StoreNotRunning);
         }
         if entries & INTERRUPTED == 0 {
-            state.page.set_readable(false)?;
+            state.page.set_readable(false);
             if !slow.registered && state.page.0.get().is_some() {
                 register_page(state);
                 slow.registered = true;
