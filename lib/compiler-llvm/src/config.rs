@@ -115,6 +115,7 @@ pub struct LLVM {
     pub(crate) enable_non_volatile_memops: bool,
     pub(crate) enable_readonly_funcref_table: bool,
     pub(crate) enable_m0: bool,
+    pub(crate) host_interrupts: bool,
     pub(crate) enable_perfmap: bool,
     pub(crate) debugger: Option<Debugger>,
     pub(crate) opt_level: LLVMOptLevel,
@@ -144,6 +145,7 @@ impl LLVM {
             enable_non_volatile_memops: false,
             enable_readonly_funcref_table: false,
             enable_m0: true,
+            host_interrupts: false,
             enable_perfmap: false,
             debugger: None,
             opt_level: LLVMOptLevel::Aggressive,
@@ -421,6 +423,10 @@ impl CompilerConfig for LLVM {
     /// For the LLVM compiler, enable m0 optimization that passes pointer to the first memory as a hidden first argument.
     fn enable_m0_pass_param(&mut self, enable: bool) {
         self.enable_m0 = enable;
+    }
+
+    fn enable_host_interrupts(&mut self, enable: bool) {
+        self.host_interrupts = enable;
     }
 
     /// Transform it into the compiler.

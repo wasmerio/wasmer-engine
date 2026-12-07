@@ -174,6 +174,7 @@ impl FuncTranslator {
         config: &LLVM,
         memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>,
         _table_styles: &PrimaryMap<TableIndex, TableStyle>,
+        host_interrupts: bool,
         target: &Triple,
         opt_style: OptimizationStyle,
     ) -> Result<Module<'_>, CompileError> {
@@ -435,8 +436,26 @@ impl FuncTranslator {
         let mut params_locals = params.clone();
         params_locals.extend(locals.iter().cloned());
 
+        let interrupt_page = if host_interrupts {
+            // The slot pointer is immutable, so load it once in the function prologue.
+            let vmctx = self.abi.get_vmctx_ptr_param(&func);
+            let offset = intrinsics
+                .isize_ty
+                .const_int(offsets.vmctx_interrupt_slot().into(), false);
+            let slot = unsafe {
+                err!(cache_builder.build_gep(intrinsics.i8_ty, vmctx, &[offset], "interrupt_slot"))
+            };
+            Some(
+                err!(cache_builder.build_load(intrinsics.ptr_ty, slot, "interrupt_page"))
+                    .into_pointer_value(),
+            )
+        } else {
+            None
+        };
+
         let mut fcg = LLVMFunctionCodeGenerator {
             m0_param,
+            interrupt_page,
             context: &self.ctx,
             builder,
             alloca_builder,
@@ -476,6 +495,8 @@ impl FuncTranslator {
             fcg.ctx.basic(),
             &func_attrs,
         );
+
+        fcg.emit_interrupt_check()?;
 
         while fcg.state.has_control_frames() {
             let pos = reader.current_position() as u32;
@@ -582,6 +603,7 @@ impl FuncTranslator {
         config: &LLVM,
         memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>,
         table_styles: &PrimaryMap<TableIndex, TableStyle>,
+        host_interrupts: bool,
         target: &Triple,
     ) -> Result<CompiledFunction, CompileError> {
         let func_index = wasm_module.func_index(*local_func_index);
@@ -604,6 +626,7 @@ impl FuncTranslator {
             config,
             memory_styles,
             table_styles,
+            host_interrupts,
             target,
             opt_style,
         )?;
@@ -2375,6 +2398,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
 
 pub struct LLVMFunctionCodeGenerator<'ctx, 'a> {
     m0_param: Option<PointerValue<'ctx>>,
+    interrupt_page: Option<PointerValue<'ctx>>,
     context: &'ctx Context,
     builder: Builder<'ctx>,
     alloca_builder: Builder<'ctx>,
@@ -2401,6 +2425,20 @@ pub struct LLVMFunctionCodeGenerator<'ctx, 'a> {
 }
 
 impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
+    fn emit_interrupt_check(&self) -> Result<(), CompileError> {
+        let Some(page) = self.interrupt_page else {
+            return Ok(());
+        };
+        let poll = err!(
+            self.builder
+                .build_load(self.intrinsics.i8_ty, page, "interrupt_poll")
+        );
+        // This load must still happen when its result is unused: revoking read
+        // access to the page makes the poll trap.
+        err!(poll.as_instruction_value().unwrap().set_volatile(true));
+        Ok(())
+    }
+
     fn quiet_nan(&self, value: BasicValueEnum<'ctx>) -> Result<BasicValueEnum<'ctx>, CompileError> {
         let intrinsic = if value
             .get_type()
@@ -2778,6 +2816,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let num_inputs = loop_phis.len();
                 self.state
                     .push_loop(loop_body, loop_next, loop_phis, phis, num_inputs);
+                self.emit_interrupt_check()?;
             }
             Operator::Br { relative_depth } => {
                 let frame = self.state.frame_at_depth(relative_depth)?;

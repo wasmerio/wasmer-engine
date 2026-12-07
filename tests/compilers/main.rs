@@ -9,6 +9,8 @@ mod artifact;
 mod config;
 mod deterministic;
 mod imports;
+#[cfg(unix)]
+mod interrupt;
 mod issues;
 #[cfg(feature = "middlewares")]
 mod metering;

@@ -4,4 +4,4 @@
 ///
 /// It is stored in every native artifact, and an artifact with another
 /// version, or none, fails to load.
-pub const ARTIFACT_VERSION: u32 = 29;
+pub const ARTIFACT_VERSION: u32 = 30;

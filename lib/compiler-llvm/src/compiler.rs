@@ -57,6 +57,10 @@ impl Compiler for LLVMCompiler {
         self.config.debugger
     }
 
+    fn host_interrupts_enabled(&self) -> bool {
+        self.config.host_interrupts
+    }
+
     fn deterministic_id(&self) -> String {
         use wasmer_compiler::DeterministicIdComponent as Component;
 
@@ -81,6 +85,9 @@ impl Compiler for LLVMCompiler {
         }
         if self.config.enable_m0 {
             components.push(Component::EnableM0);
+        }
+        if self.host_interrupts_enabled() {
+            components.push(Component::HostInterrupts);
         }
 
         components
@@ -199,6 +206,7 @@ impl Compiler for LLVMCompiler {
                     self.config(),
                     memory_styles,
                     table_styles,
+                    compile_info.host_interrupts,
                     target.triple(),
                 )
             },

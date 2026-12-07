@@ -1,427 +1,372 @@
-use std::{
-    cell::UnsafeCell,
-    ffi::CStr,
-    sync::{
-        Arc, LazyLock, Mutex, PoisonError,
-        atomic::{AtomicBool, AtomicUsize, Ordering},
-    },
+use std::sync::{
+    Arc, LazyLock, OnceLock, Weak,
+    atomic::{AtomicPtr, AtomicUsize, Ordering},
 };
 
-use dashmap::{DashMap, Entry};
-use smallvec::SmallVec;
-use wasmer_types::StoreId;
+use memmap2::{MmapMut, MmapRaw};
+use parking_lot::Mutex;
+use region::Protection;
 
 use super::*;
+use crate::{StoreObjects, Waiter};
 
-/// All necessary data for interrupting a store running WASM code
-/// on a thread.
-struct StoreInterruptState {
-    /// The thread the store is running on, which the interrupt signal is
-    /// sent to. Note that multiple stores may be executing WASM code within
-    /// the same OS thread.
-    thread: Arc<InterruptTarget>,
-    /// Whether this store was interrupted.
-    interrupted: Arc<AtomicBool>,
-    /// How many Wasm entries have this state installed, counting those of
-    /// suspended activations, which are not in the thread's `active_stores`.
-    installations: usize,
-    /// See comments in [`ThreadInterruptState`].
-    thread_current_signal_target_store: Arc<AtomicUsize>,
-}
+/// A stable poll address shared by all the instances in one store.
+#[derive(Debug, Default)]
+pub(crate) struct InterruptPage(OnceLock<Result<MmapRaw, String>>);
 
-/// A thread that runs stores, as the threads that interrupt them see it.
-struct InterruptTarget {
-    /// The thread's pthread. We store this as a plain integer because
-    /// `libc::pthread_t` is a raw pointer on some Unix targets, which would
-    /// make the global `DashMap` fail its `Send` bounds even though we only
-    /// treat the value as an opaque thread identifier.
-    pthread: usize,
-    /// False once the thread's locals are destroyed, as it exits. A store can
-    /// stay installed for a thread after it exited: a suspended call that was
-    /// forgotten keeps its installation. [`interrupt`] signals the thread
-    /// only while it holds this lock and finds it true, and the thread clears
-    /// it under the same lock, so a signal never goes to a thread that is
-    /// gone, or to another one that got its id since.
-    alive: Mutex<bool>,
-}
+impl InterruptPage {
+    fn mapping(&self) -> Result<&MmapRaw, &str> {
+        self.0
+            .get_or_init(|| {
+                MmapMut::map_anon(region::page::size())
+                    .and_then(MmapMut::make_read_only)
+                    // Use the raw form so no slice is made while access is revoked.
+                    .map(MmapRaw::from)
+                    .map_err(|err| err.to_string())
+            })
+            .as_ref()
+            .map_err(String::as_str)
+    }
 
-/// Clears [`InterruptTarget::alive`] when the thread's locals are destroyed.
-struct ThreadTarget(Arc<InterruptTarget>);
+    pub(crate) fn as_ptr(&self) -> Result<*const u8, &str> {
+        self.mapping().map(MmapRaw::as_ptr)
+    }
 
-impl Drop for ThreadTarget {
-    fn drop(&mut self) {
-        *self.0.alive.lock().unwrap_or_else(PoisonError::into_inner) = false;
+    fn matches(&self, addr: usize) -> bool {
+        matches!(self.0.get(), Some(Ok(page)) if page.as_ptr() as usize == addr)
+    }
+
+    fn protect(page: &MmapRaw, protection: Protection) -> Result<(), region::Error> {
+        // The mapping is exclusively for generated polls. No Rust references
+        // into it exist and the OS coordinates protection changes with readers.
+        unsafe { region::protect(page.as_ptr(), page.len(), protection) }
+    }
+
+    /// Panics if the protection cannot be changed: polls would then miss the
+    /// interrupt or keep faulting after it.
+    fn set_readable(&self, readable: bool) {
+        // Only instantiation can allocate the page. Without one, we still
+        // interrupt at host boundaries and wake suspended calls.
+        let Some(Ok(page)) = self.0.get() else {
+            return;
+        };
+        let protection = if readable {
+            Protection::READ
+        } else {
+            Protection::NONE
+        };
+        if let Err(err) = Self::protect(page, protection) {
+            panic!("could not change interrupt page protection: {err}");
+        }
     }
 }
 
-/// The stores a thread, or one activation, has entered, innermost last, each
-/// with the flag an interrupt of it sets. The usual few are inline: an
-/// activation starts with an empty list, and entering its store must not
-/// allocate.
-type Stores = SmallVec<[(StoreId, Arc<AtomicBool>); 2]>;
+/// The interrupt bit of [`InterruptState::entries`].
+const INTERRUPTED: usize = 1;
+/// One installed entry in [`InterruptState::entries`].
+const ENTRY: usize = 2;
 
-/// Thread-related state; only **PARTS** of this struct are safe to access
-/// from within the interrupt handler.
-struct ThreadInterruptState {
-    /// We need to maintain a stack of active stores per thread, hence the vec.
-    /// This should not be touched by the interrupt handler.
-    active_stores: Stores,
-
-    /// Always stores the top entry from `active_stores`. Needed since a vec is not
-    /// safe to access from signal handlers.
-    current_active_store: AtomicUsize,
-
-    /// Shared state between the thread requesting the interrupt
-    /// and the thread running the store's code. The thread
-    /// requesting the interrupt writes the ID of the store it
-    /// wants to interrupt to this atomic. The interrupted
-    /// thread later checks this value (through its own clone
-    /// of the Arc in [`ThreadInterruptState`]) against the currently
-    /// running store, and traps only if they match, recording the
-    /// interrupt otherwise.
-    /// Note that mutexes are not safe for use within signal
-    /// handlers; only atomics can be safely used.
-    current_signal_target_store: Arc<AtomicUsize>,
-
-    /// This thread, for the stores installed on it. Never touched by the
-    /// interrupt handler.
-    target: ThreadTarget,
+/// The interrupt state of one store.
+///
+/// Installations and uninstallations happen only on the thread that holds the
+/// store, so the hot path is one atomic update of `entries`. An interrupt may
+/// come from any thread: it and every other cold path take `slow`.
+#[derive(Debug, Default)]
+struct InterruptState {
+    /// The installed entries, including those on suspended activations, times
+    /// [`ENTRY`], or'ed with [`INTERRUPTED`].
+    entries: AtomicUsize,
+    /// The lifetime token of the thread that installed last, as a pointer to
+    /// compare with. The `Weak` in `slow` keeps its allocation alive.
+    owner: AtomicPtr<()>,
+    slow: Mutex<SlowState>,
+    page: InterruptPage,
+    /// The `memory.atomic.wait` currently blocking the store, if any. A store
+    /// runs on one thread and a wait cannot suspend, so there is at most one.
+    waiter: Mutex<Option<Arc<Waiter>>>,
 }
 
-/// HashMap of all store states, accessible from all threads
-static STORE_INTERRUPT_STATE: LazyLock<DashMap<StoreId, StoreInterruptState>> =
-    LazyLock::new(Default::default);
-
-thread_local! {
-    /// Thread-local thread state. The book-keeping in a RefCell isn't
-    /// guaranteed to be signal-handler-safe, so we use an UnsafeCell
-    /// instead. The cell is only accessed in leaf functions, so it
-    /// should be safe.
-    /// The *only* actually unsafe access happens if a signal comes in
-    /// while another function is modifying the cell; In this case,
-    /// [`should_interrupt_now`] will return junk results. This is
-    /// still safe because:
-    ///   * `should_interrupt_now` only atomically accesses data from this cell
-    ///   * junk results shouldn't matter if we're not running WASM code
-    static THREAD_INTERRUPT_STATE: UnsafeCell<ThreadInterruptState> =
-        UnsafeCell::new(ThreadInterruptState {
-            active_stores: Stores::new_const(),
-            current_active_store: AtomicUsize::new(0),
-            current_signal_target_store: Arc::new(AtomicUsize::new(0)),
-            target: ThreadTarget(Arc::new(InterruptTarget {
-                // TODO: isn't there a way to get this without reaching for libc APIs?
-                #[allow(trivial_numeric_casts)]
-                pthread: unsafe { libc::pthread_self() as usize },
-                alive: Mutex::new(true),
-            })),
-        });
+#[derive(Debug, Default)]
+struct SlowState {
+    /// A forgotten call can outlive its thread but cannot resume once it exits.
+    thread: Weak<()>,
+    /// The store is gone: no entry can be interrupted any more.
+    released: bool,
+    /// The page is in [`PROTECTED_PAGES`].
+    registered: bool,
 }
 
-/// Install interrupt state for the given store. Note that this function
-/// may be called more than once, and correctly maintains a stack of
-/// stores for which the state is installed.
-pub fn install(store_id: StoreId) -> Result<InterruptInstallGuard, InstallError> {
-    let mut store_state = STORE_INTERRUPT_STATE.entry(store_id).or_insert_with(|| {
-        // Since stores can't be sent across threads once they start executing
-        // code, we don't need to update the thread for recursive calls.
-        let (thread, thread_current_signal_target_store) = THREAD_INTERRUPT_STATE.with(|t| {
-            // Safety: See comments on THREAD_INTERRUPT_STATE.
-            let t = unsafe { t.get().as_ref().unwrap() };
-            (t.target.0.clone(), t.current_signal_target_store.clone())
-        });
-
-        StoreInterruptState {
-            thread,
-            interrupted: Arc::new(AtomicBool::new(false)),
-            installations: 0,
-            thread_current_signal_target_store,
-        }
-    });
-
-    if store_state.interrupted.load(Ordering::Acquire) {
-        let entered_here = THREAD_INTERRUPT_STATE.with(|t| {
-            // Safety: See comments on THREAD_INTERRUPT_STATE.
-            let state = unsafe { t.get().as_ref().unwrap() };
-            state.active_stores.iter().any(|(id, _)| *id == store_id)
-        });
-        if entered_here {
-            return Err(InstallError::AlreadyInterrupted);
-        }
-        // Every call the interrupt reached is suspended, or was forgotten and
-        // never returns. Each keeps the flag it holds, and a live one ends at
-        // its next poll. A new entry starts with a flag of its own, so that a
-        // forgotten call cannot keep the store interrupted for good.
-        store_state.interrupted = Arc::new(AtomicBool::new(false));
+impl InterruptState {
+    fn is_interrupted(&self) -> bool {
+        let entries = self.entries.load(Ordering::SeqCst);
+        entries & INTERRUPTED != 0 && entries >= ENTRY
     }
-    store_state.installations += 1;
 
-    THREAD_INTERRUPT_STATE.with(|t| {
-        // Safety: See comments on THREAD_INTERRUPT_STATE.
-        let borrow = unsafe { t.get().as_mut().unwrap() };
-        borrow
-            .active_stores
-            .push((store_id, store_state.interrupted.clone()));
-        borrow
-            .current_active_store
-            .store(store_id.as_raw().get(), Ordering::Release);
-    });
-
-    Ok(InterruptInstallGuard { store_id })
-}
-
-pub(super) fn uninstall(store_id: StoreId) {
-    let Entry::Occupied(mut store_state_entry) = STORE_INTERRUPT_STATE.entry(store_id) else {
-        panic!("Internal error: interrupt state not installed for store");
-    };
-
-    THREAD_INTERRUPT_STATE.with(|t| {
-        // Safety: See comments on THREAD_INTERRUPT_STATE.
-        let borrow = unsafe { t.get().as_mut().unwrap() };
-        match borrow.active_stores.last() {
-            Some((id, _)) if *id == store_id => {
-                borrow.active_stores.pop();
-                borrow.publish_active_store();
-            }
-            _ => panic!("InterruptInstallGuard dropped out of order"),
+    /// Restore the page once no entry can observe the interrupt, and clear the
+    /// interrupt. Called with `slow` held.
+    fn clear_interrupt(self: &Arc<Self>, slow: &mut SlowState) {
+        self.page.set_readable(true);
+        if slow.registered {
+            unregister_page(self);
+            slow.registered = false;
         }
-    });
-
-    // If this store is still active at some other point (further down this
-    // thread's stack, or in a suspended activation), we should keep its
-    // state around. Otherwise, it should be deleted from the global
-    // interrupt state. Note that this will also reset the `interrupted`
-    // flag, allowing the store to be used for further function calls.
-    let store_state = store_state_entry.get_mut();
-    store_state.installations -= 1;
-    if store_state.installations == 0 {
-        store_state_entry.remove();
+        self.entries.fetch_and(!INTERRUPTED, Ordering::SeqCst);
     }
-}
 
-/// Forgets a store that is being dropped. Only calls that were forgotten can
-/// still hold installations of it, and they never run again.
-pub fn release_store(store_id: StoreId) {
-    STORE_INTERRUPT_STATE.remove(&store_id);
-}
-
-impl ThreadInterruptState {
-    fn publish_active_store(&mut self) {
-        self.current_active_store.store(
-            self.active_stores
-                .last()
-                .map_or(0, |(id, _)| id.as_raw().get()),
-            Ordering::Release,
+    /// Record the thread that runs the store's entries. `None` for a thread
+    /// that is exiting, whose entries cannot be interrupted.
+    #[cold]
+    fn set_owner(&self, thread: Option<&Arc<()>>) {
+        let mut slow = self.slow.lock();
+        slow.thread = thread.map_or_else(Weak::new, Arc::downgrade);
+        self.owner.store(
+            thread.map_or(std::ptr::null_mut(), |t| Arc::as_ptr(t).cast_mut()),
+            Ordering::Relaxed,
         );
     }
-}
 
-/// Whether the thread's interrupt state is still there: it is not once the
-/// thread's locals are being destroyed.
-pub(crate) fn thread_is_usable() -> bool {
-    THREAD_INTERRUPT_STATE.try_with(|_| ()).is_ok()
-}
-
-/// The stores one activation has entered, innermost last. See
-/// [`crate::ActivationState`], which swaps it with the thread's at every
-/// switch so that the signal handler compares an interrupt's target against
-/// the store that is actually running.
-pub(crate) struct ActiveStores(Stores);
-
-impl ActiveStores {
-    pub(crate) const fn new() -> Self {
-        Self(Stores::new_const())
+    /// An entry found the store interrupted: it may enter only if no other
+    /// entry remains to observe the interrupt.
+    #[cold]
+    fn install_interrupted(self: &Arc<Self>) -> Result<(), InstallError> {
+        let mut slow = self.slow.lock();
+        // An interrupt that raced with the last exit leaves the store
+        // interrupted. Restore only when no other entry can observe it.
+        let entries = self.entries.load(Ordering::SeqCst);
+        if entries & INTERRUPTED == 0 {
+            return Ok(());
+        }
+        if entries < 2 * ENTRY {
+            self.clear_interrupt(&mut slow);
+            return Ok(());
+        }
+        drop(slow);
+        // Not an installation. If this was the last one counted, the next
+        // entry restores the page.
+        self.entries.fetch_sub(ENTRY, Ordering::SeqCst);
+        Err(InstallError::AlreadyInterrupted)
     }
 
-    pub(crate) fn is_empty(&self) -> bool {
-        self.0.is_empty()
-    }
-
-    /// Whether this activation entered `store_id` and it was interrupted.
-    pub(crate) fn is_interrupted(&self, store_id: StoreId) -> bool {
-        self.0
-            .iter()
-            .rev()
-            .find(|(id, _)| *id == store_id)
-            .is_some_and(|(_, interrupted)| interrupted.load(Ordering::Acquire))
-    }
-
-    /// The activation's calls are gone without returning: each gives up the
-    /// installation it holds, as `uninstall` does for a call that returns,
-    /// without the thread they ran on. A store none holds any more is
-    /// removed, with its `interrupted` flag and the thread it was aimed at.
-    pub(crate) fn abandon(&mut self) {
-        for (store_id, _) in self.0.drain(..) {
-            if let Entry::Occupied(mut state) = STORE_INTERRUPT_STATE.entry(store_id) {
-                state.get_mut().installations -= 1;
-                if state.get().installations == 0 {
-                    state.remove();
-                }
-            }
+    #[cold]
+    fn uninstall_interrupted(self: &Arc<Self>) {
+        let mut slow = self.slow.lock();
+        if self.entries.load(Ordering::SeqCst) == INTERRUPTED {
+            self.clear_interrupt(&mut slow);
         }
     }
+}
 
-    pub(crate) fn swap(&mut self) {
-        THREAD_INTERRUPT_STATE.with(|t| {
-            // Safety: See comments on THREAD_INTERRUPT_STATE.
-            let borrow = unsafe { t.get().as_mut().unwrap() };
-            std::mem::swap(&mut borrow.active_stores, &mut self.0);
-            borrow.publish_active_store();
-        });
+/// Pages that an interrupt has protected, to tell their faults from others.
+/// Only interrupts and their restoration change it.
+static PROTECTED_PAGES: LazyLock<Mutex<Vec<Weak<InterruptState>>>> =
+    LazyLock::new(Default::default);
+
+fn register_page(state: &Arc<InterruptState>) {
+    let mut pages = PROTECTED_PAGES.lock();
+    pages.retain(|page| page.strong_count() != 0);
+    pages.push(Arc::downgrade(state));
+}
+
+fn unregister_page(state: &Arc<InterruptState>) {
+    PROTECTED_PAGES.lock().retain(|page| {
+        page.strong_count() != 0 && !std::ptr::eq(page.as_ptr(), Arc::as_ptr(state))
+    });
+}
+
+thread_local! {
+    static THREAD_LIFETIME: Arc<()> = Arc::new(());
+}
+
+/// The interrupt state that a [`StoreObjects`] owns. Dropping it with the
+/// store releases what forgotten calls left installed.
+#[derive(Debug, Default)]
+pub struct StoreInterrupts(Arc<InterruptState>);
+
+impl StoreInterrupts {
+    pub(crate) fn page(&self) -> &InterruptPage {
+        &self.0.page
+    }
+
+    /// A handle that can interrupt the store from any thread.
+    pub fn handle(&self) -> InterruptHandle {
+        InterruptHandle(self.0.clone())
     }
 }
 
-/// Interrupt the store with the given ID. Best effort is made to ensure
-/// interrupts are handled. However, there is no guarantee; under rare
-/// circumstances, it is possible for the interrupt to be missed. One such
-/// case is when the target thread is about to call WASM code but has not
-/// yet made the call.
+impl Drop for StoreInterrupts {
+    fn drop(&mut self) {
+        let mut slow = self.0.slow.lock();
+        slow.released = true;
+        if slow.registered {
+            unregister_page(&self.0);
+            slow.registered = false;
+        }
+    }
+}
+
+/// Interrupts a store from any thread. See [`StoreObjects::interrupt_handle`].
+#[derive(Debug, Clone)]
+pub struct InterruptHandle(Arc<InterruptState>);
+
+impl InterruptHandle {
+    /// Request an interrupt for all installed entries, and wake a blocking
+    /// `memory.atomic.wait`. New entries are also refused until the last
+    /// installed entry exits.
+    pub fn interrupt(&self) -> Result<(), InterruptError> {
+        let state = &self.0;
+        let mut slow = state.slow.lock();
+        let entries = state.entries.load(Ordering::SeqCst);
+        if slow.released || entries < ENTRY || slow.thread.strong_count() == 0 {
+            return Err(InterruptError::StoreNotRunning);
+        }
+        if entries & INTERRUPTED == 0 {
+            // Mark the store interrupted and register the page before revoking
+            // access.
+            state.entries.fetch_or(INTERRUPTED, Ordering::SeqCst);
+            if !slow.registered && state.page.0.get().is_some() {
+                register_page(state);
+                slow.registered = true;
+            }
+            state.page.set_readable(false);
+        }
+        drop(slow);
+        // A blocking `memory.atomic.wait` never reaches a poll, so wake it
+        // here, after the flag is set (see `register_waiter`).
+        if let Some(waiter) = state.waiter.lock().as_ref() {
+            waiter.interrupt();
+        }
+        Ok(())
+    }
+
+    /// Whether the store is currently interrupted.
+    pub fn is_interrupted(&self) -> bool {
+        self.0.is_interrupted()
+    }
+}
+
+/// Clears the store's waiter when the wait ends.
+pub struct WaitRegistration {
+    state: Arc<InterruptState>,
+}
+
+impl Drop for WaitRegistration {
+    fn drop(&mut self) {
+        self.state.waiter.lock().take();
+    }
+}
+
+/// Publish `waiter` so that an interrupt can wake it.
 ///
-/// To make sure the code is interrupted, the target thread should notify
-/// the signalling thread that it has finished running in some way, and
-/// the signalling thread must wait for that notification and retry the
-/// interrupt if the notification is not received after some time.
-pub fn interrupt(store_id: StoreId) -> Result<(), InterruptError> {
-    let Entry::Occupied(mut store_state) = STORE_INTERRUPT_STATE.entry(store_id) else {
-        return Err(InterruptError::StoreNotRunning);
-    };
-    let store_state = store_state.get_mut();
-
-    // Held until the signal is sent: the thread cannot exit before.
-    let alive = store_state
-        .thread
-        .alive
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner);
-    if !*alive {
-        // Only a call that was forgotten is left on the thread.
-        return Err(InterruptError::StoreNotRunning);
+/// If the store is already interrupted, the waiter is interrupted right away
+/// and its wait ends without sleeping.
+pub fn register_waiter(objects: &StoreObjects, waiter: &Arc<Waiter>) -> WaitRegistration {
+    let state = objects.interrupts().0.clone();
+    *state.waiter.lock() = Some(Arc::clone(waiter));
+    // An interrupt sets the flag before it locks the slot, and we read the
+    // flag after we unlock it: either we see the flag here or the interrupt
+    // sees our waiter.
+    if state.is_interrupted() {
+        waiter.interrupt();
     }
-
-    if store_state
-        .thread_current_signal_target_store
-        .compare_exchange(
-            0,
-            store_id.as_raw().get(),
-            Ordering::SeqCst,
-            Ordering::SeqCst,
-        )
-        .is_err()
-    {
-        return Err(InterruptError::OtherInterruptInProgress);
-    }
-
-    store_state.interrupted.store(true, Ordering::Release);
-
-    unsafe {
-        #[allow(trivial_numeric_casts)]
-        let errno =
-            libc::pthread_kill(store_state.thread.pthread as libc::pthread_t, libc::SIGUSR1);
-        if errno != 0 {
-            let error_str = CStr::from_ptr(libc::strerror(errno)).to_str().unwrap();
-            return Err(InterruptError::FailedToSendSignal(error_str));
-        }
-    }
-    drop(alive);
-
-    Ok(())
+    WaitRegistration { state }
 }
 
-/// Called from within the signal handler to decide whether we should interrupt
-/// the currently running WASM code. This function *MAY* return junk results in
-/// case a signal comes in during an install or uninstall operation. However,
-/// in such cases, there is no WASM code running, and the result will be ignored
-/// by the signal handler anyway.
-pub(crate) fn on_interrupted() -> bool {
-    // A signal sent just before the thread started to exit can arrive once
-    // its locals are being destroyed: no Wasm runs then.
-    THREAD_INTERRUPT_STATE
-        .try_with(|t| {
-            // Safety: See comments on THREAD_INTERRUPT_STATE.
-            let state = unsafe { t.get().as_ref().unwrap() };
+/// Uninstalls interrupt state when dropped
+pub struct InterruptInstallGuard {
+    state: Arc<InterruptState>,
+}
 
-            let current_active_store = state.current_active_store.load(Ordering::Acquire);
+impl InterruptInstallGuard {
+    /// Whether the store of this entry is currently interrupted.
+    pub fn is_interrupted(&self) -> bool {
+        self.state.is_interrupted()
+    }
+}
 
-            let current_signal_target_store =
-                state.current_signal_target_store.load(Ordering::Acquire);
-            assert_ne!(
-                current_signal_target_store, 0,
-                "current_signal_target_store should be set before signalling the WASM thread"
-            );
-            if state
-                .current_signal_target_store
-                .compare_exchange(
-                    current_signal_target_store,
-                    0,
-                    Ordering::SeqCst,
-                    Ordering::SeqCst,
-                )
-                .is_err()
-            {
-                unreachable!("current_signal_target_store isn't changed unless it's zero");
-            }
+impl Drop for InterruptInstallGuard {
+    #[inline]
+    fn drop(&mut self) {
+        let previous = self.state.entries.fetch_sub(ENTRY, Ordering::SeqCst);
+        if previous == ENTRY | INTERRUPTED {
+            self.state.uninstall_interrupted();
+        }
+    }
+}
 
-            current_active_store == current_signal_target_store
+/// Register a store entry unless the store is already interrupted.
+#[inline]
+pub fn install(objects: &StoreObjects) -> Result<InterruptInstallGuard, InstallError> {
+    let state = &objects.interrupts().0;
+    // The `Weak` in the state keeps the owner's token allocated, so its
+    // address is not reused by another thread while it is recorded.
+    let owner = state.owner.load(Ordering::Relaxed);
+    let same = THREAD_LIFETIME.try_with(|thread| {
+        let same = std::ptr::eq(owner, Arc::as_ptr(thread));
+        if !same {
+            state.set_owner(Some(thread));
+        }
+    });
+    // A thread that is exiting has no token: its entries are not
+    // interruptible, as if it were gone.
+    if same.is_err() && !owner.is_null() {
+        state.set_owner(None);
+    }
+    let previous = state.entries.fetch_add(ENTRY, Ordering::SeqCst);
+    if previous & INTERRUPTED != 0 {
+        state.install_interrupted()?;
+    }
+    Ok(InterruptInstallGuard {
+        state: state.clone(),
+    })
+}
+
+/// Whether the store is currently interrupted.
+#[inline]
+pub fn is_interrupted(objects: &StoreObjects) -> bool {
+    objects.interrupts().0.is_interrupted()
+}
+
+/// Match the byte read by a poll only after execution has left the signal
+/// handler. The call's installation guard still keeps its page protected.
+pub(crate) fn is_interrupt_fault(addr: usize) -> bool {
+    THREAD_LIFETIME
+        .try_with(|thread| {
+            // The faulting call's guard keeps its state alive. Others are
+            // only compared, and dropped once the lock is released.
+            let states: Vec<_> = PROTECTED_PAGES
+                .lock()
+                .iter()
+                .filter_map(Weak::upgrade)
+                .collect();
+            states.iter().any(|state| {
+                state.is_interrupted()
+                    && std::ptr::eq(state.owner.load(Ordering::Relaxed), Arc::as_ptr(thread))
+                    && state.page.matches(addr)
+            })
         })
         .unwrap_or(false)
-}
-
-/// Returns true if the store with the given ID was entered by the activation
-/// this thread is running and has already been interrupted. The stores of a
-/// suspended activation are not on the thread; see
-/// [`crate::ActivationState::is_interrupted`].
-#[inline]
-pub fn is_interrupted(store_id: StoreId) -> bool {
-    THREAD_INTERRUPT_STATE.with(|t| {
-        // Safety: See comments on THREAD_INTERRUPT_STATE.
-        let state = unsafe { t.get().as_ref().unwrap() };
-        state
-            .active_stores
-            .iter()
-            .rev()
-            .find(|(id, _)| *id == store_id)
-            .is_some_and(|(_, interrupted)| interrupted.load(Ordering::Acquire))
-    })
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// A sync call enters a store, and one of its host functions runs
-    /// `block_on(f.call_async(&mut env, ..))`. The interrupt lands after the
-    /// nested call's poll checked for one, and before the nested call enters
-    /// the store from its coroutine. The nested entry must be refused, as it
-    /// is without the coroutine in between.
-    // TODO: fails today, so it is ignored. `install` gives an entry a fresh
-    // flag when the store is interrupted but not in the thread's list, so
-    // that a forgotten suspended call cannot keep its store interrupted. The
-    // coroutine switch swaps the caller's entry out of that list, so the
-    // nested entry is taken for a new call, gets a fresh flag, and its guest
-    // runs on as if never interrupted. Either drop the reset, or keep the
-    // callers of a coroutine on the thread's list. Reported in
-    // https://github.com/wasmerio/wasmer-runtime/pull/18#discussion_r4664630939.
     #[test]
-    #[ignore = "TODO: an interrupted store lets a nested entry in behind a coroutine switch"]
-    fn an_entry_behind_a_coroutine_switch_is_refused_once_interrupted() {
-        let store_id = StoreId::default();
-        let outer = install(store_id).unwrap();
-        // The coroutine of the nested call starts with no stores of its own.
-        let mut coroutine = ActiveStores::new();
-        coroutine.swap();
-        // What `interrupt` does to the flag, without the signal.
-        STORE_INTERRUPT_STATE
-            .get(&store_id)
-            .unwrap()
-            .interrupted
-            .store(true, Ordering::Release);
+    fn interrupt_without_polls_does_not_map_a_page() {
+        let objects = StoreObjects::default();
+        let handle = objects.interrupt_handle();
+        assert!(objects.interrupt_page_addr(false).unwrap().is_null());
+        {
+            let _guard = install(&objects).unwrap();
+            handle.interrupt().unwrap();
+            assert!(is_interrupted(&objects));
+        }
+        assert!(objects.interrupts().page().0.get().is_none());
+        assert!(!is_interrupted(&objects));
 
-        let nested = install(store_id);
-        let refused = matches!(nested, Err(InstallError::AlreadyInterrupted));
-        // Leave the thread as it was before asserting: guards are popped in
-        // order, and the coroutine's list is not left on the thread.
-        drop(nested);
-        coroutine.swap();
-        drop(outer);
-        assert!(refused, "the nested entry was let in with a fresh flag");
+        let addr = objects.interrupt_page_addr(true).unwrap();
+        assert!(!addr.is_null());
+        assert_eq!(addr, objects.interrupt_page_addr(true).unwrap());
+        assert!(objects.interrupt_page_addr(false).unwrap().is_null());
     }
 }

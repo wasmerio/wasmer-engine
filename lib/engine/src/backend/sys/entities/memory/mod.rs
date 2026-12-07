@@ -30,7 +30,6 @@ pub use view::*;
 
 use copy::{volatile_memcpy_read, volatile_memcpy_write};
 
-
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `memory` in the `sys` runtime.
@@ -176,6 +175,7 @@ impl SharedMemoryOps for ThreadConditionsHandle {
                     },
                     wasmer_vm::ExpectedValue::None,
                     timeout,
+                    &Arc::new(wasmer_vm::Waiter::new()),
                 )
                 .map_err(atomics_error)
         }

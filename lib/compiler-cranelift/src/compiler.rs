@@ -131,6 +131,7 @@ impl CraneliftCompiler {
                 signature_hashes,
                 memory_styles,
                 table_styles,
+                compile_info.host_interrupts,
             )?;
             context.func.name = match get_function_name(&mut context.func, func_index) {
                 ExternalName::User(nameref) => {
@@ -376,6 +377,10 @@ impl Compiler for CraneliftCompiler {
         self.config.debugger
     }
 
+    fn host_interrupts_enabled(&self) -> bool {
+        self.config.host_interrupts
+    }
+
     fn deterministic_id(&self) -> String {
         use wasmer_compiler::DeterministicIdComponent as Component;
 
@@ -393,6 +398,9 @@ impl Compiler for CraneliftCompiler {
         }
         if self.config.allow_experimental_unaligned_memory_accesses {
             components.push(Component::ExperimentalUnalignedMemoryAccesses);
+        }
+        if self.host_interrupts_enabled() {
+            components.push(Component::HostInterrupts);
         }
 
         components
@@ -504,7 +512,7 @@ fn translate_ir_trapcode(trap: ir::TrapCode) -> TrapCode {
     } else if trap == crate::TRAP_UNREACHABLE {
         TrapCode::UnreachableCodeReached
     } else if trap == crate::TRAP_INTERRUPT {
-        unimplemented!("Interrupts not supported")
+        TrapCode::HostInterrupt
     } else if trap == crate::TRAP_NULL_REFERENCE || trap == crate::TRAP_NULL_I31_REF {
         unimplemented!("Null reference not supported")
     } else {

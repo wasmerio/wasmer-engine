@@ -139,9 +139,6 @@ headless = ["sys"]
 # Async calls into WebAssembly and async host functions (see docs/ASYNC.md).
 async = ["dep:futures"]
 
-# Experimental host-triggered interruption support
-experimental-host-interrupt = ["wasmer-vm/experimental-host-interrupt"]
-
 # - Compilers.
 compiler = [
   "sys",

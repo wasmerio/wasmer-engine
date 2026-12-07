@@ -55,6 +55,8 @@ pub struct StoreObjects {
     globals: Vec<VMGlobal>,
     functions: Vec<VMFunction>,
     instances: Vec<VMInstance>,
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    interrupts: crate::interrupt_registry::StoreInterrupts,
     extern_objs: Vec<VMExternObj>,
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
@@ -87,6 +89,8 @@ impl StoreObjects {
             globals,
             functions,
             instances,
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            interrupts: Default::default(),
             extern_objs,
             function_environments,
             exceptions,
@@ -108,6 +112,36 @@ impl StoreObjects {
         {
             self.keep_alive.push(owner);
         }
+    }
+
+    /// Returns the stable address read by compiled interrupt polls, allocating
+    /// the poll page if needed, or null if the instance has no polls.
+    pub fn interrupt_page_addr(&self, has_polls: bool) -> Result<*const u8, &str> {
+        if !has_polls {
+            return Ok(std::ptr::null());
+        }
+        #[cfg(all(unix, not(feature = "baremetal")))]
+        {
+            self.interrupts.page().as_ptr()
+        }
+        #[cfg(not(all(unix, not(feature = "baremetal"))))]
+        {
+            // Artifacts with polls can also run where interrupts are disabled.
+            static READABLE_BYTE: u8 = 0;
+            Ok(&raw const READABLE_BYTE)
+        }
+    }
+
+    /// The interrupt state of this store.
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub(crate) fn interrupts(&self) -> &crate::interrupt_registry::StoreInterrupts {
+        &self.interrupts
+    }
+
+    /// A handle that can interrupt this store from any thread.
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    pub fn interrupt_handle(&self) -> crate::interrupt_registry::InterruptHandle {
+        self.interrupts.handle()
     }
 
     /// Returns the ID of this context.

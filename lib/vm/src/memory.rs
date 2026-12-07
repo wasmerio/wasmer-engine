@@ -6,7 +6,7 @@
 //! `Memory` is to WebAssembly linear memories what `Table` is to WebAssembly tables.
 
 use crate::threadconditions::ThreadConditions;
-pub use crate::threadconditions::{NotifyLocation, WaiterError};
+pub use crate::threadconditions::{NotifyLocation, Waiter, WaiterError};
 use crate::trap::Trap;
 use crate::{
     mmap::{Mmap, MmapType},
@@ -614,7 +614,11 @@ impl VMSharedMemory {
         };
         // SAFETY: the address is aligned and in bounds, and the allocation is
         // kept alive by `self` and never shrinks or moves.
-        unsafe { self.conditions.clone().do_wait(dst, expected, timeout) }
+        unsafe {
+            self.conditions
+                .clone()
+                .do_wait(dst, expected, timeout, &Arc::new(Waiter::new()))
+        }
     }
 }
 
@@ -684,12 +688,13 @@ impl LinearMemory for VMSharedMemory {
         dst: u32,
         expected: ExpectedValue,
         timeout: Option<Duration>,
+        waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
         let dst = NotifyLocation {
             address: dst,
             memory_base: self.mmap.read().unwrap().alloc.as_ptr() as *mut _,
         };
-        unsafe { self.conditions.do_wait(dst, expected, timeout) }
+        unsafe { self.conditions.do_wait(dst, expected, timeout, waiter) }
     }
 
     /// Notify waiters from the wait list. Return the number of waiters notified
@@ -784,8 +789,9 @@ impl LinearMemory for VMMemory {
         dst: u32,
         expected: ExpectedValue,
         timeout: Option<Duration>,
+        waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
-        unsafe { self.0.do_wait(dst, expected, timeout) }
+        unsafe { self.0.do_wait(dst, expected, timeout, waiter) }
     }
 
     /// Notify waiters from the wait list. Return the number of waiters notified
@@ -943,6 +949,10 @@ where
     /// Return 0 if the waiter has been notified, 1 if there was a value mismatch,
     /// or 2 if the timeout occurred.
     ///
+    /// `waiter` is fresh for this call. Another thread may call
+    /// [`Waiter::interrupt`] on it, which must end the wait with
+    /// [`WaiterError::Interrupted`].
+    ///
     /// # Safety
     /// the destination address must be a valid offset within this memory. It must also
     /// be properly aligned for the expected value type; either 4-byte aligned for
@@ -952,6 +962,7 @@ where
         _dst: u32,
         _expected: ExpectedValue,
         _timeout: Option<Duration>,
+        _waiter: &Arc<Waiter>,
     ) -> Result<u32, WaiterError> {
         Err(WaiterError::Unimplemented)
     }

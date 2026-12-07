@@ -192,6 +192,8 @@ pub enum UnwindReason {
         pc: usize,
         /// Optional trap code associated with the faulting signal
         signal_trap: Option<TrapCode>,
+        /// Faulting memory address, if provided by the OS
+        fault_address: Option<usize>,
     },
 }
 
@@ -205,7 +207,18 @@ impl UnwindReason {
                 backtrace,
                 pc,
                 signal_trap,
-            } => Trap::wasm(pc, backtrace, signal_trap),
+                fault_address: _fault_address,
+            } => {
+                #[cfg(all(unix, not(feature = "baremetal")))]
+                let signal_trap = if signal_trap == Some(TrapCode::HeapAccessOutOfBounds)
+                    && _fault_address.is_some_and(crate::interrupt_registry::is_interrupt_fault)
+                {
+                    Some(TrapCode::HostInterrupt)
+                } else {
+                    signal_trap
+                };
+                Trap::wasm(pc, backtrace, signal_trap)
+            }
             Self::Panic(panic) => std::panic::resume_unwind(panic),
         }
     }
