@@ -250,13 +250,12 @@ pub unsafe extern "C" fn wasmer_vm_table_init(
     len: u32,
 ) {
     unsafe {
-        check_stack_space();
-        let result = {
+        let result = on_host_stack(|| {
             let table_index = TableIndex::from_u32(table_index);
             let elem_index = ElemIndex::from_u32(elem_index);
             let instance = (*vmctx).instance_mut();
             instance.table_init(table_index, elem_index, dst, src, len)
-        };
+        });
         if let Err(trap) = result {
             raise_lib_trap(trap);
         }
