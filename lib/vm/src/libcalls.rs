@@ -169,6 +169,10 @@ pub unsafe extern "C" fn wasmer_vm_imported_memory32_grow(
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn wasmer_vm_memory32_size(vmctx: *mut VMContext, memory_index: u32) -> u32 {
     unsafe {
+        // This is a hot function, but the memory may be shared, and
+        // `SharedMemory::size` takes an `RwLock` read lock. Locking can block
+        // and needs more stack than the guest stack may have, so we run it on
+        // the host stack.
         on_host_stack(|| {
             let instance = (*vmctx).instance();
             let memory_index = LocalMemoryIndex::from_u32(memory_index);
@@ -189,6 +193,10 @@ pub unsafe extern "C" fn wasmer_vm_imported_memory32_size(
     memory_index: u32,
 ) -> u32 {
     unsafe {
+        // This is a hot function, but the imported memory may be shared, and
+        // `SharedMemory::size` takes an `RwLock` read lock. Locking can block
+        // and needs more stack than the guest stack may have, so we run it on
+        // the host stack.
         on_host_stack(|| {
             let instance = (*vmctx).instance();
             let memory_index = MemoryIndex::from_u32(memory_index);
