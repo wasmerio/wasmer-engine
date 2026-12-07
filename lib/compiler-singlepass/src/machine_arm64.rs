@@ -1360,19 +1360,14 @@ impl Machine for MachineARM64 {
         None
     }
 
-    fn pick_temp_gpr(&self) -> Option<GPR> {
-        for r in Self::TEMP_GPRS {
-            if !self.used_gprs_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
     fn acquire_temp_gpr(&mut self) -> Result<GPR, CompileError> {
-        let gpr = self.pick_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("Singlepass cannot acquire temp GPR".to_owned())
-        })?;
+        let gpr = Self::TEMP_GPRS
+            .iter()
+            .copied()
+            .find(|r| !self.used_gprs_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp GPR".to_owned())
+            })?;
         self.used_gprs_insert(gpr);
         Ok(gpr)
     }
@@ -1420,19 +1415,14 @@ impl Machine for MachineARM64 {
         None
     }
 
-    fn pick_temp_simd(&self) -> Option<NEON> {
-        for r in Self::TEMP_SIMDS {
-            if !self.used_simd_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
     fn acquire_temp_simd(&mut self) -> Result<NEON, CompileError> {
-        let simd = self.pick_temp_simd().ok_or_else(|| {
-            CompileError::Codegen("Singlepass cannot acquire temp SIMD".to_owned())
-        })?;
+        let simd = Self::TEMP_SIMDS
+            .iter()
+            .copied()
+            .find(|r| !self.used_simd_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp SIMD".to_owned())
+            })?;
         self.used_simd_insert(simd);
         Ok(simd)
     }

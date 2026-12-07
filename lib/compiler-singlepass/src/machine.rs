@@ -104,10 +104,6 @@ pub trait Machine {
     ///
     /// This method does not mark the register as used
     fn pick_gpr(&self) -> Option<Self::GPR>;
-    /// Picks an unused general purpose register for internal temporary use.
-    ///
-    /// This method does not mark the register as used
-    fn pick_temp_gpr(&self) -> Option<Self::GPR>;
     /// Get all used GPR
     fn get_used_gprs(&self) -> Vec<Self::GPR>;
     /// Get all used SIMD regs
@@ -128,10 +124,6 @@ pub trait Machine {
     ///
     /// This method does not mark the register as used
     fn pick_simd(&self) -> Option<Self::SIMD>;
-    /// Picks an unused SIMD register for internal temporary use.
-    ///
-    /// This method does not mark the register as used
-    fn pick_temp_simd(&self) -> Option<Self::SIMD>;
     /// Acquires a temporary XMM register.
     fn acquire_temp_simd(&mut self) -> Result<Self::SIMD, CompileError>;
     /// reserve a SIMD register

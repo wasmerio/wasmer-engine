@@ -1940,19 +1940,14 @@ impl Machine for MachineX86_64 {
         None
     }
 
-    fn pick_temp_gpr(&self) -> Option<GPR> {
-        for r in Self::TEMP_GPRS {
-            if !self.used_gprs_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
     fn acquire_temp_gpr(&mut self) -> Result<GPR, CompileError> {
-        let gpr = self.pick_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("Singlepass cannot acquire temp GPR".to_owned())
-        })?;
+        let gpr = Self::TEMP_GPRS
+            .iter()
+            .copied()
+            .find(|r| !self.used_gprs_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp GPR".to_owned())
+            })?;
         self.used_gprs_insert(gpr);
         Ok(gpr)
     }
@@ -1994,19 +1989,14 @@ impl Machine for MachineX86_64 {
         None
     }
 
-    fn pick_temp_simd(&self) -> Option<XMM> {
-        for r in Self::TEMP_SIMDS {
-            if !self.used_simd_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
     fn acquire_temp_simd(&mut self) -> Result<XMM, CompileError> {
-        let simd = self.pick_temp_simd().ok_or_else(|| {
-            CompileError::Codegen("Singlepass cannot acquire temp SIMD".to_owned())
-        })?;
+        let simd = Self::TEMP_SIMDS
+            .iter()
+            .copied()
+            .find(|r| !self.used_simd_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp SIMD".to_owned())
+            })?;
         self.used_simd_insert(simd);
         Ok(simd)
     }
@@ -2131,11 +2121,11 @@ impl Machine for MachineX86_64 {
     ) -> Result<(), CompileError> {
         if matches!(dest, Location::SIMD(_)) {
             if loc.is_imm() {
-                let tmp = self.pick_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass can't pick a temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 self.assembler.emit_mov(size, loc, Location::GPR(tmp))?;
-                return self.assembler.emit_mov(size, Location::GPR(tmp), dest);
+                self.assembler.emit_mov(size, Location::GPR(tmp), dest)?;
+                self.release_gpr(tmp);
+                return Ok(());
             } else {
                 return self.assembler.emit_mov(size, loc, dest);
             }
@@ -2143,10 +2133,11 @@ impl Machine for MachineX86_64 {
 
         match loc {
             Location::Imm64(_) | Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
-                let tmp = self.pick_temp_gpr();
-                if let Some(x) = tmp {
+                if let Ok(x) = self.acquire_temp_gpr() {
                     self.assembler.emit_mov(Size::S64, loc, Location::GPR(x))?;
-                    self.assembler.emit_mov(Size::S64, Location::GPR(x), dest)
+                    self.assembler.emit_mov(Size::S64, Location::GPR(x), dest)?;
+                    self.release_gpr(x);
+                    Ok(())
                 } else {
                     self.assembler
                         .emit_mov(Size::S64, Location::GPR(GPR::RAX), dest)?;
@@ -2319,33 +2310,33 @@ impl Machine for MachineX86_64 {
             Location::Memory(_, _) => match dest {
                 Location::GPR(_) | Location::SIMD(_) => self.assembler.emit_mov(size, source, dest),
                 Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
-                    let tmp = self.pick_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass can't pick a temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler.emit_mov(size, source, Location::GPR(tmp))?;
-                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)
+                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)?;
+                    self.release_gpr(tmp);
+                    Ok(())
                 }
                 _ => codegen_error!("singlepass move_location unreachable"),
             },
             Location::Memory2(_, _, _, _) => match dest {
                 Location::GPR(_) | Location::SIMD(_) => self.assembler.emit_mov(size, source, dest),
                 Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
-                    let tmp = self.pick_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass can't pick a temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler.emit_mov(size, source, Location::GPR(tmp))?;
-                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)
+                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)?;
+                    self.release_gpr(tmp);
+                    Ok(())
                 }
                 _ => codegen_error!("singlepass move_location unreachable"),
             },
             Location::Imm8(_) | Location::Imm32(_) | Location::Imm64(_) => match dest {
                 Location::GPR(_) | Location::SIMD(_) => self.assembler.emit_mov(size, source, dest),
                 Location::Memory(_, _) | Location::Memory2(_, _, _, _) => {
-                    let tmp = self.pick_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass can't pick a temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler.emit_mov(size, source, Location::GPR(tmp))?;
-                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)
+                    self.assembler.emit_mov(size, Location::GPR(tmp), dest)?;
+                    self.release_gpr(tmp);
+                    Ok(())
                 }
                 _ => codegen_error!("singlepass move_location unreachable"),
             },
@@ -2607,14 +2598,8 @@ impl Machine for MachineX86_64 {
     }
 
     fn emit_jmp_to_jumptable(&mut self, label: Label, cond: Location) -> Result<(), CompileError> {
-        let tmp1 = self
-            .pick_temp_gpr()
-            .ok_or_else(|| CompileError::Codegen("singlepass can't pick a temp gpr".to_owned()))?;
-        self.reserve_gpr(tmp1);
-        let tmp2 = self
-            .pick_temp_gpr()
-            .ok_or_else(|| CompileError::Codegen("singlepass can't pick a temp gpr".to_owned()))?;
-        self.reserve_gpr(tmp2);
+        let tmp1 = self.acquire_temp_gpr()?;
+        let tmp2 = self.acquire_temp_gpr()?;
 
         self.assembler.emit_lea_label(label, Location::GPR(tmp1))?;
         self.move_location(Size::S32, cond, Location::GPR(tmp2))?;
