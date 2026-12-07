@@ -1,4 +1,3 @@
-pub(crate) mod access;
 pub(crate) mod ptr;
 pub use ptr::*;
 
@@ -11,7 +10,6 @@ use std::{
 };
 
 use crate::{buffer::MemoryBuffer, error::RuntimeError, view::MemoryView};
-use access::{WasmRefAccess, WasmSliceAccess};
 use thiserror::Error;
 pub use wasmer_types::{Memory32, Memory64, MemorySize, ValueType};
 
@@ -111,19 +109,6 @@ impl<'a, T: ValueType> WasmRef<'a, T> {
         self.buffer.read(self.offset, buf)?;
         Ok(unsafe { out.assume_init() })
         // Ok(self.access()?.read())
-    }
-
-    /// Writes to the location pointed to by this `WasmRef`.
-    #[inline]
-    pub fn write(self, val: T) -> Result<(), MemoryAccessError> {
-        self.access()?.write(val);
-        Ok(())
-    }
-
-    /// Gains direct access to the memory of this slice
-    #[inline]
-    pub fn access(self) -> Result<WasmRefAccess<'a, T>, MemoryAccessError> {
-        WasmRefAccess::new(self, self.buffer.is_owned())
     }
 }
 
@@ -252,22 +237,10 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
         WasmSliceIter { slice: self }
     }
 
-    /// Gains direct access to the memory of this slice
-    #[inline]
-    pub fn access(self) -> Result<WasmSliceAccess<'a, T>, MemoryAccessError> {
-        WasmSliceAccess::new(self, self.buffer.is_owned())
-    }
-
     /// Reads an element of this slice.
     #[inline]
     pub fn read(self, idx: u64) -> Result<T, MemoryAccessError> {
         self.index(idx).read()
-    }
-
-    /// Writes to an element of this slice.
-    #[inline]
-    pub fn write(self, idx: u64, val: T) -> Result<(), MemoryAccessError> {
-        self.index(idx).write(val)
     }
 
     /// Reads the entire slice into the given buffer.

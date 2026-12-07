@@ -3,7 +3,7 @@ use wasmer_types::{Memory32, Memory64, MemorySize, ValueType};
 
 use crate::{
     AsStoreRef, FromToNativeWasmType, MemoryAccessError, NativeWasmTypeInto, WasmRef, WasmSlice,
-    access::WasmRefAccess, view::MemoryView,
+    view::MemoryView,
 };
 
 /// Alias for `WasmPtr<T, Memory64>.
@@ -149,12 +149,6 @@ impl<T: ValueType, M: MemorySize> WasmPtr<T, M> {
         self.deref(view).read()
     }
 
-    /// Writes to the address pointed to by this `WasmPtr` in a memory.
-    #[inline]
-    pub fn write(&self, view: &MemoryView, val: T) -> Result<(), MemoryAccessError> {
-        self.deref(view).write(val)
-    }
-
     /// Creates a `WasmSlice` starting at this `WasmPtr` which allows reading
     /// and mutating of an array of value being pointed to.
     ///
@@ -189,15 +183,6 @@ impl<T: ValueType, M: MemorySize> WasmPtr<T, M> {
             vec.push(val);
         }
         Ok(vec)
-    }
-
-    /// Creates a `WasmAccess`
-    #[inline]
-    pub fn access<'a>(
-        &self,
-        view: &'a MemoryView,
-    ) -> Result<WasmRefAccess<'a, T>, MemoryAccessError> {
-        self.deref(view).access()
     }
 }
 
