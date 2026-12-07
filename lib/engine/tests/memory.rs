@@ -282,6 +282,31 @@ fn test_non_shared_memory_copy_is_rejected() -> Result<(), String> {
 }
 
 #[test]
+fn test_wasm_slice_issue_5444() {
+    let mut store = Store::default();
+    let mem = Memory::new(&mut store, MemoryType::new(10, Some(65536), false)).unwrap();
+    let view = mem.view(&store);
+
+    // Unaligned slices are now supported.
+    let data: Vec<u64> = (0..10)
+        .map(|i| 0x0102_0304_0506_0708u64 * (i + 1))
+        .collect();
+    let slice = wasmer_engine::WasmSlice::<u64>::new(&view, 1, 10).unwrap();
+    slice.write_slice(&data).unwrap();
+    assert_eq!(slice.read_to_vec().unwrap(), data);
+
+    let mut raw = [0u8; 80];
+    view.read(1, &mut raw).unwrap();
+    let expected: Vec<u8> = data.iter().flat_map(|v| v.to_le_bytes()).collect();
+    assert_eq!(&raw[..], &expected[..]);
+
+    // Unaligned pointers are supported as well.
+    let ptr = wasmer_engine::WasmPtr::<u64>::new(1);
+    ptr.write(&view, 0xdead_beef_cafe_babe).unwrap();
+    assert_eq!(ptr.read(&view).unwrap(), 0xdead_beef_cafe_babe);
+}
+
+#[test]
 fn test_wasm_slice_new_rejects_out_of_bounds_ranges() {
     let mut store = Store::default();
     let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), false)).unwrap();
