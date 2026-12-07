@@ -7,21 +7,30 @@ use wasmer_engine::{
     MemoryError, MemoryStyle, MemoryType, Store, TableStyle, TableType,
     sys::{
         BaseTunables, CompilerConfig, ModuleMiddleware, Tunables,
-        vm::{VMMemory, VMMemoryDefinition, VMTable, VMTableDefinition},
+        vm::{VMConfig, VMMemory, VMMemoryDefinition, VMTable, VMTableDefinition},
     },
 };
 
-struct DynamicMemoryTunables(BaseTunables);
+/// Tunables that can force dynamic memories and override the Wasm stack size.
+struct TestTunables {
+    base: BaseTunables,
+    dynamic_memory: bool,
+    vmconfig: VMConfig,
+}
 
-impl Tunables for DynamicMemoryTunables {
-    fn memory_style(&self, _memory: &MemoryType) -> MemoryStyle {
-        MemoryStyle::Dynamic {
-            offset_guard_size: WASM_PAGE_SIZE as u64,
+impl Tunables for TestTunables {
+    fn memory_style(&self, memory: &MemoryType) -> MemoryStyle {
+        if self.dynamic_memory {
+            MemoryStyle::Dynamic {
+                offset_guard_size: WASM_PAGE_SIZE as u64,
+            }
+        } else {
+            self.base.memory_style(memory)
         }
     }
 
     fn table_style(&self, table: &TableType) -> TableStyle {
-        self.0.table_style(table)
+        self.base.table_style(table)
     }
 
     fn create_host_memory(
@@ -29,7 +38,7 @@ impl Tunables for DynamicMemoryTunables {
         ty: &MemoryType,
         style: &MemoryStyle,
     ) -> Result<VMMemory, MemoryError> {
-        self.0.create_host_memory(ty, style)
+        self.base.create_host_memory(ty, style)
     }
 
     unsafe fn create_vm_memory(
@@ -38,11 +47,14 @@ impl Tunables for DynamicMemoryTunables {
         style: &MemoryStyle,
         vm_definition_location: NonNull<VMMemoryDefinition>,
     ) -> Result<VMMemory, MemoryError> {
-        unsafe { self.0.create_vm_memory(ty, style, vm_definition_location) }
+        unsafe {
+            self.base
+                .create_vm_memory(ty, style, vm_definition_location)
+        }
     }
 
     fn create_host_table(&self, ty: &TableType, style: &TableStyle) -> Result<VMTable, String> {
-        self.0.create_host_table(ty, style)
+        self.base.create_host_table(ty, style)
     }
 
     unsafe fn create_vm_table(
@@ -51,7 +63,11 @@ impl Tunables for DynamicMemoryTunables {
         style: &TableStyle,
         vm_definition_location: NonNull<VMTableDefinition>,
     ) -> Result<VMTable, String> {
-        unsafe { self.0.create_vm_table(ty, style, vm_definition_location) }
+        unsafe { self.base.create_vm_table(ty, style, vm_definition_location) }
+    }
+
+    fn vmconfig(&self) -> &VMConfig {
+        &self.vmconfig
     }
 }
 
@@ -71,6 +87,7 @@ pub struct Config {
     pub canonicalize_nans: bool,
     pub allow_unaligned_memory_accesses: bool,
     pub dynamic_memory: bool,
+    pub wasm_stack_size: Option<usize>,
     pub sse42: bool,
     pub non_neon: bool,
 }
@@ -83,6 +100,7 @@ impl Config {
             canonicalize_nans: false,
             allow_unaligned_memory_accesses: false,
             dynamic_memory: false,
+            wasm_stack_size: None,
             sse42: false,
             non_neon: false,
             middlewares: vec![],
@@ -92,6 +110,10 @@ impl Config {
     pub fn with_dynamic_memory(mut self) -> Self {
         self.dynamic_memory = true;
         self
+    }
+
+    pub fn set_wasm_stack_size(&mut self, size: usize) {
+        self.wasm_stack_size = Some(size);
     }
 
     pub fn with_sse42(mut self) -> Self {
@@ -163,8 +185,14 @@ impl Config {
                     engine = engine.set_features(Some(features.clone()));
                 }
                 let mut engine = engine.engine();
-                if self.dynamic_memory {
-                    engine.set_tunables(DynamicMemoryTunables(BaseTunables::new()));
+                if self.dynamic_memory || self.wasm_stack_size.is_some() {
+                    engine.set_tunables(TestTunables {
+                        base: BaseTunables::new(),
+                        dynamic_memory: self.dynamic_memory,
+                        vmconfig: VMConfig {
+                            wasm_stack_size: self.wasm_stack_size,
+                        },
+                    });
                 }
                 engine.into()
             }

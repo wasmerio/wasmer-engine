@@ -2862,3 +2862,92 @@ fn dynamic_function_probes_large_values_array(mut config: crate::Config) -> Resu
 
     Ok(())
 }
+
+/// Runs the exported `main` of an exception-handling module on a small Wasm
+/// stack, and expects its unbounded recursion to end in a clean stack overflow.
+fn assert_exceptions_stack_exhaustion(mut config: crate::Config, wat: &str) -> Result<()> {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::Cranelift | crate::Compiler::LLVM
+    ) {
+        return Ok(());
+    }
+
+    config.set_wasm_stack_size(ByteSize::kib(64).as_u64() as usize);
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat2wasm(wat.as_bytes())?)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let main = instance.exports.get_function("main")?;
+    // Run it twice: the first overflow must leave the store usable.
+    for _ in 0..2 {
+        let error = main
+            .call(&mut store, &[])
+            .expect_err("unbounded recursion must trap");
+        assert_eq!(error.message(), "call stack exhausted");
+    }
+    Ok(())
+}
+
+/// Recursion after a caught throw: exception allocation near the stack limit.
+///
+/// https://github.com/wasmerio/wasmer-engine/issues/37
+#[compiler_test(issues)]
+fn issue_37_recursive_try_table_throw(config: crate::Config) -> Result<()> {
+    assert_exceptions_stack_exhaustion(
+        config,
+        r#"
+        (module
+          (tag)
+          (func (export "main")
+            block
+              try_table (catch 0 0)
+                throw 0
+              end
+            end
+            call 0))
+        "#,
+    )
+}
+
+/// Chained `catch_ref`/`throw_ref` rethrows near the stack limit; the depth of
+/// `$wrap` selects which runtime path overflows (see the issue), so try several.
+///
+/// https://github.com/wasmerio/wasmer-engine/issues/41
+#[compiler_test(issues)]
+fn issue_41_chained_throw_ref_on_exhausted_stack(config: crate::Config) -> Result<()> {
+    for depth in 1..=5 {
+        let wat = format!(
+            r#"
+            (module
+              (type $i32_exnref (func (result i32 exnref)))
+              (tag $e-depth (param i32))
+              (export "main" (func $main))
+
+              (func $recurse (param $n i32)
+                local.get $n  i32.eqz
+                if  i32.const 0  throw $e-depth  end
+                block $h (type $i32_exnref) (result i32 exnref)
+                  try_table (type $i32_exnref) (result i32 exnref) (catch_ref $e-depth $h)
+                    local.get $n  i32.const 1  i32.sub  call $recurse  unreachable
+                  end
+                end
+                throw_ref)
+
+              (func $wrap (param i32) (result i32)
+                block $top (result exnref)
+                  try_table (result exnref) (catch_all_ref $top)
+                    local.get 0  call $recurse  unreachable
+                  end
+                end
+                drop  i32.const 0)
+
+              (func $main
+                i32.const {depth}  call $wrap  drop  call $main))
+            "#
+        );
+        assert_exceptions_stack_exhaustion(config.clone(), &wat)
+            .with_context(|| format!("depth {depth}"))?;
+    }
+    Ok(())
+}
