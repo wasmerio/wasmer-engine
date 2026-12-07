@@ -47,6 +47,9 @@ pub const DEFAULT_MAX_TABLE_ELEMENTS: u32 = 1_000_000;
 
 /// Name of the section used for serialization of the ModuleInfo.
 pub const WASMER_MODULE_INFO_SECTION_NAME: &[u8] = b".w.module_info";
+/// Name of the section that holds the [`ARTIFACT_VERSION`](wasmer_types::ARTIFACT_VERSION)
+/// of a built image, as a little-endian `u32`.
+pub const WASMER_ARTIFACT_VERSION_SECTION_NAME: &[u8] = b".w.version";
 /// Name of the section used for serialization of the function offsets in a built image.
 pub const WASMER_FUNCTION_OFFSETS_SECTION_NAME: &[u8] = b".w.fn_offsets";
 /// Name of the section used for serialization of function trap-list offsets in a built image.

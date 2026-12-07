@@ -129,6 +129,44 @@ fn global_new_funcref() -> Result<(), String> {
     Ok(())
 }
 
+// The function is never looked up as an export before Wasm stores it.
+#[engine_test]
+fn table_get_keeps_type_of_exported_function() -> Result<(), String> {
+    let mut store = Store::default();
+    let module = Module::new(
+        &store,
+        r#"(module
+            (table (export "table") 1 funcref)
+            (elem declare func $f)
+            (func $f (export "f") (param i32) (result i32) local.get 0)
+            (func (export "store") (table.set (i32.const 0) (ref.func $f))))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let instance =
+        Instance::new(&mut store, &module, &Imports::new()).map_err(|e| format!("{e:?}"))?;
+    let store_f = instance
+        .exports
+        .get_function("store")
+        .map_err(|e| format!("{e:?}"))?;
+    store_f
+        .call(&mut store, &[])
+        .map_err(|e| format!("{e:?}"))?;
+    let table = instance
+        .exports
+        .get_table("table")
+        .map_err(|e| format!("{e:?}"))?;
+
+    let Some(Value::FuncRef(Some(function))) = table.get(&mut store, 0) else {
+        return Err("table.get does not match `FuncRef(Some(..))`!".into());
+    };
+    assert_eq!(
+        function.ty(&store),
+        FunctionType::new(vec![Type::I32], vec![Type::I32])
+    );
+
+    Ok(())
+}
+
 #[engine_test]
 #[cfg_attr(
     feature = "v8-default",

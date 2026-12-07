@@ -459,6 +459,21 @@ fn emit_wasmer_meta_object(
         };
     }
 
+    // The version of the ABI between compiled code and the runtime, checked
+    // when the artifact is loaded.
+    let section_id = obj.add_section(
+        obj.segment_name(StandardSegment::Data).to_vec(),
+        crate::WASMER_ARTIFACT_VERSION_SECTION_NAME.to_vec(),
+        SectionKind::ReadOnlyData,
+    );
+    obj.append_section_data(section_id, &wasmer_types::ARTIFACT_VERSION.to_le_bytes(), 4);
+    if obj.format() == object::BinaryFormat::Elf {
+        obj.section_mut(section_id).flags = SectionFlags::Elf {
+            sh_type: elf::SHT_PROGBITS,
+            sh_flags: elf::SHF_GNU_RETAIN,
+        };
+    }
+
     // ELF/libgcc registration requires a zero sentinel. Mach-O/libunwind
     // registers individual FDEs from __TEXT,__eh_frame instead.
     if obj.format() == object::BinaryFormat::Elf {

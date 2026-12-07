@@ -1,6 +1,7 @@
 //! ARM64 structures.
 
-use crate::location::{CombinedRegister, Reg as AbstractReg};
+use crate::location::Reg as AbstractReg;
+use crate::{machine::Machine, machine_arm64::MachineARM64};
 use std::slice::Iter;
 use wasmer_types::target::CallingConvention;
 use wasmer_types::{CompileError, Type};
@@ -324,17 +325,6 @@ pub enum ARM64Register {
     NEON(NEON),
 }
 
-impl CombinedRegister for ARM64Register {
-    /// Convert from a GPR register
-    fn from_gpr(x: u16) -> Self {
-        ARM64Register::GPR(GPR::from_index(x as usize).unwrap())
-    }
-    /// Convert from an SIMD register
-    fn from_simd(x: u16) -> Self {
-        ARM64Register::NEON(NEON::from_index(x as usize).unwrap())
-    }
-}
-
 /// An allocator that allocates registers for function arguments according to the System V ABI.
 #[derive(Default)]
 pub struct ArgumentRegisterAllocator {
@@ -350,53 +340,29 @@ impl ArgumentRegisterAllocator {
         calling_convention: CallingConvention,
     ) -> Result<Option<ARM64Register>, CompileError> {
         let ret = match calling_convention {
-            CallingConvention::SystemV | CallingConvention::AppleAarch64 => {
-                static GPR_SEQ: &[GPR] = &[
-                    GPR::X0,
-                    GPR::X1,
-                    GPR::X2,
-                    GPR::X3,
-                    GPR::X4,
-                    GPR::X5,
-                    GPR::X6,
-                    GPR::X7,
-                ];
-                static NEON_SEQ: &[NEON] = &[
-                    NEON::V0,
-                    NEON::V1,
-                    NEON::V2,
-                    NEON::V3,
-                    NEON::V4,
-                    NEON::V5,
-                    NEON::V6,
-                    NEON::V7,
-                ];
-                match ty {
-                    Type::I32 | Type::I64 | Type::FuncRef | Type::ExternRef => {
-                        if self.n_gprs < GPR_SEQ.len() {
-                            let gpr = GPR_SEQ[self.n_gprs];
-                            self.n_gprs += 1;
-                            Some(ARM64Register::GPR(gpr))
-                        } else {
-                            None
-                        }
-                    }
-                    Type::F32 | Type::F64 => {
-                        if self.n_neons < NEON_SEQ.len() {
-                            let neon = NEON_SEQ[self.n_neons];
-                            self.n_neons += 1;
-                            Some(ARM64Register::NEON(neon))
-                        } else {
-                            None
-                        }
-                    }
-                    _ => {
-                        return Err(CompileError::Codegen(format!(
-                            "No register available for {calling_convention:?} and type {ty}"
-                        )));
+            CallingConvention::SystemV | CallingConvention::AppleAarch64 => match ty {
+                Type::I32 | Type::I64 | Type::FuncRef | Type::ExternRef => {
+                    if let Some(&gpr) = MachineARM64::PARAM_GPRS.get(self.n_gprs) {
+                        self.n_gprs += 1;
+                        Some(ARM64Register::GPR(gpr))
+                    } else {
+                        None
                     }
                 }
-            }
+                Type::F32 | Type::F64 => {
+                    if let Some(&neon) = MachineARM64::PARAM_SIMDS.get(self.n_neons) {
+                        self.n_neons += 1;
+                        Some(ARM64Register::NEON(neon))
+                    } else {
+                        None
+                    }
+                }
+                _ => {
+                    return Err(CompileError::Codegen(format!(
+                        "No register available for {calling_convention:?} and type {ty}"
+                    )));
+                }
+            },
             _ => {
                 return Err(CompileError::Codegen(format!(
                     "No register available for {calling_convention:?} and type {ty}"

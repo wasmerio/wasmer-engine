@@ -488,39 +488,20 @@ impl Function {
                 }
             };
 
-            // The trampoline writes the results over the arguments, so a
-            // wrapper that enters again gets them restored first.
-            let original_params = wrapper
-                .is_some()
-                .then(|| InlineValues::<RawValue>::from_slice(params));
-
-            let r = call_wrapped(store, wrapper, |store| {
-                if let Some(original_params) = &original_params {
-                    params.copy_from_slice(original_params);
+            // Without a wrapper, the entry is inlined here rather than made
+            // through a closure that `call_wrapped` would keep out of line.
+            let r = match wrapper {
+                None => unsafe { self.enter_trampoline(store, trampoline, params) },
+                Some(wrapper) => {
+                    // The trampoline writes the results over the arguments,
+                    // so a wrapper that enters again gets them restored first.
+                    let original_params = InlineValues::<RawValue>::from_slice(params);
+                    call_wrapped(store, Some(wrapper), |store| {
+                        params.copy_from_slice(&original_params);
+                        unsafe { self.enter_trampoline(store, trampoline, params) }
+                    })
                 }
-                // Safety: the store context is uninstalled before this entry
-                // returns, and the store mut is valid for its duration. It is
-                // installed only while Wasm runs: the wrapper holds the store
-                // between entries, so it must not be lendable then.
-                let store_entry =
-                    unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
-                let _store_install_guard = unsafe { store_entry.install() };
-                let storeref = store.as_store_ref();
-                let vm_function = self.handle.get(storeref.objects().as_sys());
-                let config = storeref.engine().tunables().vmconfig();
-                let signal_handler = storeref.signal_handler();
-                unsafe {
-                    wasmer_call_trampoline(
-                        signal_handler,
-                        config,
-                        vm_function.anyfunc.as_ptr().as_ref().vmctx,
-                        trampoline,
-                        vm_function.anyfunc.as_ptr().as_ref().func_ptr,
-                        params.as_mut_ptr() as *mut u8,
-                    )
-                }
-                .map_err(RuntimeError::from)
-            });
+            };
 
             #[cfg(feature = "experimental-host-interrupt")]
             drop(interrupt_guard);
@@ -530,6 +511,45 @@ impl Function {
 
         result?;
         Ok(())
+    }
+
+    /// Enters the function once through `trampoline`, with the store
+    /// installed as the one executing on this thread. The trampoline reads
+    /// the arguments from `params` and writes the results over them.
+    ///
+    /// # Safety
+    ///
+    /// `trampoline` must be the function's, and `params` must hold its
+    /// arguments and have room for its results.
+    #[inline(always)]
+    unsafe fn enter_trampoline(
+        &self,
+        store: &mut impl AsStoreMut,
+        trampoline: VMTrampoline,
+        params: &mut [RawValue],
+    ) -> Result<(), RuntimeError> {
+        // Safety: the store context is uninstalled before this returns, and
+        // the store mut is valid for its duration. It is installed only while
+        // Wasm runs: a wrapper holds the store between entries, so it must
+        // not be lendable then.
+        let store_entry = unsafe { StoreContext::new(store.as_store_mut().inner as *mut _) };
+        let _store_install_guard = unsafe { store_entry.install() };
+        let storeref = store.as_store_ref();
+        let vm_function = self.handle.get(storeref.objects().as_sys());
+        let config = storeref.engine().tunables().vmconfig();
+        let signal_handler = storeref.signal_handler();
+        let anyfunc = unsafe { vm_function.anyfunc.as_ptr().as_ref() };
+        unsafe {
+            wasmer_call_trampoline(
+                signal_handler,
+                config,
+                anyfunc.vmctx,
+                trampoline,
+                anyfunc.func_ptr,
+                params.as_mut_ptr() as *mut u8,
+            )
+        }
+        .map_err(RuntimeError::from)
     }
 
     /// What `call_async` needs to enter the function on a stack of its own.

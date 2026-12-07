@@ -312,12 +312,16 @@ harness = false
 [[bench]]
 name = "typed_call"
 harness = false
-required-features = ["singlepass"]
+required-features = ["wat"]
 
 [[bench]]
 name = "call_paths"
 harness = false
 required-features = ["wat", "cranelift"]
+
+[[bench]]
+name = "memory_view"
+harness = false
 
 [[bench]]
 name = "async_import"

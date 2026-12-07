@@ -12,13 +12,13 @@ use wasmer_compiler::{
     wasmparser::MemArg,
 };
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, SourceLoc, TrapCode,
-    TrapInformation, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionType, SourceLoc, TrapCode, TrapInformation,
+    Type, VMOffsets,
     target::{CallingConvention, CpuFeature, Target},
 };
 
 use crate::{
-    arm64_decl::{GPR, NEON},
+    arm64_decl::{ARM64Register, ArgumentRegisterAllocator, GPR, NEON},
     codegen_error,
     common_decl::*,
     emitter_arm64::*,
@@ -1345,6 +1345,60 @@ impl Machine for MachineARM64 {
         Ok(())
     }
 
+    const STACK_SLOT_GPRS: &'static [GPR] = &[
+        GPR::X9,
+        GPR::X10,
+        GPR::X11,
+        GPR::X12,
+        GPR::X13,
+        GPR::X14,
+        GPR::X15,
+    ];
+    const LOCAL_GPRS: &'static [GPR] = &[
+        GPR::X19,
+        GPR::X20,
+        GPR::X21,
+        GPR::X22,
+        GPR::X23,
+        GPR::X24,
+        GPR::X25,
+        GPR::X26,
+    ];
+    const PARAM_GPRS: &'static [GPR] = &[
+        GPR::X0,
+        GPR::X1,
+        GPR::X2,
+        GPR::X3,
+        GPR::X4,
+        GPR::X5,
+        GPR::X6,
+        GPR::X7,
+    ];
+    const TEMP_GPRS: &'static [GPR] = &[
+        GPR::X8,
+        GPR::X7,
+        GPR::X6,
+        GPR::X5,
+        GPR::X4,
+        GPR::X3,
+        GPR::X2,
+        GPR::X1,
+    ];
+
+    const STACK_SLOT_SIMDS: &'static [NEON] =
+        &[NEON::V8, NEON::V9, NEON::V10, NEON::V11, NEON::V12];
+    const PARAM_SIMDS: &'static [NEON] = &[
+        NEON::V0,
+        NEON::V1,
+        NEON::V2,
+        NEON::V3,
+        NEON::V4,
+        NEON::V5,
+        NEON::V6,
+        NEON::V7,
+    ];
+    const TEMP_SIMDS: &'static [NEON] = Self::PARAM_SIMDS;
+
     fn assembler_get_offset(&self) -> Offset {
         self.assembler.get_offset()
     }
@@ -1368,9 +1422,7 @@ impl Machine for MachineARM64 {
     }
 
     fn pick_gpr(&self) -> Option<GPR> {
-        use GPR::*;
-        static REGS: &[GPR] = &[X9, X10, X11, X12, X13, X14, X15];
-        for r in REGS {
+        for r in Self::STACK_SLOT_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -1379,9 +1431,7 @@ impl Machine for MachineARM64 {
     }
 
     fn pick_temp_gpr(&self) -> Option<GPR> {
-        use GPR::*;
-        static REGS: &[GPR] = &[X8, X7, X6, X5, X4, X3, X2, X1];
-        for r in REGS {
+        for r in Self::TEMP_GPRS {
             if !self.used_gprs_contains(r) {
                 return Some(*r);
             }
@@ -1432,9 +1482,7 @@ impl Machine for MachineARM64 {
     }
 
     fn pick_simd(&self) -> Option<NEON> {
-        use NEON::*;
-        static REGS: &[NEON] = &[V8, V9, V10, V11, V12];
-        for r in REGS {
+        for r in Self::STACK_SLOT_SIMDS {
             if !self.used_simd_contains(r) {
                 return Some(*r);
             }
@@ -1443,9 +1491,7 @@ impl Machine for MachineARM64 {
     }
 
     fn pick_temp_simd(&self) -> Option<NEON> {
-        use NEON::*;
-        static REGS: &[NEON] = &[V0, V1, V2, V3, V4, V5, V6, V7];
-        for r in REGS {
+        for r in Self::TEMP_SIMDS {
             if !self.used_simd_contains(r) {
                 return Some(*r);
             }
@@ -1628,23 +1674,16 @@ impl Machine for MachineARM64 {
         GPR::X29
     }
 
-    fn is_local_on_stack(&self, idx: usize) -> bool {
-        idx > 7
-    }
-
     fn get_local_location(&self, idx: usize, callee_saved_regs_size: usize) -> Location {
-        // Use callee-saved registers for the first locals.
-        match idx {
-            0 => Location::GPR(GPR::X19),
-            1 => Location::GPR(GPR::X20),
-            2 => Location::GPR(GPR::X21),
-            3 => Location::GPR(GPR::X22),
-            4 => Location::GPR(GPR::X23),
-            5 => Location::GPR(GPR::X24),
-            6 => Location::GPR(GPR::X25),
-            7 => Location::GPR(GPR::X26),
-            _ => Location::Memory(GPR::X29, -(((idx - 7) * 8 + callee_saved_regs_size) as i32)),
-        }
+        Self::LOCAL_GPRS.get(idx).map_or_else(
+            || {
+                Location::Memory(
+                    GPR::X29,
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                )
+            },
+            |&reg| Location::GPR(reg),
+        )
     }
 
     fn move_local(&mut self, stack_offset: i32, location: Location) -> Result<(), CompileError> {
@@ -1688,19 +1727,6 @@ impl Machine for MachineARM64 {
         Ok(())
     }
 
-    fn get_param_registers(&self) -> &'static [Self::GPR] {
-        &[
-            GPR::X0,
-            GPR::X1,
-            GPR::X2,
-            GPR::X3,
-            GPR::X4,
-            GPR::X5,
-            GPR::X6,
-            GPR::X7,
-        ]
-    }
-
     fn get_param_location(
         &self,
         idx: usize,
@@ -1708,7 +1734,7 @@ impl Machine for MachineARM64 {
         stack_args: &mut usize,
         calling_convention: CallingConvention,
     ) -> Location {
-        let register_params = self.get_param_registers();
+        let register_params = Self::PARAM_GPRS;
         match calling_convention {
             CallingConvention::AppleAarch64 => register_params.get(idx).map_or_else(
                 || {
@@ -1741,7 +1767,7 @@ impl Machine for MachineARM64 {
         stack_args: &mut usize,
         calling_convention: CallingConvention,
     ) -> Location {
-        let register_params = self.get_param_registers();
+        let register_params = Self::PARAM_GPRS;
         let return_values_memory_size =
             8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len()) as i32;
 
@@ -1774,8 +1800,40 @@ impl Machine for MachineARM64 {
         }
     }
 
-    fn get_simple_param_location(&self, idx: usize) -> Self::GPR {
-        self.get_param_registers()[idx]
+    fn get_typed_param_locations(
+        &self,
+        params: &[Type],
+        return_slots: usize,
+        incoming: bool,
+        stack_offset: &mut usize,
+        calling_convention: CallingConvention,
+    ) -> Result<Vec<Location>, CompileError> {
+        let mut allocator = ArgumentRegisterAllocator::default();
+        params
+            .iter()
+            .map(|ty| {
+                Ok(match allocator.next(*ty, calling_convention)? {
+                    Some(ARM64Register::GPR(reg)) => Location::GPR(reg),
+                    Some(ARM64Register::NEON(reg)) => Location::SIMD(reg),
+                    None => {
+                        let size = match (calling_convention, ty) {
+                            (CallingConvention::AppleAarch64, Type::I32 | Type::F32) => 4,
+                            _ => 8,
+                        };
+                        *stack_offset = (*stack_offset).next_multiple_of(size);
+                        let offset = *stack_offset;
+                        *stack_offset += size;
+                        if incoming {
+                            let return_area =
+                                8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+                            Location::Memory(GPR::X29, (32 + return_area + offset) as i32)
+                        } else {
+                            Location::Memory(GPR::XzrSp, offset as i32)
+                        }
+                    }
+                })
+            })
+            .collect()
     }
 
     fn adjust_gpr_param_location(
@@ -1784,6 +1842,13 @@ impl Machine for MachineARM64 {
         _size: Size,
     ) -> Result<(), CompileError> {
         Ok(())
+    }
+
+    fn get_scalar_return_location(&self, ty: Type) -> Location {
+        match ty {
+            Type::F32 | Type::F64 => Location::SIMD(NEON::V0),
+            _ => Location::GPR(GPR::X0),
+        }
     }
 
     fn get_return_value_location(
@@ -1975,6 +2040,10 @@ impl Machine for MachineARM64 {
             (Size::S64, _, _) => source,
             (Size::S32, false, Location::GPR(_)) => {
                 self.assembler.emit_mov(size_val, source, dst)?;
+                dst
+            }
+            (Size::S32, false, Location::SIMD(_)) => {
+                self.assembler.emit_fmov(size_val, source, size_val, dst)?;
                 dst
             }
             (Size::S8, false, Location::GPR(_)) => {
@@ -2216,11 +2285,6 @@ impl Machine for MachineARM64 {
         self.emit_double_pop(Size::S64, Location::GPR(GPR::X27), Location::GPR(GPR::X28))?;
         self.emit_double_pop(Size::S64, Location::GPR(GPR::X29), Location::GPR(GPR::X30))?;
         Ok(())
-    }
-
-    fn emit_function_return_float(&mut self) -> Result<(), CompileError> {
-        self.assembler
-            .emit_mov(Size::S64, Location::GPR(GPR::X0), Location::SIMD(NEON::V0))
     }
 
     fn canonicalize_nan(
@@ -8208,7 +8272,7 @@ impl Machine for MachineARM64 {
         calling_convention: CallingConvention,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Compilation, CompileError> {
-        gen_std_trampoline_arm64(sig, calling_convention, progress_callback)
+        gen_std_trampoline_arm64(self, sig, calling_convention, progress_callback)
     }
     // Generates dynamic import function call trampoline for a function type.
 
@@ -8221,24 +8285,6 @@ impl Machine for MachineARM64 {
     ) -> Result<Compilation, CompileError> {
         gen_std_dynamic_import_trampoline_arm64(
             vmoffsets,
-            sig,
-            calling_convention,
-            progress_callback,
-        )
-    }
-    // Singlepass calls import functions through a trampoline.
-
-    fn gen_import_call_trampoline(
-        &self,
-        vmoffsets: &VMOffsets,
-        index: FunctionIndex,
-        sig: &FunctionType,
-        calling_convention: CallingConvention,
-        progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Vec<u8>, CompileError> {
-        gen_import_call_trampoline_arm64(
-            vmoffsets,
-            index,
             sig,
             calling_convention,
             progress_callback,

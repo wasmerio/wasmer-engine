@@ -3,7 +3,10 @@ use crate::{
     VMTable, VMTag,
 };
 use core::slice::Iter;
-use std::{cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull};
+use std::{
+    any::Any, cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull,
+    sync::Arc,
+};
 use wasmer_types::StoreId;
 
 /// Trait to represent an object managed by a context. This is implemented on
@@ -56,6 +59,10 @@ pub struct StoreObjects {
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
     function_environments: Vec<VMFunctionEnvironment>,
+    /// What the objects above point into without owning it, such as the code
+    /// of the modules instantiated in the store. Declared last, so that it is
+    /// dropped after them.
+    keep_alive: Vec<Arc<dyn Any + Send + Sync>>,
 }
 
 impl StoreObjects {
@@ -84,6 +91,22 @@ impl StoreObjects {
             function_environments,
             exceptions,
             tags,
+            keep_alive: Vec::new(),
+        }
+    }
+
+    /// Keeps `owner` alive as long as the store.
+    ///
+    /// The store's instances, tables and functions hold raw pointers into
+    /// what `owner` owns, such as the native code of a module. Keeping the
+    /// same owner again does nothing.
+    pub fn keep_alive(&mut self, owner: Arc<dyn Any + Send + Sync>) {
+        if !self
+            .keep_alive
+            .iter()
+            .any(|kept| std::ptr::addr_eq(Arc::as_ptr(kept), Arc::as_ptr(&owner)))
+        {
+            self.keep_alive.push(owner);
         }
     }
 

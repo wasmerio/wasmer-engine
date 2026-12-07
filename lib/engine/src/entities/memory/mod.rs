@@ -156,11 +156,6 @@ impl Memory {
         self.0.grow_at_least(store, min_size)
     }
 
-    /// Resets the memory back to zero length
-    pub fn reset(&self, store: &mut impl AsStoreMut) -> Result<(), MemoryError> {
-        self.0.reset(store)
-    }
-
     /// Attempts to duplicate shared memory in a new store with a byte-for-byte copy.
     /// Returns [`MemoryError::MemoryNotShared`] for non-shared memory.
     ///
@@ -219,6 +214,10 @@ impl Memory {
     ///
     /// Only returns `Some(_)` if the memory is shared, and if the target
     /// backend supports shared memory operations.
+    ///
+    /// The handle keeps the memory's storage alive and can be sent to other
+    /// threads, and attached to other stores; see
+    /// [`SharedMemory::can_attach`].
     ///
     /// See [`SharedMemory`] and its methods for more information.
     pub fn as_shared(&self, store: &impl AsStoreRef) -> Option<SharedMemory> {
