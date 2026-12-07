@@ -10,8 +10,8 @@
 //!
 //! Several `call_async` futures can be suspended on one thread and resumed in
 //! any order. What the runtime keeps per running call (the trap handler the
-//! signal handler consults, the interrupt registry's active stores, the
-//! current coroutine) has to follow the coroutine that is running, not the
+//! signal handler consults and the current coroutine) has to follow the
+//! coroutine that is running, not the
 //! order in which the calls started.
 //!
 //! A regression here ends with the process killed by a signal, so those
@@ -138,17 +138,20 @@ struct Guest {
     host_future_dropped: Gates,
     /// What the `host` import does. It runs on the stack of the call.
     host: Rc<RefCell<Option<HostHook>>>,
-    #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     spin: Arc<Spin>,
-    #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     interrupter: wasmer_engine::Interrupter,
-    #[cfg(all(unix, feature = "experimental-host-interrupt"))]
-    id: wasmer_types::StoreId,
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    handle: wasmer_vm::interrupt_registry::InterruptHandle,
 }
 
 impl Guest {
     fn new(gates: &Gates) -> Self {
-        let mut store = Store::default();
+        Self::with_store(Store::default(), gates)
+    }
+
+    fn with_store(mut store: Store, gates: &Gates) -> Self {
         let module = Module::new(&store, WAT).unwrap();
         let host_future_dropped = self::gates();
         let env = FunctionEnv::new(&mut store, ());
@@ -199,11 +202,13 @@ impl Guest {
         )
         .unwrap();
         Self {
-            #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+            #[cfg(all(unix, not(feature = "baremetal")))]
             interrupter: store.interrupter(),
-            #[cfg(all(unix, feature = "experimental-host-interrupt"))]
-            id: store.id(),
-            #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            handle: wasmer_engine::AsStoreMut::objects_mut(&mut store)
+                .as_sys()
+                .interrupt_handle(),
+            #[cfg(all(unix, not(feature = "baremetal")))]
             spin,
             store: store.into_shared(),
             instance,
@@ -424,14 +429,19 @@ fn pending_import_under_nested_sync_entry() {
 /// one of the two stores is interrupted from another thread. The signal has
 /// to be judged against the store that is running: aimed at B it must leave A
 /// alone, aimed at A it must trap it.
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "cranelift", not(feature = "baremetal")))]
 fn interrupt_while_another_call_is_suspended(target: &str) {
-    use wasmer_vm::interrupt_registry::{self, InterruptError};
-
     let at_running = target == "running";
+    use wasmer_engine::sys::{CompilerConfig, Cranelift};
+    // `spin` is only interrupted at the polls the compiler emits on request.
+    let store = || {
+        let mut compiler = Cranelift::default();
+        compiler.enable_host_interrupts(true);
+        Store::new(compiler)
+    };
     let g = gates();
-    let guest_a = Guest::new(&g);
-    let guest_b = Guest::new(&g);
+    let guest_a = Guest::with_store(store(), &g);
+    let guest_b = Guest::with_store(store(), &g);
     // Aimed at B, A spins until the signal was taken. Aimed at A, it spins
     // for much longer than that takes and then returns without going back to
     // the host, where a missed interrupt would be noticed after all.
@@ -449,23 +459,15 @@ fn interrupt_while_another_call_is_suspended(target: &str) {
     let interrupter = if at_running { &guest_a } else { &guest_b }
         .interrupter
         .clone();
-    let store_b = guest_b.id;
     let other = std::thread::spawn(move || {
         while !spin.started.load(Ordering::SeqCst) {
             std::thread::yield_now();
         }
         interrupter.interrupt();
         if !at_running {
-            // A second request is accepted only once the thread has taken
-            // the signal of the first. Its own signal is harmless wherever
-            // it lands: the thread is running A or host code, never B.
-            loop {
-                match interrupt_registry::interrupt(store_b) {
-                    Ok(()) => break,
-                    Err(InterruptError::OtherInterruptInProgress) => std::thread::yield_now(),
-                    Err(e) => panic!("{e}"),
-                }
-            }
+            // Let A poll its own store a while with B interrupted, then
+            // let it return.
+            std::thread::sleep(Duration::from_millis(50));
             spin.stop.store(true, Ordering::SeqCst);
         }
     });
@@ -494,21 +496,21 @@ fn suspended_call_dropped_as_its_thread_exits() {
     thread_local! {
         static KEPT: RefCell<Option<CallFuture<'static>>> = const { RefCell::new(None) };
     }
-    let _id = std::thread::spawn(|| {
+    let _handle = std::thread::spawn(|| {
         KEPT.with(|_| ());
         let g = gates();
         let guest = Guest::new(&g);
         let mut call = guest.run(0, 0);
         expect_pending("call", &mut call);
         KEPT.set(Some(call));
-        #[cfg(all(unix, feature = "experimental-host-interrupt"))]
-        guest.id
+        #[cfg(all(unix, not(feature = "baremetal")))]
+        guest.handle.clone()
     })
     .join()
     .unwrap();
-    #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     assert!(matches!(
-        wasmer_vm::interrupt_registry::interrupt(_id),
+        _handle.interrupt(),
         Err(wasmer_vm::interrupt_registry::InterruptError::StoreNotRunning)
     ));
 }
@@ -528,7 +530,7 @@ fn child_scenario() {
         "host_panic_then_sync_call" => host_panic_then_sync_call(),
         "nested_sync_entry" => pending_import_under_nested_sync_entry(),
         "thread_exit" => suspended_call_dropped_as_its_thread_exits(),
-        #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+        #[cfg(all(unix, feature = "cranelift", not(feature = "baremetal")))]
         "interrupt" => interrupt_while_another_call_is_suspended(parts[1]),
         other => panic!("unknown scenario {other}"),
     }
@@ -645,7 +647,7 @@ fn a_suspended_call_dropped_as_its_thread_exits_is_forgotten() {
     run_children(["thread_exit".to_string()]);
 }
 
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "cranelift", not(feature = "baremetal")))]
 #[test]
 fn an_interrupt_is_judged_against_the_store_that_is_running() {
     run_children(["suspended", "running"].map(|target| format!("interrupt:{target}")));

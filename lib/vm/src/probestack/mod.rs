@@ -22,10 +22,10 @@ mod compiler_builtins;
 // catching callstack overflow.
 cfg_select! {
     all(
-            target_os = "windows",
-            target_env = "msvc",
-            target_pointer_width = "64"
-            ) => {
+        target_os = "windows",
+        target_env = "msvc",
+        target_pointer_width = "64"
+    ) => {
         unsafe extern "C" {
             pub fn __chkstk();
         }
@@ -33,10 +33,10 @@ cfg_select! {
         pub const PROBESTACK: unsafe extern "C" fn() = __chkstk;
     }
     all(
-            target_os = "windows",
-            target_env = "msvc",
-            target_pointer_width = "32"
-            ) => {
+        target_os = "windows",
+        target_env = "msvc",
+        target_pointer_width = "32"
+    ) => {
         unsafe extern "C" {
             pub fn _chkstk();
         }

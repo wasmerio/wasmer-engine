@@ -724,6 +724,10 @@ mod tests {
                 self.name().to_string()
             }
 
+            fn host_interrupts_enabled(&self) -> bool {
+                false
+            }
+
             fn validate_module(&self, _: &Features, _: &[u8]) -> Result<(), CompileError> {
                 self.started.send(()).unwrap();
                 // A test that fails drops the sender, which ends this too.

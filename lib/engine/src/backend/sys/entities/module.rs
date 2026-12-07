@@ -8,10 +8,7 @@ use wasmer_types::{
     CompilationProgressCallback, CompileError, DeserializeError, ExportType, ExportsIterator,
     ImportType, ImportsIterator, ModuleInfo, SerializeError,
 };
-#[cfg(feature = "experimental-host-interrupt")]
-use wasmer_vm::interrupt_registry;
-#[cfg(feature = "experimental-host-interrupt")]
-use wasmer_vm::{Trap, TrapCode};
+use wasmer_vm::{Trap, TrapCode, interrupt_registry};
 
 use crate::{
     AsStoreMut, AsStoreRef, BackendModule, IntoBytes, StoreContext,
@@ -210,8 +207,7 @@ impl Module {
 
             // Before the store takes the instance: one refused here has put
             // nothing anywhere, and is dropped.
-            #[cfg(feature = "experimental-host-interrupt")]
-            let interrupt_guard = match interrupt_registry::install(objects.id()) {
+            let interrupt_guard = match interrupt_registry::install(objects.as_sys()) {
                 Ok(x) => x,
                 Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                     return Err(InstantiationError::Start(
@@ -244,7 +240,6 @@ impl Module {
                 .finish_instantiation(config, signal_handler, &mut instance)?;
 
             drop(store_install_guard);
-            #[cfg(feature = "experimental-host-interrupt")]
             drop(interrupt_guard);
 
             Ok(handle)

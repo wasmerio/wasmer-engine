@@ -72,13 +72,13 @@ impl StoreObjects {
         })
     }
 
-    #[cfg(all(unix, feature = "experimental-host-interrupt"))]
+    #[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
     /// Builds an [`Interrupter`] for this store
     pub fn interrupter(&self) -> Interrupter {
+        #[allow(unreachable_patterns)]
         match self {
-            #[cfg(feature = "sys")]
             Self::Sys(s) => Interrupter(InterrupterInner::Sys(
-                crate::backend::sys::store::Interrupter::new(s.id()),
+                crate::backend::sys::store::Interrupter::new(s),
             )),
             _ => panic!("Interrupters can only be built for stores from the sys backend"),
         }
@@ -86,11 +86,11 @@ impl StoreObjects {
 }
 
 /// Allows embedders to interrupt a running WASM instance.
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
 #[derive(Clone)]
 pub struct Interrupter(InterrupterInner);
 
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
 impl Interrupter {
     /// Interrupts running WASM instances from the owning [`Store`](crate::Store).
     pub fn interrupt(&self) {
@@ -99,20 +99,18 @@ impl Interrupter {
 }
 
 /// Allows embedders to interrupt a running WASM instance.
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
 #[derive(Clone)]
 pub enum InterrupterInner {
-    #[cfg(feature = "sys")]
     /// Interrupter for the `sys` runtime.
     Sys(crate::backend::sys::store::Interrupter),
 }
 
-#[cfg(all(unix, feature = "experimental-host-interrupt"))]
+#[cfg(all(unix, feature = "sys", not(feature = "baremetal")))]
 impl InterrupterInner {
     /// Interrupts running WASM instances from the owning [`Store`](crate::Store).
     pub fn interrupt(&self) {
         match self {
-            #[cfg(feature = "sys")]
             Self::Sys(i) => i.interrupt(),
         }
     }

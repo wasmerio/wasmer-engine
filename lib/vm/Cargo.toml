@@ -29,7 +29,6 @@ fnv.workspace = true
 parking_lot.workspace = true
 # - Optional shared dependencies.
 tracing = { workspace = true, optional = true }
-smallvec = { workspace = true, optional = true, features = ["const_new"] }
 crossbeam-queue.workspace = true
 loupe = { workspace = true, optional = true }
 gimli.workspace = true
@@ -38,6 +37,9 @@ itertools.workspace = true
 
 [target.'cfg(any(target_family = "unix", all(target_family = "windows", target_env = "gnu")))'.dependencies]
 libunwind.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+memmap2.workspace = true
 
 [target.'cfg(target_vendor = "apple")'.dependencies]
 mach2.workspace = true
@@ -58,8 +60,6 @@ default = []
 enable-serde = ["serde", "indexmap/serde", "wasmer-types/enable-serde"]
 artifact-size = ["dep:loupe", "wasmer-types/artifact-size"]
 sanitizer = ["corosensei/sanitizer"]
-
-experimental-host-interrupt = ["dep:smallvec"]
 
 # Compile the signal-free trap-handler backend instead of the OS signal-based one.
 # Enable when targeting platforms that lack OS signal infrastructure (ZK virtual

@@ -1,5 +1,4 @@
 use crate::backend::sys::engine::NativeEngineExt;
-#[cfg(feature = "experimental-host-interrupt")]
 use crate::backend::sys::vm::{Trap, TrapCode, interrupt_registry};
 use crate::{
     CallWrapper, FromToNativeWasmType, NativeWasmTypeInto, RuntimeError, StoreContext,
@@ -98,8 +97,7 @@ macro_rules! impl_native_traits {
                     rets_list.as_mut()
                 };
 
-                #[cfg(feature = "experimental-host-interrupt")]
-                let interrupt_guard = match interrupt_registry::install(store.objects_mut().id()) {
+                let interrupt_guard = match interrupt_registry::install(store.as_store_ref().objects().as_sys()) {
                     Ok(x) => x,
                     Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                         return Err(Trap::lib(TrapCode::HostInterrupt).into());
@@ -123,7 +121,6 @@ macro_rules! impl_native_traits {
                     }
                 };
 
-                #[cfg(feature = "experimental-host-interrupt")]
                 drop(interrupt_guard);
 
                 r?;
@@ -169,8 +166,7 @@ macro_rules! impl_native_traits {
                     rets_list.as_mut()
                 };
 
-                #[cfg(feature = "experimental-host-interrupt")]
-                let interrupt_guard = match interrupt_registry::install(store.objects_mut().id()) {
+                let interrupt_guard = match interrupt_registry::install(store.as_store_ref().objects().as_sys()) {
                     Ok(x) => x,
                     Err(interrupt_registry::InstallError::AlreadyInterrupted) => {
                         return Err(Trap::lib(TrapCode::HostInterrupt).into());
@@ -179,7 +175,6 @@ macro_rules! impl_native_traits {
 
                 let r = unsafe { enter_trampoline(store, anyfunc_ptr, args_rets.as_mut_ptr()) };
 
-                #[cfg(feature = "experimental-host-interrupt")]
                 drop(interrupt_guard);
 
                 r?;

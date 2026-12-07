@@ -1,54 +1,39 @@
-use wasmer_types::StoreId;
-
 use super::*;
+use crate::StoreObjects;
+
+/// Does nothing when dropped: unsupported platforms do not track entries.
+pub struct InterruptInstallGuard(());
+
+impl InterruptInstallGuard {
+    /// On unsupported platforms interrupts are not tracked.
+    pub fn is_interrupted(&self) -> bool {
+        false
+    }
+}
 
 /// Install interrupt state for the given store.
 ///
 /// On unsupported platforms this is a no-op.
-pub fn install(store_id: StoreId) -> Result<InterruptInstallGuard, InstallError> {
-    Ok(InterruptInstallGuard { store_id })
-}
-
-pub(super) fn uninstall(_store_id: StoreId) {}
-
-/// On unsupported platforms no store is ever registered.
-pub fn release_store(_store_id: StoreId) {}
-
-/// Interrupt the given store.
-///
-/// On unsupported platforms this is a no-op.
-pub fn interrupt(_store_id: StoreId) -> Result<(), InterruptError> {
-    Ok(())
+#[inline]
+pub fn install(_objects: &StoreObjects) -> Result<InterruptInstallGuard, InstallError> {
+    Ok(InterruptInstallGuard(()))
 }
 
 /// Returns whether the given store has been interrupted.
 ///
 /// On unsupported platforms interrupts are not tracked.
-pub fn is_interrupted(_store_id: StoreId) -> bool {
+#[inline]
+pub fn is_interrupted(_objects: &StoreObjects) -> bool {
     false
 }
 
-/// On unsupported platforms no store is ever registered as active.
-pub(crate) fn thread_is_usable() -> bool {
-    true
-}
+/// Clears nothing: unsupported platforms do not track waits.
+pub struct WaitRegistration;
 
-pub(crate) struct ActiveStores;
-
-impl ActiveStores {
-    pub(crate) const fn new() -> Self {
-        Self
-    }
-
-    pub(crate) fn is_empty(&self) -> bool {
-        true
-    }
-
-    pub(crate) fn is_interrupted(&self, _store_id: StoreId) -> bool {
-        false
-    }
-
-    pub(crate) fn swap(&mut self) {}
-
-    pub(crate) fn abandon(&mut self) {}
+/// On unsupported platforms waits cannot be interrupted.
+pub fn register_waiter(
+    _objects: &StoreObjects,
+    _waiter: &std::sync::Arc<crate::Waiter>,
+) -> WaitRegistration {
+    WaitRegistration
 }
