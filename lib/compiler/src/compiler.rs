@@ -80,8 +80,6 @@ pub enum DeterministicIdComponent {
     NonVolatileMemops,
     #[strum(serialize = "pic")]
     Pic,
-    #[strum(serialize = "ro_ftable")]
-    ReadonlyFuncrefTable,
     #[strum(serialize = "m0")]
     EnableM0,
     #[strum(serialize = "unaligned_mem")]
@@ -133,10 +131,6 @@ pub trait CompilerConfig {
     /// This feature is experimental and currently supports only Cranelift scalar types
     /// and Singlepass on RISC-V for integral types.
     fn enable_experimental_unaligned_memory_accesses(&mut self) {}
-
-    /// Enables treating eligible funcref tables as read-only so the backend can
-    /// place them in read-only data.
-    fn enable_readonly_funcref_table(&mut self) {}
 
     /// Enable NaN canonicalization.
     ///
@@ -266,11 +260,6 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 
     /// Whether local function entry points use Cranelift's tail calling convention.
     fn uses_tail_call_conv(&self) -> bool {
-        false
-    }
-
-    /// Get whether translation-time readonly funcref table analysis should run.
-    fn enable_readonly_funcref_table(&self) -> bool {
         false
     }
 

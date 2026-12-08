@@ -70,9 +70,6 @@ pub enum TrapCode {
     /// Another host thread requested interruption of running WASM.
     HostInterrupt = 14,
 
-    /// A table modification operation for a read-only table.
-    ReadonlyTableModified = 15,
-
     /// A table element's type did not match the destination table's element type.
     TableElementTypeMismatch = 16,
 }
@@ -98,7 +95,6 @@ impl TrapCode {
                 "async imported function yielded when not called via `Function::call_async`"
             }
             Self::HostInterrupt => "interrupted by host",
-            Self::ReadonlyTableModified => "read-only table modified",
             Self::TableElementTypeMismatch => "table element type mismatch",
         }
     }
@@ -122,7 +118,6 @@ impl Display for TrapCode {
             Self::UninitializedExnRef => "uninitialized_exnref",
             Self::YieldOutsideAsyncContext => "yield_outside_async_context",
             Self::HostInterrupt => "host_interrupt",
-            Self::ReadonlyTableModified => "readonly_table_modified",
             Self::TableElementTypeMismatch => "table_element_type_mismatch",
         };
         f.write_str(identifier)
@@ -149,7 +144,6 @@ impl FromStr for TrapCode {
             "uninitialized_exnref" => Ok(Self::UninitializedExnRef),
             "yield_outside_async_context" => Ok(Self::YieldOutsideAsyncContext),
             "host_interrupt" => Ok(Self::HostInterrupt),
-            "readonly_table_modified" => Ok(Self::ReadonlyTableModified),
             "table_element_type_mismatch" => Ok(Self::TableElementTypeMismatch),
             _ => Err(()),
         }
@@ -173,7 +167,6 @@ mod tests {
         TrapCode::BadConversionToInteger,
         TrapCode::UnreachableCodeReached,
         TrapCode::UnalignedAtomic,
-        TrapCode::ReadonlyTableModified,
         TrapCode::TableElementTypeMismatch,
     ];
 

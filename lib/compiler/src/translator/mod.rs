@@ -18,7 +18,6 @@ pub use self::middleware::{
     FunctionMiddleware, MiddlewareBinaryReader, MiddlewareReaderState, ModuleMiddleware,
     ModuleMiddlewareChain,
 };
-pub(crate) use self::module::analyze_readonly_funcref_table;
 pub use self::module::translate_module;
 pub use self::sections::{wpheaptype_to_type, wptype_to_type};
 pub use self::state::ModuleTranslationState;

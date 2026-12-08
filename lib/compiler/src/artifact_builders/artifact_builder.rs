@@ -1,8 +1,6 @@
 //! Define `ArtifactBuild` to allow compiling and instantiating to be
 //! done as separate steps.
 
-#[cfg(feature = "compiler")]
-use crate::translator::analyze_readonly_funcref_table;
 use crate::{
     ArtifactCreate, Features,
     types::{function::Compilation, module::CompileModuleInfo},
@@ -76,14 +74,6 @@ impl ArtifactBuild {
         middlewares
             .apply_on_module_info(&mut module)
             .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
-        #[cfg(feature = "translator")]
-        if compiler.enable_readonly_funcref_table()
-            && let Some(table_index) =
-                analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?
-        {
-            module.tables[table_index].readonly = true;
-        }
-
         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
         module.uses_tail_call_conv = compiler.uses_tail_call_conv();
         module.hash = Some(ModuleHash::new(data));

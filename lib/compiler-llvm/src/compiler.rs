@@ -80,9 +80,6 @@ impl Compiler for LLVMCompiler {
         if self.config.is_pic {
             components.push(Component::Pic);
         }
-        if self.config.enable_readonly_funcref_table {
-            components.push(Component::ReadonlyFuncrefTable);
-        }
         if self.config.enable_m0 {
             components.push(Component::EnableM0);
         }
@@ -104,10 +101,6 @@ impl Compiler for LLVMCompiler {
 
     fn m0_pass_param_enabled(&self, memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>) -> bool {
         enable_m0_optimization(&self.config, memory_styles)
-    }
-
-    fn enable_readonly_funcref_table(&self) -> bool {
-        self.config.enable_readonly_funcref_table
     }
 
     /// Compile the module using LLVM, producing a compilation result with

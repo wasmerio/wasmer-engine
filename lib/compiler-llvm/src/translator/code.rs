@@ -3165,8 +3165,6 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
     // Basic instructions.
     // https://github.com/sunfishcode/wasm-reference-manual/blob/master/WebAssembly.md#basic-instructions
     fn translate_basic_operator(&mut self, op: Operator) -> Result<(), CompileError> {
-        let vmctx = &self.ctx.basic().into_pointer_value();
-
         match op {
             Operator::Nop => {
                 // Do nothing.
@@ -3819,34 +3817,32 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ))
                     .into_pointer_value();
 
-                    if !table.readonly {
-                        // trap if we're trying to call a null funcref
-                        let funcref_not_null = err!(
-                            self.builder
-                                .build_is_not_null(anyfunc_struct_ptr, "null_funcref_check")
-                        );
+                    // trap if we're trying to call a null funcref
+                    let funcref_not_null = err!(
+                        self.builder
+                            .build_is_not_null(anyfunc_struct_ptr, "null_funcref_check")
+                    );
 
-                        let funcref_continue_deref_block = self
-                            .context
-                            .append_basic_block(self.function, "funcref_continue_deref_block");
+                    let funcref_continue_deref_block = self
+                        .context
+                        .append_basic_block(self.function, "funcref_continue_deref_block");
 
-                        let funcref_is_null_block = self
-                            .context
-                            .append_basic_block(self.function, "funcref_is_null_block");
-                        err!(self.builder.build_conditional_branch(
-                            funcref_not_null,
-                            funcref_continue_deref_block,
-                            funcref_is_null_block,
-                        ));
-                        self.builder.position_at_end(funcref_is_null_block);
-                        self.build_call_with_param_attributes(
-                            self.intrinsics.throw_trap,
-                            &[self.intrinsics.trap_call_indirect_null.into()],
-                            "throw",
-                        )?;
-                        err!(self.builder.build_unreachable());
-                        self.builder.position_at_end(funcref_continue_deref_block);
-                    }
+                    let funcref_is_null_block = self
+                        .context
+                        .append_basic_block(self.function, "funcref_is_null_block");
+                    err!(self.builder.build_conditional_branch(
+                        funcref_not_null,
+                        funcref_continue_deref_block,
+                        funcref_is_null_block,
+                    ));
+                    self.builder.position_at_end(funcref_is_null_block);
+                    self.build_call_with_param_attributes(
+                        self.intrinsics.throw_trap,
+                        &[self.intrinsics.trap_call_indirect_null.into()],
+                        "throw",
+                    )?;
+                    err!(self.builder.build_unreachable());
+                    self.builder.position_at_end(funcref_continue_deref_block);
 
                     anyfunc_struct_ptr
                 };
@@ -3944,24 +3940,21 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 err!(self.builder.build_unreachable());
                 self.builder.position_at_end(continue_block);
 
-                let callee_vmctx = if table.readonly {
-                    *vmctx
-                } else {
-                    let ctx_ptr_ptr = self
-                        .builder
-                        .build_struct_gep(
-                            self.intrinsics.anyfunc_ty,
-                            anyfunc_struct_ptr,
-                            3,
-                            "ctx_ptr_ptr",
-                        )
-                        .unwrap();
-                    err!(
-                        self.builder
-                            .build_load(self.intrinsics.ptr_ty, ctx_ptr_ptr, "ctx_ptr")
+                let ctx_ptr_ptr = self
+                    .builder
+                    .build_struct_gep(
+                        self.intrinsics.anyfunc_ty,
+                        anyfunc_struct_ptr,
+                        3,
+                        "ctx_ptr_ptr",
                     )
-                    .into_pointer_value()
-                };
+                    .unwrap();
+                let callee_vmctx = err!(self.builder.build_load(
+                    self.intrinsics.ptr_ty,
+                    ctx_ptr_ptr,
+                    "ctx_ptr"
+                ))
+                .into_pointer_value();
 
                 self.build_anyfunc_call(
                     anyfunc_struct_ptr,

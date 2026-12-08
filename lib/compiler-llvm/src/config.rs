@@ -113,7 +113,6 @@ impl LLVMCallbacks {
 pub struct LLVM {
     pub(crate) enable_nan_canonicalization: bool,
     pub(crate) enable_non_volatile_memops: bool,
-    pub(crate) enable_readonly_funcref_table: bool,
     pub(crate) enable_m0: bool,
     pub(crate) host_interrupts: bool,
     pub(crate) enable_perfmap: bool,
@@ -143,7 +142,6 @@ impl LLVM {
         Self {
             enable_nan_canonicalization: false,
             enable_non_volatile_memops: false,
-            enable_readonly_funcref_table: false,
             enable_m0: true,
             host_interrupts: false,
             enable_perfmap: false,
@@ -195,13 +193,6 @@ impl LLVM {
     /// (but are not 100% SPEC compliant).
     pub fn non_volatile_memops(&mut self, enable_non_volatile_memops: bool) -> &mut Self {
         self.enable_non_volatile_memops = enable_non_volatile_memops;
-        self
-    }
-
-    /// Enables treating eligible funcref tables as read-only so the backend can
-    /// place them in read-only data.
-    pub fn readonly_funcref_table(&mut self, enable_readonly_funcref_table: bool) -> &mut Self {
-        self.enable_readonly_funcref_table = enable_readonly_funcref_table;
         self
     }
 
@@ -408,12 +399,6 @@ impl CompilerConfig for LLVM {
     /// (but are not 100% SPEC compliant).
     fn enable_non_volatile_memops(&mut self) {
         self.enable_non_volatile_memops = true;
-    }
-
-    /// Enables treating eligible funcref tables as read-only so the backend can
-    /// place them in read-only data.
-    fn enable_readonly_funcref_table(&mut self) {
-        self.enable_readonly_funcref_table = true;
     }
 
     fn canonicalize_nans(&mut self, enable: bool) {
