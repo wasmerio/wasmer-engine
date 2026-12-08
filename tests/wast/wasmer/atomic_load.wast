@@ -1,3 +1,5 @@
+;; An out-of-bounds atomic load must trap.
+
 (module
     (memory 1)
     (func (export "atomic_load")
