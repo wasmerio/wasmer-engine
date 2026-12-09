@@ -286,8 +286,8 @@ impl Function {
             store_id: store.objects_mut().id(),
         });
         let store_id = host.store_id;
-        let (start, sync, takes_array) = host.start();
-        let function = jspi::host_function(&func_ty, store_id, &start, &sync, takes_array);
+        let (start, takes_array) = host.start();
+        let function = jspi::host_function(&func_ty, store_id, &start, takes_array);
         let vm_function = VMFunction::new(function, func_ty);
         Self::from_vm_extern(
             &mut store.as_store_mut(),
@@ -808,47 +808,32 @@ struct AsyncHost<T> {
 
 #[cfg(feature = "async")]
 impl<T: 'static> AsyncHost<T> {
-    /// The two bodies of a call, given the arguments in an array: the one a
-    /// direct call makes (see `jspi::start`), and the synchronous half of the
-    /// guest's trampoline (see `jspi::ready_now`), which polls the host
-    /// future once and has the guest wait for the rest if it must.
+    /// The body of a call, given the arguments in an array: it polls the host
+    /// future once, and has the guest wait for the rest if it must (see
+    /// `jspi::start`).
     ///
     /// Parameters that are all numbers arrive as they are, with no array in
-    /// between; the bodies are then the functions themselves. Returns the
-    /// bodies, and whether they take an array.
-    fn start(self: Rc<Self>) -> (JsValue, JsValue, bool) {
+    /// between; the body is then the function itself. Returns the body, and
+    /// whether it takes an array.
+    fn start(self: Rc<Self>) -> (JsValue, bool) {
         let id = self.store_id;
         if numeric::takes_numbers(&self.ty) {
             let arity = self.ty.params().len();
-            let host = Rc::clone(&self);
             let start = numeric::closure_returning_any(
                 arity,
                 Box::new(move |numbers| {
                     let numbers = Arguments::Numbers(numeric::copy(numbers));
-                    let (host, args) = (Rc::clone(&host), numbers);
-                    jspi::start(id, move || host.import(args))
-                }),
-            );
-            let sync = numeric::closure_returning_any(
-                arity,
-                Box::new(move |numbers| {
-                    let numbers = Arguments::Numbers(numeric::copy(numbers));
                     let host = Rc::clone(&self);
-                    jspi::ready_now(id, self.ty.results(), move || host.import(numbers))
+                    jspi::start(id, self.ty.results(), move || host.import(numbers))
                 }),
             );
-            return (start.into(), sync.into(), false);
+            return (start.into(), false);
         }
-        let host = Rc::clone(&self);
         let start = Closure::wrap(Box::new(move |args: Array| {
-            let (host, args) = (Rc::clone(&host), Arguments::Array(args));
-            jspi::start(id, move || host.import(args))
-        }) as Box<dyn Fn(Array) -> Result<JsValue, JsValue>>);
-        let sync = Closure::wrap(Box::new(move |args: Array| {
             let host = Rc::clone(&self);
-            jspi::ready_now(id, self.ty.results(), move || host.import(Arguments::Array(args)))
+            jspi::start(id, self.ty.results(), move || host.import(Arguments::Array(args)))
         }) as Box<dyn Fn(Array) -> Result<JsValue, JsValue>>);
-        (start.into_js_value(), sync.into_js_value(), true)
+        (start.into_js_value(), true)
     }
 
     /// The host's half of one call of the import: the host function, and
