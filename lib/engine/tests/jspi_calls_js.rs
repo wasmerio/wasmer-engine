@@ -2589,9 +2589,9 @@ mod externref_results {
     }
 }
 
-/// A suspended guest lends its store to no host function, also once what it
-/// waits for is ready: JavaScript that calls one is refused, as outside any
-/// call.
+/// A suspended guest lends its store to no host function, from the moment
+/// it suspends, and also once what it waits for is ready: JavaScript that
+/// calls one is refused, as outside any call.
 #[wasm_bindgen_test]
 async fn a_suspended_guest_lends_its_store_to_no_host_function() {
     let mut store = Store::default();
@@ -2618,6 +2618,14 @@ async fn a_suspended_guest_lends_its_store_to_no_host_function() {
     let store = store.into_shared();
 
     let mut call: Call = Box::pin(run.call_async(&mut store.clone(), &[]));
+    // Right after the guest suspended, before the engine first polls what it
+    // waits for, on a microtask.
+    assert!(poll_once(&mut call).is_pending());
+    assert!(!gate.waiting(7));
+    assert!(
+        touch.call0(&JsValue::UNDEFINED).is_err(),
+        "a host function ran with the store of a guest that just suspended"
+    );
     poll_until(&mut call, || gate.waiting(7)).await;
     gate.release(7);
     assert!(poll_once(&mut call).is_pending());
