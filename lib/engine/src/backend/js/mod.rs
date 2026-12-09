@@ -16,4 +16,4 @@ pub(crate) use entities::*;
 pub use memory::JsSharedMemoryExt;
 pub use utils::*;
 #[cfg(feature = "async")]
-pub use jspi::waits_on_this_thread;
+pub use jspi::{block_unless_waiting_on_this_thread, waits_on_this_thread};

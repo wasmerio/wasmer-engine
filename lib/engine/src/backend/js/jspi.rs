@@ -50,6 +50,14 @@
 //! side meanwhile. Anywhere else, or if the future waits for this thread's own
 //! event loop ([`waits_on_this_thread`]), it fails with the error other
 //! backends give ([`refusal`]).
+//!
+//! A thread that hosts JavaScript for its guest (an N-API environment, say)
+//! can ask its guests to wait that way also where they could suspend
+//! ([`block_unless_waiting_on_this_thread`]). Suspending empties the
+//! worker's stack, and its event loop then runs whatever is queued, which may
+//! call back into the guest in the middle of anything, a lock held included.
+//! Such a guest then suspends only for a host future that waits for this
+//! thread's event loop, the waits where it expects JavaScript to run.
 
 use std::{
     cell::{Cell, RefCell},
@@ -471,6 +479,9 @@ thread_local! {
     /// The host future being polled by [`ready_now`] called
     /// [`waits_on_this_thread`].
     static WAITS_ON_THIS_THREAD: Cell<bool> = const { Cell::new(false) };
+    /// Guests of this thread block for host futures that do not wait on this
+    /// thread's event loop: see [`block_unless_waiting_on_this_thread`].
+    static BLOCKS_UNLESS_THREAD_WAITS: Cell<bool> = const { Cell::new(false) };
 }
 
 /// Called by the future of an async host function as it is polled, when only
@@ -480,6 +491,17 @@ thread_local! {
 /// for a wake that cannot come while the worker blocks.
 pub fn waits_on_this_thread() {
     WAITS_ON_THIS_THREAD.set(true);
+}
+
+/// From now on, a guest of this thread suspends only for a host future that
+/// waits for this thread's event loop ([`waits_on_this_thread`]). For any
+/// other, in a worker that may block, it waits blocking the worker, as where
+/// it cannot suspend, so that this thread's event loop runs nothing until it
+/// is back. For a thread whose event loop calls into its guests: what runs
+/// there while a guest is suspended would find it anywhere, as a reentrant
+/// call would, not only where it waits for JavaScript.
+pub fn block_unless_waiting_on_this_thread() {
+    BLOCKS_UNLESS_THREAD_WAITS.set(true);
 }
 
 /// The call of the guest of the store `id` that entered or was resumed last.
@@ -853,7 +875,9 @@ pub(crate) fn start(
 /// of an embedder whose services run on threads of their own, or another
 /// guest thread's futex wake, comes. A host future that waits for this
 /// thread's event loop says so ([`waits_on_this_thread`]), and its guest
-/// fails at once.
+/// fails at once. A guest that could suspend waits the same way on a thread
+/// that asked for it ([`block_unless_waiting_on_this_thread`]), and suspends
+/// only for such a future.
 pub(crate) fn ready_now(
     id: StoreId,
     types: &[Type],
@@ -865,9 +889,11 @@ pub(crate) fn ready_now(
     let store = PollStore::exclusive(id, ptr);
     let mut future = import();
     let waits_left = WAITS_LEFT.get();
-    let blocking = (entered_synchronously() || current(id.as_raw().get()).is_none())
-        .then(Blocking::new)
-        .flatten();
+    let blocking = (entered_synchronously()
+        || current(id.as_raw().get()).is_none()
+        || BLOCKS_UNLESS_THREAD_WAITS.get())
+    .then(Blocking::new)
+    .flatten();
     let waker = blocking
         .as_ref()
         .map_or_else(|| Waker::noop().clone(), Blocking::waker);

@@ -109,11 +109,14 @@ async fn call_async_runs_ready_and_pending_imports_alike() {
     }
 }
 
-/// `waits_on_this_thread` changes nothing where this thread cannot block (no
-/// shared memory and threads): a pending import still suspends a guest of
-/// `call_async`, and is still refused under a synchronous call.
+/// The thread markers change nothing where this thread cannot block (it is
+/// not a worker with shared memory): a pending import still suspends a guest
+/// of `call_async`, and is still refused under a synchronous call. (Setting
+/// `block_unless_waiting_on_this_thread` lasts for the thread, so it would
+/// reach the other tests, but it has no effect here.)
 #[wasm_bindgen_test]
-async fn the_thread_marker_changes_nothing_where_the_thread_cannot_block() {
+async fn the_thread_markers_change_nothing_where_the_thread_cannot_block() {
+    wasmer_engine::js::block_unless_waiting_on_this_thread();
     let mut store = Store::default();
     let env = FunctionEnv::new(&mut store, ());
     let step = Function::new_typed_async(&mut store, &env, |_: &mut AsyncEnv<()>, value: i32| {
