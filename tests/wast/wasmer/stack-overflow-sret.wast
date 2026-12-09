@@ -1,3 +1,7 @@
+;; Check that struct-return on the stack doesn't overflow: stack space for a
+;; structure-returning function call should be allocated once up front, not
+;; once in each call.
+
 (module
   (func $sret
     (result i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64 i64
