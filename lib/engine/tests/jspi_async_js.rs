@@ -52,8 +52,8 @@ async fn typed_async_host_and_guest_calls_use_jspi() {
 }
 
 /// Calls a guest whose import is an async host function that fails with
-/// `Exit(code)`, after awaiting a JS promise or at once. (The guest suspends
-/// either way: the import's promise settles only after the call.)
+/// `Exit(code)`, after awaiting a JS promise or at once. (At once, the import
+/// fails without suspending the guest.)
 async fn exit_through_async_import(code: i32, await_js: bool) -> wasmer_engine::RuntimeError {
     let mut store = Store::default();
     let module = Module::new(

@@ -1073,10 +1073,14 @@ async fn results_that_do_not_match_the_signature_trap() {
 
 // --- where a guest cannot be suspended ---------------------------------------
 
-/// An async import reached through a synchronous call from a host function,
-/// or through a JavaScript frame, cannot suspend its guest. The call fails
-/// with the error other backends give, and the call beneath is left as it
-/// was: it has its store and can still wait. The host function does not run.
+/// An async import reached through a synchronous call from a host function
+/// cannot suspend its guest. Its host function runs up to its first poll, as
+/// where the guest could suspend, and as it is not ready there, the call
+/// fails with the error other backends give, and its host future is dropped:
+/// nothing more of it runs. Reached through a JavaScript frame of a host
+/// function, which holds the store, it does not run at all, and fails as a
+/// synchronous host function does there. Either way the call beneath is left
+/// as it was: it has its store and can still wait.
 #[wasm_bindgen_test]
 async fn a_refused_suspension_leaves_the_call_usable() {
     for raw in [0, 1] {
@@ -1088,19 +1092,31 @@ async fn a_refused_suspension_leaves_the_call_usable() {
 
             let waits = format!("wait{AUTO}");
             let mut expected = vec!["1: async, locked", &waits, "2: async, locked"];
+            if raw == 0 {
+                expected.insert(0, "wait99");
+            }
             if resumed == 1 {
                 expected.insert(0, &waits);
             }
             assert_eq!(guest.log(), expected, "{case}");
             let errors = guest.errors().await;
             assert_eq!(errors.len(), 1, "{case}");
-            assert_eq!(
-                errors[0].clone().to_trap(),
-                Some(TrapCode::YieldOutsideAsyncContext),
-                "{case}: {}",
-                errors[0]
-            );
-            assert_eq!(guest.gate.dropped(), 0, "{case}");
+            if raw == 0 {
+                assert_eq!(
+                    errors[0].clone().to_trap(),
+                    Some(TrapCode::YieldOutsideAsyncContext),
+                    "{case}: {}",
+                    errors[0]
+                );
+            } else {
+                assert!(
+                    errors[0].message().contains("uses its store"),
+                    "{case}: {}",
+                    errors[0]
+                );
+            }
+            // The refused host future, and nothing else.
+            assert_eq!(guest.gate.dropped(), u32::from(raw == 0), "{case}");
             drop(call);
             guest.into_store();
         }
@@ -1108,13 +1124,15 @@ async fn a_refused_suspension_leaves_the_call_usable() {
 }
 
 /// A guest that was not entered by `call_async` at all gets the same error,
-/// from `Function::call` and from a start function.
+/// from `Function::call` and from a start function, once its host function
+/// has run up to its first poll: its host future is dropped there.
 #[wasm_bindgen_test]
 fn an_async_import_outside_call_async_is_refused() {
     let Guest {
         store,
         instance,
         log,
+        gate: first,
         ..
     } = guest();
     let mut store = store.into_store().unwrap();
@@ -1125,6 +1143,8 @@ fn an_async_import_outside_call_async_is_refused() {
         Some(TrapCode::YieldOutsideAsyncContext),
         "{error}"
     );
+    assert_eq!(*log.borrow(), ["wait7"]);
+    assert_eq!(first.dropped(), 1, "a refused host future was kept");
 
     let module = Module::new(
         &store,
@@ -1136,8 +1156,17 @@ fn an_async_import_outside_call_async_is_refused() {
     .unwrap();
     let gate = Gate::new(&log);
     let imports = imports! { "host" => { "wait" => gate.import(&mut store) } };
-    assert!(Instance::new(&mut store, &module, &imports).is_err());
-    assert!(log.borrow().is_empty(), "a refused host function ran");
+    match Instance::new(&mut store, &module, &imports) {
+        Err(wasmer_engine::InstantiationError::Start(error)) => assert_eq!(
+            error.clone().to_trap(),
+            Some(TrapCode::YieldOutsideAsyncContext),
+            "{error}"
+        ),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("a start function waited outside `call_async`"),
+    }
+    assert_eq!(*log.borrow(), ["wait7", "wait7"]);
+    assert_eq!(gate.dropped(), 1, "a refused host future was kept");
 }
 
 /// An async host function can be called with `call_async` itself.
@@ -1283,9 +1312,10 @@ async fn a_guest_suspended_outside_wasmer_goes_on() {
 
 /// A guest re-entered by JavaScript that a host function calls, which calls
 /// an async import there, and then is suspended in a `WebAssembly.Suspending`
-/// function that Wasmer did not make. The import refuses before it makes a
-/// wait, on engines that run its body before refusing too: nothing runs the
-/// host function, and the guest goes on when the engine resumes it.
+/// function that Wasmer did not make. The host function that called the
+/// JavaScript holds the store, so the import fails before it makes a wait,
+/// as a synchronous one does there: nothing runs the host function, and the
+/// guest goes on when the engine resumes it.
 #[wasm_bindgen_test]
 async fn a_refused_reentry_then_a_foreign_suspension_goes_on() {
     let pair = foreign::foreign_suspending();
@@ -1348,9 +1378,10 @@ async fn a_refused_reentry_then_a_foreign_suspension_goes_on() {
         .try_with(|lock| env.as_ref(&lock).errors.clone())
         .expect("the store is free");
     assert_eq!(errors.len(), 1);
-    assert_eq!(
-        errors[0].clone().to_trap(),
-        Some(TrapCode::YieldOutsideAsyncContext)
+    assert!(
+        errors[0].message().contains("uses its store"),
+        "{}",
+        errors[0]
     );
     assert_eq!(gate.dropped(), 0);
     store
@@ -2591,9 +2622,17 @@ mod externref_results {
 
 /// A suspended guest lends its store to no host function, also once what it
 /// waits for is ready: JavaScript that calls one is refused, as outside any
-/// call.
+/// call: right after the guest suspended, before the engine has polled what
+/// it waits for again, and once it has.
 #[wasm_bindgen_test]
 async fn a_suspended_guest_lends_its_store_to_no_host_function() {
+    for polled in [false, true] {
+        a_suspended_guest_lends_its_store_to_no_host_function_when(polled).await;
+    }
+}
+
+/// The test above, with the host future `polled` by the engine or not.
+async fn a_suspended_guest_lends_its_store_to_no_host_function_when(polled: bool) {
     let mut store = Store::default();
     let module = Module::new(
         &store,
@@ -2619,11 +2658,16 @@ async fn a_suspended_guest_lends_its_store_to_no_host_function() {
 
     let mut call: Call = Box::pin(run.call_async(&mut store.clone(), &[]));
     poll_until(&mut call, || gate.waiting(7)).await;
+    if polled {
+        // The engine polls the host future again, and it waits on.
+        settle().await;
+        assert!(poll_once(&mut call).is_pending());
+    }
     gate.release(7);
     assert!(poll_once(&mut call).is_pending());
     assert!(
         touch.call0(&JsValue::UNDEFINED).is_err(),
-        "a host function ran with the store of a suspended guest"
+        "polled: {polled}: a host function ran with the store of a suspended guest"
     );
     assert_eq!(ran.load(Ordering::Relaxed), 0);
     // Dropping the call now gives the store up, with nothing using it.
