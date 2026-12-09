@@ -1,10 +1,15 @@
 //! Async calls on the JavaScript backend, through JSPI.
 //!
 //! The engine runs them. `Function::call_async` calls the
-//! `WebAssembly.promising` form of a function and waits for its promise. An
-//! async host function is a `WebAssembly.Suspending` import that returns a
-//! promise of its host future, which runs on the microtask queue: the engine
-//! suspends the guest on that promise, and resumes it when it settles.
+//! `WebAssembly.promising` form of a function and waits for its promise. A
+//! guest imports an async host function as a small WebAssembly function (its
+//! trampoline, see [`host_function`]) that first calls the host function's
+//! synchronous half, which polls its host future once ([`ready_now`]). If
+//! that has the results, the trampoline returns them, and the guest never
+//! suspends. Otherwise the trampoline calls a `WebAssembly.Suspending` import
+//! that returns a promise of the rest of the host future, which runs on the
+//! microtask queue: the engine suspends the guest on that promise, and
+//! resumes it when it settles.
 //!
 //! JavaScript runs one thing at a time, and a microtask only on an empty
 //! stack, so a resumed guest overlaps nothing else that uses its store. A
@@ -17,7 +22,8 @@
 //! * Which call a guest belongs to ([`CURRENT`]): the one that entered it,
 //!   and after a wait the one whose promise resumed it. A reaction attached
 //!   to that promise before the engine attaches its own runs right before
-//!   the guest does.
+//!   the guest does. A guest that waits runs in no call: no host function
+//!   that JavaScript calls before it is resumed runs with its store.
 //! * How long a call's borrow of the store lasts. The engine resumes a guest
 //!   with no `poll` on the stack, also once its call was dropped or
 //!   forgotten. A dropped call gives the store up at once: its host future is
@@ -33,9 +39,18 @@
 //! again, as a promise does.
 //!
 //! The engine refuses to suspend a guest that was entered by a synchronous
-//! call, or that has a JavaScript frame on the stack since it was entered: an
-//! async host function fails there, ready or not, with the error other
-//! backends give ([`refusal`]).
+//! call, or that has a JavaScript frame on the stack since it was entered,
+//! before it runs the `Suspending` import. A JavaScript frame is there
+//! whenever JavaScript that a guest called calls back into a guest, as an
+//! embedder's bindings do. There an async host function returns at once if
+//! it is ready at its first poll and its store is free (re-entered through
+//! `Function::call`, or JavaScript of an import this crate did not make; a
+//! host function that runs JavaScript holds its store), and fails with the
+//! error other backends give ([`refusal`]) if it is not ready. A host future
+//! can tell, as it is polled, that its guest cannot suspend
+//! ([`guest_cannot_suspend`]): one that can wait for what it needs without
+//! its worker's event loop, as a futex wait for another thread can, may
+//! block its worker instead of returning `Pending`.
 
 use std::{
     cell::{Cell, RefCell},
@@ -59,7 +74,7 @@ use crate::{
     js::{
         boundary,
         error::{Trap, trap_error, trap_value},
-        function::{enter_async, entered_synchronously, mark_entered},
+        function::{enter_async, enter_sync, entered_synchronously, mark_entered},
         guard::GuestGuard,
         lent,
         utils::convert::{AsJs as _, js_value_to_wasmer},
@@ -73,19 +88,125 @@ pub(crate) type ImportFuture = Pin<Box<dyn Future<Output = Result<Vec<Value>, Ru
 // The JavaScript half. It is static JavaScript, not made from a string: some
 // hosts forbid that.
 //
-// An async host function and its `WebAssembly.Suspending` form, which a guest
-// imports, find each other in the maps below.
+// An async host function and its trampoline, which a guest imports, find
+// each other in the maps below.
+//
+// The trampoline of a function of parameters P and results R is the export
+// `f` of a module made for that signature:
+//
+//   (import "h" "sync" (func $sync (param P) (result R)))
+//   (import "h" "wait" (func $wait (result R)))
+//   (import "h" "ready" (global $ready (mut i32)))
+//   (func (export "f") (param P) (result R) (local R)
+//     (global.set $ready (i32.const 1))
+//     (local.set ... (call $sync (local.get ...)))
+//     (if (global.get $ready) (then (return (local.get ...))))
+//     (call $wait))
+//
+// `sync` is the host function's synchronous half; it clears `ready` if the
+// guest is to wait, and `wait` is the one `WebAssembly.Suspending` import of
+// the thread, which returns the promise `sync` left.
 #[wasm_bindgen(inline_js = r#"
-const suspendingOf = new WeakMap(), hostOf = new WeakMap();
+const importOf = new WeakMap(), hostOf = new WeakMap();
 const storeOf = new WeakMap(), promisingOf = new WeakMap();
 const noop = () => {};
-export function jspiHost(start, array, store) {
+const ready = new WebAssembly.Global({ value: "i32", mutable: true }, 0);
+let waiting;
+// The promises the engine suspended a guest on: it runs `wait` only then.
+const suspended = new WeakSet();
+const wait = new WebAssembly.Suspending(() => {
+  const promise = waiting;
+  waiting = undefined;
+  if (promise === undefined) throw new Error("an async host function has nothing to wait for");
+  suspended.add(promise);
+  return promise;
+});
+const leb = (n, out) => {
+  do {
+    let byte = n & 0x7f;
+    n >>>= 7;
+    if (n) byte |= 0x80;
+    out.push(byte);
+  } while (n);
+};
+const bytes = (values, out) => { for (const value of values) out.push(value); };
+const name = (text, out) => {
+  leb(text.length, out);
+  for (let index = 0; index < text.length; index++) out.push(text.charCodeAt(index));
+};
+const section = (id, body, out) => {
+  out.push(id);
+  leb(body.length, out);
+  bytes(body, out);
+};
+const signature = (params, results, out) => {
+  out.push(0x60);
+  leb(params.length, out);
+  bytes(params, out);
+  leb(results.length, out);
+  bytes(results, out);
+};
+function trampolineBytes(params, results) {
+  const out = [0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00];
+  const types = [2];
+  signature(params, results, types);
+  signature([], results, types);
+  section(1, types, out);
+  const imports = [3];
+  name("h", imports); name("sync", imports); imports.push(0x00, 0x00);
+  name("h", imports); name("wait", imports); imports.push(0x00, 0x01);
+  name("h", imports); name("ready", imports); imports.push(0x03, 0x7f, 0x01);
+  section(2, imports, out);
+  section(3, [1, 0x00], out);
+  const exports = [1];
+  name("f", exports);
+  exports.push(0x00, 0x02);
+  section(7, exports, out);
+  const np = params.length, nr = results.length;
+  const body = [];
+  leb(nr, body);
+  for (const result of results) body.push(0x01, result);
+  body.push(0x41, 0x01, 0x24, 0x00);
+  for (let index = 0; index < np; index++) { body.push(0x20); leb(index, body); }
+  body.push(0x10, 0x00);
+  for (let index = nr - 1; index >= 0; index--) { body.push(0x21); leb(np + index, body); }
+  body.push(0x23, 0x00, 0x04, 0x40);
+  for (let index = 0; index < nr; index++) { body.push(0x20); leb(np + index, body); }
+  body.push(0x0f, 0x0b, 0x10, 0x01, 0x0b);
+  const code = [1];
+  leb(body.length, code);
+  bytes(body, code);
+  section(10, code, out);
+  return new Uint8Array(out);
+}
+// One module per signature.
+const trampolines = new Map();
+function trampoline(params, results, sync) {
+  const key = `${params.join(",")}:${results.join(",")}`;
+  let module = trampolines.get(key);
+  if (module === undefined) {
+    module = new WebAssembly.Module(trampolineBytes(params, results));
+    trampolines.set(key, module);
+  }
+  return new WebAssembly.Instance(module, { h: { sync, wait, ready } }).exports.f;
+}
+export function jspiHost(start, sync, array, store, params, results) {
   const host = array ? (...args) => start(args) : start;
-  const suspending = new WebAssembly.Suspending(host);
-  suspendingOf.set(host, suspending);
-  hostOf.set(suspending, host);
+  const imported = trampoline(params, results, array ? (...args) => sync(args) : sync);
+  importOf.set(host, imported);
+  hostOf.set(imported, host);
   storeOf.set(host, store);
   return host;
+}
+export function jspiWaiting(promise) {
+  ready.value = 0;
+  waiting = promise;
+}
+export function jspiReady() {
+  ready.value = 1;
+}
+export function jspiSuspended(promise) {
+  return suspended.has(promise);
 }
 export function jspiOwn(value, store) {
   storeOf.set(value, store);
@@ -94,13 +215,13 @@ export function jspiOwner(value) {
   return storeOf.get(value);
 }
 export function jspiPublic(value) {
-  return suspendingOf.get(value) ?? value;
+  return importOf.get(value) ?? value;
 }
 export function jspiHostOf(value) {
   return hostOf.get(value) ?? value;
 }
 export function jspiIsHost(value) {
-  return suspendingOf.has(value);
+  return importOf.has(value);
 }
 // The promising form of each function, made once; `null` for a function that
 // is not a WebAssembly one, which the engine refuses.
@@ -137,7 +258,20 @@ export function jspiIsSuspendError(value) {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = jspiHost)]
-    fn shim_host(start: &JsValue, array: bool, store: f64) -> Function;
+    fn shim_host(
+        start: &JsValue,
+        sync: &JsValue,
+        array: bool,
+        store: f64,
+        params: &[u8],
+        results: &[u8],
+    ) -> Function;
+    #[wasm_bindgen(js_name = jspiWaiting)]
+    fn shim_waiting(promise: &JsValue);
+    #[wasm_bindgen(js_name = jspiReady)]
+    fn shim_ready();
+    #[wasm_bindgen(js_name = jspiSuspended)]
+    fn shim_suspended(promise: &JsValue) -> bool;
     #[wasm_bindgen(js_name = jspiOwn)]
     fn shim_own(value: &JsValue, store: f64);
     #[wasm_bindgen(js_name = jspiOwner)]
@@ -158,8 +292,8 @@ extern "C" {
     fn shim_is_suspend_error(value: &JsValue) -> bool;
 }
 
-/// The results of an import, as a `WebAssembly.Suspending` function returns
-/// them, or as its promise resolves with them.
+/// The results of an import, as its synchronous half returns them, or as the
+/// promise its guest waits on resolves with them.
 fn results(values: &[Value], store: &impl AsStoreRef) -> JsValue {
     match values {
         [] => JsValue::UNDEFINED,
@@ -169,9 +303,10 @@ fn results(values: &[Value], store: &impl AsStoreRef) -> JsValue {
 }
 
 /// The function of an async host function of the store `store`: `start`,
-/// which returns the promise the guest waits on, or, if it takes an `array`,
-/// a function that calls it with its arguments in one. A guest imports it as
-/// a `WebAssembly.Suspending` function (see [`public`]).
+/// which hands its host future over to a direct call (see [`call`]), or, if
+/// it takes an `array`, a function that calls it with its arguments in one.
+/// A guest imports its trampoline (see [`public`]), which calls `sync`, taken
+/// the same way: the synchronous half of a call ([`ready_now`]).
 ///
 /// # Panics
 /// Panics if the signature has a type JavaScript has no value of, or takes a
@@ -180,6 +315,7 @@ pub(crate) fn host_function(
     ty: &FunctionType,
     store: StoreId,
     start: &JsValue,
+    sync: &JsValue,
     array: bool,
 ) -> Function {
     for ty in ty.params().iter().chain(ty.results()) {
@@ -196,7 +332,18 @@ pub(crate) fn host_function(
              it cannot make a function of what a guest passes"
         );
     }
-    shim_host(start, array, store.as_raw().get() as f64)
+    let code = |ty: &Type| match ty {
+        Type::I32 => 0x7f,
+        Type::I64 => 0x7e,
+        Type::F32 => 0x7d,
+        Type::F64 => 0x7c,
+        Type::ExternRef => 0x6f,
+        Type::FuncRef => 0x70,
+        Type::V128 | Type::ExceptionRef => unreachable!("refused above"),
+    };
+    let params: Vec<u8> = ty.params().iter().map(code).collect();
+    let results: Vec<u8> = ty.results().iter().map(code).collect();
+    shim_host(start, sync, array, store.as_raw().get() as f64, &params, &results)
 }
 
 /// Records that `function`, a host function this crate made for the store
@@ -218,8 +365,8 @@ pub(crate) fn foreign_store_error() -> RuntimeError {
 }
 
 /// What a function is given to JavaScript as, and what a guest imports for
-/// it: the `WebAssembly.Suspending` form of an async host function, and
-/// anything else as it is.
+/// it: the trampoline of an async host function, and anything else as it
+/// is.
 pub(crate) fn public(value: &JsValue) -> JsValue {
     shim_public(value)
 }
@@ -237,8 +384,20 @@ struct Wait {
     id: u32,
     /// The host future, but while it is being polled.
     import: Option<ImportFuture>,
+    /// The promise a trampoline's `wait` is to suspend the guest on. The
+    /// engine may refuse to: the guest then trapped instead, and nothing
+    /// waits for the host future.
+    refusable: Option<JsValue>,
     resolve: Function,
     reject: Function,
+}
+
+impl Wait {
+    /// The engine refused to suspend the guest on this wait: its trampoline
+    /// never ran `wait`. Known once the guest's slice is over.
+    fn refused(&self) -> bool {
+        self.refusable.as_ref().is_some_and(|promise| !shim_suspended(promise))
+    }
 }
 
 /// One `Function::call_async` that entered a guest.
@@ -279,6 +438,22 @@ thread_local! {
     static CURRENT: RefCell<Vec<Rc<Activation>>> = const { RefCell::new(Vec::new()) };
     /// An async host function is being called directly: see [`Direct`].
     static DIRECT: RefCell<Option<Direct>> = const { RefCell::new(None) };
+    /// How many times a synchronous half left a promise for its trampoline
+    /// (see [`ready_now`]).
+    static WAITS_LEFT: Cell<u64> = const { Cell::new(0) };
+    /// The host future [`ready_now`] polls is of a guest that cannot suspend:
+    /// see [`guest_cannot_suspend`].
+    static CANNOT_SUSPEND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the guest whose async host function is being polled on this
+/// thread cannot suspend: it runs beneath a JavaScript frame, or was not
+/// entered by `Function::call_async`. Its host function must then be ready at
+/// its first poll, or the guest fails. A host that can wait for what it needs
+/// without its worker's event loop, as a futex wait for another thread, blocks
+/// instead of returning `Pending`. False anywhere else.
+pub fn guest_cannot_suspend() -> bool {
+    CANNOT_SUSPEND.get()
 }
 
 /// The call of the guest of the store `id` that is running.
@@ -345,7 +520,9 @@ impl Activation {
 
     /// The guest is to wait for `import`. Returns the promise it waits on,
     /// and has the host future run on the microtask queue.
-    fn wait_for(self: &Rc<Self>, import: ImportFuture) -> JsValue {
+    /// `refusable`: the guest suspends on it in its trampoline's `wait`, where
+    /// the engine may refuse to.
+    fn wait_for(self: &Rc<Self>, import: ImportFuture, refusable: bool) -> JsValue {
         // A wait is still there: the engine ran this body for it and then
         // refused to suspend the guest, which went on to here.
         self.cancel_wait();
@@ -360,6 +537,7 @@ impl Activation {
         *self.wait.borrow_mut() = Some(Wait {
             id,
             import: Some(import),
+            refusable: refusable.then(|| parts.get(0)),
             resolve: parts.get(1).unchecked_into(),
             reject: parts.get(2).unchecked_into(),
         });
@@ -371,6 +549,26 @@ impl Activation {
     /// Polls what the guest waits for in its wait `id`, from a microtask: the
     /// guest is suspended, and the store is free.
     fn drive(self: &Rc<Self>, id: u32, cx: &mut Context<'_>) -> Poll<()> {
+        let refused = {
+            let wait = self.wait.borrow();
+            let wait = wait.as_ref().filter(|wait| wait.id == id);
+            wait.is_some_and(Wait::refused)
+        };
+        if refused {
+            // The engine refused to suspend the guest, which trapped: its
+            // host future is dropped before it does more. What its first poll
+            // did stays done, as for any host function that ran before its
+            // guest trapped. (Some engines, Node 24's V8, run `wait` before
+            // they refuse, and are not seen to refuse here. The engine leaves
+            // a wait only for a guest it can suspend, so only a JavaScript
+            // frame it does not know of, of a function it did not make, gets
+            // there: see `ready_now`.)
+            let wait = self.wait.borrow_mut().take_if(|wait| wait.id == id);
+            if let Some(import) = wait.and_then(|mut wait| wait.import.take()) {
+                dispose(self.store.get(), import);
+            }
+            return Poll::Ready(());
+        }
         let import = {
             let mut wait = self.wait.borrow_mut();
             let wait = wait.as_mut().filter(|wait| wait.id == id);
@@ -566,13 +764,14 @@ enum Direct {
     Started(ImportFuture),
 }
 
-/// The body of an async host function of the store `id`. Returns the promise
-/// its guest waits on; nothing of the host function runs here.
+/// The body of an async host function of the store `id` that a direct call
+/// makes, or JavaScript that calls the host function itself. Returns the
+/// promise a guest would wait on; nothing of the host function runs here. A
+/// guest calls [`ready_now`] instead, through its trampoline.
 ///
-/// A guest that was entered synchronously cannot be suspended, and some
-/// engines run this body before they refuse to: it refuses first. Synchronous
-/// calls of this crate mark the guest they enter, and so do its host
-/// functions for whatever they run.
+/// A guest that was entered synchronously cannot be suspended: it refuses.
+/// Synchronous calls of this crate mark the guest they enter, and so do its
+/// host functions for whatever they run.
 pub(crate) fn start(
     id: StoreId,
     import: impl FnOnce() -> ImportFuture,
@@ -589,7 +788,111 @@ pub(crate) fn start(
     if activation.cancelled.get() || activation.store.get().is_none() {
         return Err(trap_error());
     }
-    Ok(activation.wait_for(import()))
+    Ok(activation.wait_for(import(), false))
+}
+
+/// The synchronous half of a call of an async host function of the store
+/// `id`, whose results are of the types `types`: what the guest's
+/// trampoline calls first.
+///
+/// It polls the host future once, with the store a synchronous host function
+/// would run with, and returns its results if it has them: the guest goes on
+/// without suspending, also where it cannot suspend, as on other backends.
+/// Otherwise the guest is to wait for the rest of it: the host future goes on
+/// as [`start`] would have it, the promise the guest waits on is left for the
+/// trampoline's `wait`, and this returns placeholders. A guest that cannot
+/// suspend fails here instead, with the error of other backends.
+///
+/// A host future that is not ready at once has been polled with a waker
+/// that does nothing; the engine polls it again, with its own, as soon as the
+/// guest has suspended. While it is polled, [`guest_cannot_suspend`] says
+/// whether its guest can.
+pub(crate) fn ready_now(
+    id: StoreId,
+    types: &[Type],
+    import: impl FnOnce() -> ImportFuture,
+) -> Result<JsValue, JsValue> {
+    // The store as the innermost call lends it, or as a guest of `call_async`
+    // the engine resumed has it, held until the poll is over.
+    let (ptr, hold) = lent::hold(id.as_raw().get()).map_err(trap_value)?;
+    let store = PollStore::exclusive(id, ptr);
+    let mut future = import();
+    let waits_left = WAITS_LEFT.get();
+    // Whether a pending host future can leave the guest suspended: see below.
+    let suspendable = !entered_synchronously()
+        && current(id.as_raw().get()).is_some_and(|activation| {
+            !activation.cancelled.get() && activation.store.get().is_some()
+        });
+    let outcome = {
+        let _scope = PollScope::enter(Some(store));
+        // A guest that what the host future runs enters directly is beneath
+        // this function's JavaScript frame.
+        let _entered = enter_sync();
+        // A guest the host future runs has a poll of its own.
+        let outer = CANNOT_SUSPEND.replace(!suspendable);
+        let outcome =
+            boundary::catching(|| future.as_mut().poll(&mut Context::from_waker(Waker::noop())));
+        CANNOT_SUSPEND.set(outer);
+        outcome
+    };
+    match outcome {
+        Ok(Poll::Ready(result)) => {
+            dispose(Some(store), future);
+            // A guest the host future ran left a wait of its own.
+            if WAITS_LEFT.get() != waits_left {
+                shim_ready();
+            }
+            match result {
+                Ok(values) => {
+                    // Safety: the hold keeps the store for this function.
+                    let store = unsafe { StoreMut::from_raw(ptr) };
+                    let values = results(&values, &store);
+                    drop(hold);
+                    Ok(values)
+                }
+                Err(error) => Err(trap_value(error)),
+            }
+        }
+        Ok(Poll::Pending) => {
+            let activation = suspendable.then(|| current(id.as_raw().get())).flatten();
+            let Some(activation) = activation else {
+                dispose(Some(store), future);
+                return Err(cannot_suspend());
+            };
+            // The host future dropped the guest's call as it was polled: the
+            // guest is unwound instead, as `start` has it.
+            if activation.cancelled.get() || activation.store.get().is_none() {
+                dispose(Some(store), future);
+                return Err(trap_error());
+            }
+            // The guest's call has the store from here.
+            drop(hold);
+            let promise = activation.wait_for(future, true);
+            WAITS_LEFT.set(WAITS_LEFT.get().wrapping_add(1));
+            shim_waiting(&promise);
+            Ok(placeholders(types))
+        }
+        Err(error) => {
+            // Left part way through: it can be neither resumed nor dropped.
+            std::mem::forget(future);
+            Err(error)
+        }
+    }
+}
+
+/// Values of the types `types`, which the trampoline drops: what a
+/// synchronous half returns when its guest is to wait.
+fn placeholders(types: &[Type]) -> JsValue {
+    let placeholder = |ty: &Type| match ty {
+        Type::I64 => js_sys::BigInt::from(0).into(),
+        Type::ExternRef | Type::FuncRef | Type::ExceptionRef => JsValue::NULL,
+        _ => JsValue::from(0),
+    };
+    match types {
+        [] => JsValue::UNDEFINED,
+        [ty] => placeholder(ty),
+        types => Array::from_iter(types.iter().map(placeholder)).into(),
+    }
 }
 
 /// The caller's side of an activation. Dropping it cancels the call.
