@@ -15,3 +15,5 @@ pub(crate) mod vm;
 pub(crate) use entities::*;
 pub use memory::JsSharedMemoryExt;
 pub use utils::*;
+#[cfg(feature = "async")]
+pub use jspi::{block_async_imports, waits_on_this_thread};

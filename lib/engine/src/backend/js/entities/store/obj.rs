@@ -52,6 +52,9 @@ pub struct StoreObjects {
     globals: Vec<VMGlobal>,
     function_environments: Vec<VMFunctionEnvironment>,
     externrefs: Vec<ExternRefData>,
+    /// The store's guests block on their async host functions: see
+    /// `js::block_async_imports`.
+    blocks_async_imports: bool,
 }
 
 impl Drop for StoreObjects {
@@ -69,6 +72,15 @@ impl StoreObjects {
     /// Sets the ID of this store
     pub fn set_id(&mut self, id: StoreId) {
         self.id = id;
+    }
+
+    /// Whether the store's guests block on their async host functions.
+    pub(crate) fn blocks_async_imports(&self) -> bool {
+        self.blocks_async_imports
+    }
+
+    pub(crate) fn set_blocks_async_imports(&mut self, blocks: bool) {
+        self.blocks_async_imports = blocks;
     }
 
     /// Returns a pair of mutable references from two handles.

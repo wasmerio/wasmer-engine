@@ -36,6 +36,14 @@
 //! call, or that has a JavaScript frame on the stack since it was entered: an
 //! async host function fails there, ready or not, with the error other
 //! backends give ([`refusal`]).
+//!
+//! A store can have its guests block instead ([`block_async_imports`]): an
+//! async host function is then imported as a plain function that runs its
+//! host future to its end, parking the worker while the future waits, as a
+//! blocking host would. Nothing suspends, so nothing is refused, and the
+//! thread's event loop runs nothing until the guest goes on. Host functions
+//! whose futures wait for that event loop keep suspending
+//! ([`waits_on_this_thread`]).
 
 use std::{
     cell::{Cell, RefCell},
@@ -54,12 +62,12 @@ use wasm_bindgen_futures::spawn_local;
 use wasmer_types::{FunctionType, StoreId, TrapCode, Type};
 
 use crate::{
-    AsStoreRef, AsyncCallRequest, BackendTrap, CallStore, PollScope, PollStore, RuntimeError,
+    AsStoreMut, AsStoreRef, AsyncCallRequest, BackendTrap, CallStore, PollScope, PollStore, RuntimeError,
     SharedStore, StoreInner, StoreMut, StoreSlice, Value,
     js::{
         boundary,
         error::{Trap, trap_error, trap_value},
-        function::{enter_async, entered_synchronously, mark_entered},
+        function::{enter_async, enter_sync, entered_synchronously, mark_entered},
         guard::GuestGuard,
         lent,
         utils::convert::{AsJs as _, js_value_to_wasmer},
@@ -76,16 +84,38 @@ pub(crate) type ImportFuture = Pin<Box<dyn Future<Output = Result<Vec<Value>, Ru
 // An async host function and its `WebAssembly.Suspending` form, which a guest
 // imports, find each other in the maps below.
 #[wasm_bindgen(inline_js = r#"
-const suspendingOf = new WeakMap(), hostOf = new WeakMap();
+const suspendingOf = new WeakMap(), blockingOf = new WeakMap(), hostOf = new WeakMap();
 const storeOf = new WeakMap(), promisingOf = new WeakMap();
+const waitsOnThisThread = new WeakSet();
 const noop = () => {};
-export function jspiHost(start, array, store) {
+export function jspiHost(start, block, array, store) {
   const host = array ? (...args) => start(args) : start;
   const suspending = new WebAssembly.Suspending(host);
+  const blocking = array ? (...args) => block(args) : block;
   suspendingOf.set(host, suspending);
+  blockingOf.set(host, blocking);
   hostOf.set(suspending, host);
+  hostOf.set(blocking, host);
   storeOf.set(host, store);
   return host;
+}
+export function jspiWaitsOnThisThread(host) {
+  if (suspendingOf.has(host)) waitsOnThisThread.add(host);
+}
+// Taken as the module loads: an embedder may give the global another realm's
+// properties later.
+const blockable = typeof WorkerGlobalScope === "function" && globalThis instanceof WorkerGlobalScope
+  && typeof SharedArrayBuffer === "function";
+const now = performance.now.bind(performance);
+const warn = console.warn.bind(console);
+export function jspiCanBlock() {
+  return blockable;
+}
+export function jspiNow() {
+  return now();
+}
+export function jspiWarn(message) {
+  warn(message);
 }
 export function jspiOwn(value, store) {
   storeOf.set(value, store);
@@ -93,7 +123,8 @@ export function jspiOwn(value, store) {
 export function jspiOwner(value) {
   return storeOf.get(value);
 }
-export function jspiPublic(value) {
+export function jspiPublic(value, blocking) {
+  if (blocking && !waitsOnThisThread.has(value)) return blockingOf.get(value) ?? value;
   return suspendingOf.get(value) ?? value;
 }
 export function jspiHostOf(value) {
@@ -137,13 +168,21 @@ export function jspiIsSuspendError(value) {
 "#)]
 extern "C" {
     #[wasm_bindgen(js_name = jspiHost)]
-    fn shim_host(start: &JsValue, array: bool, store: f64) -> Function;
+    fn shim_host(start: &JsValue, block: &JsValue, array: bool, store: f64) -> Function;
+    #[wasm_bindgen(js_name = jspiWaitsOnThisThread)]
+    fn shim_waits_on_this_thread(host: &JsValue);
+    #[wasm_bindgen(js_name = jspiCanBlock)]
+    fn shim_can_block() -> bool;
+    #[wasm_bindgen(js_name = jspiNow)]
+    fn shim_now() -> f64;
+    #[wasm_bindgen(js_name = jspiWarn)]
+    fn shim_warn(message: &JsValue);
     #[wasm_bindgen(js_name = jspiOwn)]
     fn shim_own(value: &JsValue, store: f64);
     #[wasm_bindgen(js_name = jspiOwner)]
     fn shim_owner(value: &JsValue) -> Option<f64>;
     #[wasm_bindgen(js_name = jspiPublic)]
-    fn shim_public(value: &JsValue) -> JsValue;
+    fn shim_public(value: &JsValue, blocking: bool) -> JsValue;
     #[wasm_bindgen(js_name = jspiHostOf)]
     fn shim_host_of(value: &JsValue) -> JsValue;
     #[wasm_bindgen(js_name = jspiIsHost)]
@@ -171,7 +210,9 @@ fn results(values: &[Value], store: &impl AsStoreRef) -> JsValue {
 /// The function of an async host function of the store `store`: `start`,
 /// which returns the promise the guest waits on, or, if it takes an `array`,
 /// a function that calls it with its arguments in one. A guest imports it as
-/// a `WebAssembly.Suspending` function (see [`public`]).
+/// a `WebAssembly.Suspending` function, or as `block`, which runs the host
+/// future to its end (see [`public`]). `block` takes its arguments as `start`
+/// does.
 ///
 /// # Panics
 /// Panics if the signature has a type JavaScript has no value of, or takes a
@@ -180,6 +221,7 @@ pub(crate) fn host_function(
     ty: &FunctionType,
     store: StoreId,
     start: &JsValue,
+    block: &JsValue,
     array: bool,
 ) -> Function {
     for ty in ty.params().iter().chain(ty.results()) {
@@ -196,7 +238,7 @@ pub(crate) fn host_function(
              it cannot make a function of what a guest passes"
         );
     }
-    shim_host(start, array, store.as_raw().get() as f64)
+    shim_host(start, block, array, store.as_raw().get() as f64)
 }
 
 /// Records that `function`, a host function this crate made for the store
@@ -217,11 +259,18 @@ pub(crate) fn foreign_store_error() -> RuntimeError {
     RuntimeError::new("a host function was called with a store it does not belong to")
 }
 
-/// What a function is given to JavaScript as, and what a guest imports for
-/// it: the `WebAssembly.Suspending` form of an async host function, and
-/// anything else as it is.
-pub(crate) fn public(value: &JsValue) -> JsValue {
-    shim_public(value)
+/// What a function is given to JavaScript as by `store`, and what a guest of
+/// `store` imports for it: for an async host function its
+/// `WebAssembly.Suspending` form, or where the store's guests block
+/// ([`block_async_imports`]) the form that blocks, unless its future waits on
+/// this thread ([`waits_on_this_thread`]); and anything else as it is.
+pub(crate) fn public(value: &JsValue, store: &impl AsStoreRef) -> JsValue {
+    let blocks = store
+        .as_store_ref()
+        .objects()
+        .as_js()
+        .blocks_async_imports();
+    shim_public(value, blocks)
 }
 
 /// The function `value` stands for, given to this crate: the async host
@@ -278,6 +327,50 @@ thread_local! {
     static CURRENT: RefCell<Vec<Rc<Activation>>> = const { RefCell::new(Vec::new()) };
     /// An async host function is being called directly: see [`Direct`].
     static DIRECT: RefCell<Option<Direct>> = const { RefCell::new(None) };
+}
+
+/// Whether the guests of `store`'s instances made from now on block on their
+/// async host functions instead of suspending. Off by default.
+///
+/// A guest that blocks imports an async host function as a plain function,
+/// which runs the host future to its end and returns its results. While the
+/// future waits, a worker with shared memory is parked, as a blocking host
+/// would be: what the future waits for must come from another thread, since
+/// this thread's event loop runs nothing meanwhile. Elsewhere such a call
+/// fails, with the error other backends give where a guest cannot suspend, if
+/// its future is not ready at once.
+///
+/// For a store whose guests the event loop of their thread calls into, as an
+/// N-API environment's does, or that JavaScript calls synchronously.
+/// Such a call cannot suspend: the engine refuses an async import beneath a
+/// JavaScript frame. And a guest that suspends lets that event loop run
+/// whatever is queued, which may call back into it in the middle of anything.
+///
+/// Host functions that wait for this thread's event loop must say so
+/// ([`waits_on_this_thread`]): they are still imported as
+/// `WebAssembly.Suspending` functions. Blocking on them would never end.
+///
+/// What a guest imports is decided when its instance is made, so this applies
+/// to instances made after it, as to the functions the store gives
+/// JavaScript after it, in a table, say. Functions that `Function::call_async`
+/// calls are unaffected, as are other stores.
+pub fn block_async_imports(store: &mut impl AsStoreMut, blocks: bool) {
+    store
+        .as_store_mut()
+        .objects_mut()
+        .as_js_mut()
+        .set_blocks_async_imports(blocks);
+}
+
+/// Records that `function`, an async host function, waits for the event loop
+/// of the thread its guest runs on: a JavaScript promise of that thread, say.
+/// Its guests keep importing it as a `WebAssembly.Suspending` function where
+/// they block on the others ([`block_async_imports`]). Does nothing for any
+/// other function.
+///
+/// Applies to instances made after it.
+pub fn waits_on_this_thread(function: &crate::Function) {
+    shim_waits_on_this_thread(&function.as_js().handle.function);
 }
 
 /// The call of the guest of the store `id` that is running.
@@ -584,6 +677,150 @@ pub(crate) fn start(
         return Err(trap_error());
     }
     Ok(activation.wait_for(import()))
+}
+
+/// The body of the form of an async host function of the store `id` that
+/// blocks ([`block_async_imports`]): runs its host future to its end, with
+/// the store as a synchronous host function has it, and returns its results.
+///
+/// Between polls a worker that may block waits, parked, for the future to be
+/// woken (see [`Blocking`]). Anywhere else a future that is not ready at once
+/// fails, with the error of a guest that cannot suspend.
+pub(crate) fn block_on(
+    id: StoreId,
+    import: impl FnOnce() -> ImportFuture,
+) -> Result<JsValue, JsValue> {
+    // The store as the innermost call lends it, or as a guest of `call_async`
+    // the engine resumed has it, held until the future is over: nothing else
+    // runs on this thread meanwhile.
+    let (ptr, hold) = lent::hold(id.as_raw().get()).map_err(trap_value)?;
+    let store = PollStore::exclusive(id, ptr);
+    let mut future = import();
+    let blocking = Blocking::new();
+    let waker = blocking
+        .as_ref()
+        .map_or_else(|| Waker::noop().clone(), Blocking::waker);
+    let outcome = loop {
+        let outcome = {
+            let _scope = PollScope::enter(Some(store));
+            // A guest that the host future enters is beneath this function's
+            // JavaScript frame.
+            let _entered = enter_sync();
+            boundary::catching(|| future.as_mut().poll(&mut Context::from_waker(&waker)))
+        };
+        match (&outcome, &blocking) {
+            (Ok(Poll::Pending), Some(blocking)) => blocking.wait(),
+            _ => break outcome,
+        }
+    };
+    match outcome {
+        Ok(Poll::Ready(result)) => {
+            dispose(Some(store), future);
+            let values = result.map_err(trap_value)?;
+            // Safety: the hold keeps the store for this function.
+            let store = unsafe { StoreMut::from_raw(ptr) };
+            let values = results(&values, &store);
+            drop(hold);
+            Ok(values)
+        }
+        Ok(Poll::Pending) => {
+            dispose(Some(store), future);
+            Err(cannot_suspend())
+        }
+        Err(error) => {
+            // Left part way through: it can be neither resumed nor dropped.
+            std::mem::forget(future);
+            Err(error)
+        }
+    }
+}
+
+/// How long a guest waits for a host future, blocking its worker, between
+/// warnings that it still does.
+const BLOCKING_WARNING_MS: f64 = 30_000.0;
+
+/// A guest's wait, blocking its worker, for a host future to be woken.
+struct Blocking {
+    unpark: std::sync::Arc<Unpark>,
+    /// When to warn next, from the first wait on.
+    warning: Cell<Option<f64>>,
+}
+
+thread_local! {
+    /// Whether this thread may block, once asked.
+    static CAN_BLOCK: Cell<Option<bool>> = const { Cell::new(None) };
+}
+
+/// Wakes the thread that polls a host future, which waits for it parked.
+struct Unpark {
+    thread: std::thread::Thread,
+    woken: std::sync::atomic::AtomicBool,
+}
+
+impl std::task::Wake for Unpark {
+    fn wake(self: std::sync::Arc<Self>) {
+        self.wake_by_ref();
+    }
+
+    fn wake_by_ref(self: &std::sync::Arc<Self>) {
+        self.woken.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.unpark();
+    }
+}
+
+// Times are milliseconds from `performance.now()`, which are floats.
+#[allow(clippy::float_arithmetic)]
+impl Blocking {
+    /// A wait of this thread, if it may block: a worker's, with shared
+    /// memory to wait on.
+    fn new() -> Option<Self> {
+        if !cfg!(target_feature = "atomics") {
+            return None;
+        }
+        let can_block = CAN_BLOCK.get().unwrap_or_else(|| {
+            let can_block = shim_can_block();
+            CAN_BLOCK.set(Some(can_block));
+            can_block
+        });
+        if !can_block {
+            return None;
+        }
+        Some(Self {
+            unpark: std::sync::Arc::new(Unpark {
+                thread: std::thread::current(),
+                woken: std::sync::atomic::AtomicBool::new(false),
+            }),
+            warning: Cell::new(None),
+        })
+    }
+
+    fn waker(&self) -> Waker {
+        Waker::from(std::sync::Arc::clone(&self.unpark))
+    }
+
+    /// Waits until the host future is woken, as long as that takes, as a
+    /// blocking host would: a guest's own timeout is its host future's. Warns
+    /// every [`BLOCKING_WARNING_MS`] meanwhile.
+    fn wait(&self) {
+        use std::sync::atomic::Ordering;
+        loop {
+            if self.unpark.woken.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            let now = shim_now();
+            let warning = self.warning.get().unwrap_or(now + BLOCKING_WARNING_MS);
+            let left = warning - now;
+            if left <= 0.0 {
+                shim_warn(&JsValue::from_str(
+                    "a guest has waited 30 s for an async host function, blocking its worker",
+                ));
+                self.warning.set(Some(now + BLOCKING_WARNING_MS));
+                continue;
+            }
+            self.warning.set(Some(warning));
+            std::thread::park_timeout(std::time::Duration::from_secs_f64(left / 1000.0));
+        }
+    }
 }
 
 /// The caller's side of an activation. Dropping it cancels the call.

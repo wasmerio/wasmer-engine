@@ -299,7 +299,7 @@ impl AsJs for Function {
     fn as_jsvalue(&self, _store: &impl AsStoreRef) -> wasm_bindgen::JsValue {
         let function: JsValue = self.as_js().handle.function.clone().into();
         #[cfg(feature = "async")]
-        let function = crate::js::jspi::public(&function);
+        let function = crate::js::jspi::public(&function, _store);
         function
     }
 

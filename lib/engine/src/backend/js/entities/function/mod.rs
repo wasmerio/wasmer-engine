@@ -286,8 +286,10 @@ impl Function {
             store_id: store.objects_mut().id(),
         });
         let store_id = host.store_id;
-        let (start, takes_array) = host.start();
-        let function = jspi::host_function(&func_ty, store_id, &start, takes_array);
+        let takes_array = !numeric::takes_numbers(&func_ty);
+        let start = Rc::clone(&host).body(false);
+        let block = host.body(true);
+        let function = jspi::host_function(&func_ty, store_id, &start, &block, takes_array);
         let vm_function = VMFunction::new(function, func_ty);
         Self::from_vm_extern(
             &mut store.as_store_mut(),
@@ -808,33 +810,38 @@ struct AsyncHost<T> {
 
 #[cfg(feature = "async")]
 impl<T: 'static> AsyncHost<T> {
-    /// The body of the `WebAssembly.Suspending` import a guest calls, given
-    /// the arguments in an array: it returns the promise the guest waits on.
-    /// Nothing of the host function runs here: its future runs on the
-    /// microtask queue, once the guest waits.
+    /// A body of the import a guest calls: given the arguments in an array,
+    /// that of the `WebAssembly.Suspending` import, which returns the promise
+    /// the guest waits on (nothing of the host function runs there: its
+    /// future runs on the microtask queue, once the guest waits), or with
+    /// `blocks` that of the import that runs the host future to its end and
+    /// returns its results (see `jspi::block_on`).
     ///
     /// Parameters that are all numbers arrive as they are, with no array in
-    /// between; the body is then the function itself. Returns the body, and
-    /// whether it takes an array.
-    fn start(self: Rc<Self>) -> (JsValue, bool) {
+    /// between (see `numeric::takes_numbers`).
+    fn body(self: Rc<Self>, blocks: bool) -> JsValue {
         let id = self.store_id;
+        let run = move |host: Rc<Self>, args: Arguments| {
+            if blocks {
+                jspi::block_on(id, move || host.import(args))
+            } else {
+                jspi::start(id, move || host.import(args))
+            }
+        };
         if numeric::takes_numbers(&self.ty) {
             let arity = self.ty.params().len();
-            let start = numeric::closure_returning_any(
+            let body = numeric::closure_returning_any(
                 arity,
                 Box::new(move |numbers| {
-                    let numbers = Arguments::Numbers(numeric::copy(numbers));
-                    let (host, args) = (Rc::clone(&self), numbers);
-                    jspi::start(id, move || host.import(args))
+                    run(Rc::clone(&self), Arguments::Numbers(numeric::copy(numbers)))
                 }),
             );
-            return (start.into(), false);
+            return body.into();
         }
-        let start = Closure::wrap(Box::new(move |args: Array| {
-            let (host, args) = (Rc::clone(&self), Arguments::Array(args));
-            jspi::start(id, move || host.import(args))
+        let body = Closure::wrap(Box::new(move |args: Array| {
+            run(Rc::clone(&self), Arguments::Array(args))
         }) as Box<dyn Fn(Array) -> Result<JsValue, JsValue>>);
-        (start.into_js_value(), true)
+        body.into_js_value()
     }
 
     /// The host's half of one call of the import: the host function, and
