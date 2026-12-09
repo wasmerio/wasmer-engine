@@ -2913,3 +2913,24 @@ fn fpcr_is_preserved(mut config: crate::Config) -> Result<()> {
 
     Ok(())
 }
+
+/// `Memory::grow_at_least(min_size)` used to compute the page delta as `u64`
+/// and truncate it with `as u32`.
+#[compiler_test(issues)]
+fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Result<()> {
+    let mut store = config.store();
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(Pages::try_from_pages(1)?, None, false),
+    )?;
+
+    let page_size = WASM_PAGE_SIZE as u64;
+    let want: u64 = (1u64 << 32) * page_size + 2 * page_size;
+    let result = memory.grow_at_least(&mut store, want);
+    let have = memory.view(&store).data_size();
+    assert!(
+        result.is_err() || have >= want,
+        "grow_at_least({want:#x}) -> {result:?}; memory size now {have:#x} bytes"
+    );
+    Ok(())
+}
