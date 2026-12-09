@@ -1,3 +1,5 @@
+;; Check that a divide by zero is correctly trapped.
+
 (module
   (func (export "div_s") (param $x i64) (param $y i64) (result i64) (i64.div_s (local.get $x) (local.get $y)))
 )

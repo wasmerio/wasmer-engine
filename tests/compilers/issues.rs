@@ -2868,3 +2868,48 @@ fn dynamic_function_probes_large_values_array(mut config: crate::Config) -> Resu
 
     Ok(())
 }
+
+#[cfg(target_arch = "aarch64")]
+#[compiler_test(issues)]
+fn fpcr_is_preserved(mut config: crate::Config) -> Result<()> {
+    use std::arch::asm;
+
+    fn read_fpcr() -> u64 {
+        let value: u64;
+        unsafe { asm!("mrs {}, fpcr", out(reg) value) };
+        value
+    }
+
+    fn write_fpcr(value: u64) {
+        unsafe { asm!("msr fpcr, {}", in(reg) value) };
+    }
+
+    config.set_nan_canonicalization(true);
+    let wat = format!(
+        r#"(module
+          (func (export "add") (param f64) (result f64)
+            local.get 0 local.get 0 f64.add)
+          (func (export "add_far") (param f64) (result f64)
+            (local {})
+            local.get 0 local.get 0 f64.add
+            local.set 63
+            local.get 63))"#,
+        "f64 ".repeat(63)
+    );
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+
+    for name in ["add", "add_far"] {
+        let function = instance.exports.get_function(name)?;
+        let before = read_fpcr();
+        let result = function.call(&mut store, &[Value::F64(1.5)])?;
+        let after = read_fpcr();
+        // Restore before anything else: trap enables may be set.
+        write_fpcr(before);
+        assert_eq!(before, after, "{name}: FPCR {before:#x} -> {after:#x}");
+    }
+
+    Ok(())
+}

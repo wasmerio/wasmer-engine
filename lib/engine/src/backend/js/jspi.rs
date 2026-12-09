@@ -273,8 +273,9 @@ struct Activation {
 type Reaction = Closure<dyn FnMut(JsValue)>;
 
 thread_local! {
-    /// The guest of each store that entered or was resumed last: the one that
-    /// is running, if one of that store is. There are few.
+    /// The guest of each store that entered or was resumed last, unless it
+    /// suspended since: the one that is running, if one of that store is.
+    /// There are few.
     static CURRENT: RefCell<Vec<Rc<Activation>>> = const { RefCell::new(Vec::new()) };
     /// An async host function is being called directly: see [`Direct`].
     static DIRECT: RefCell<Option<Direct>> = const { RefCell::new(None) };
@@ -348,6 +349,11 @@ impl Activation {
         // A wait is still there: the engine ran this body for it and then
         // refused to suspend the guest, which went on to here.
         self.cancel_wait();
+        // The guest suspends on the promise this returns: from here it is
+        // not running, and no host function that JavaScript calls before it
+        // is resumed may have its store (see `hold_running`). The engine polls
+        // its host future only on a microtask.
+        unset_current(self);
         let id = self.waits.get().wrapping_add(1);
         self.waits.set(id);
         let parts = shim_wait(&self.resumed());
