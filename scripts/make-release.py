@@ -83,8 +83,7 @@ def make_release():
         [
             "git",
             "clone",
-            "git@github.com:wasmerio/wasmer.git",
-            "--recurse-submodules=lib/napi",
+            "git@github.com:wasmerio/wasmer-engine.git",
             "--branch",
             "main",
             "--depth",
@@ -103,7 +102,7 @@ def make_release():
             "search",
             "prs",
             "--repo",
-            "wasmerio/wasmer",
+            "wasmerio/wasmer-engine",
             "--merged",
             "--limit",
             str(GH_LISTING_LIMIT),
@@ -132,7 +131,7 @@ def make_release():
         line = (
             "  - [#"
             + pr_number
-            + "](https://github.com/wasmerio/wasmer/pull/"
+            + "](https://github.com/wasmerio/wasmer-engine/pull/"
             + pr_number
             + ") "
             + pr_text
@@ -177,7 +176,7 @@ def make_release():
             "search",
             "prs",
             "--repo",
-            "wasmerio/wasmer",
+            "wasmerio/wasmer-engine",
             "--merged",
             "--sort",
             "updated",
@@ -197,7 +196,7 @@ def make_release():
     already_released = already_released_str != ""
 
     proc = subprocess.Popen(
-        ["gh", "pr", "list", "--repo", "wasmerio/wasmer"],
+        ["gh", "pr", "list", "--repo", "wasmerio/wasmer-engine"],
         stdout=subprocess.PIPE,
         cwd=temp_dir.name,
     )
@@ -344,7 +343,7 @@ def make_release():
         proc.wait()
 
         proc = subprocess.Popen(
-            ["gh", "pr", "list", "--repo", "wasmerio/wasmer"],
+            ["gh", "pr", "list", "--repo", "wasmerio/wasmer-engine"],
             stdout=subprocess.PIPE,
             cwd=temp_dir.name,
         )
@@ -375,7 +374,7 @@ def make_release():
         print(
             "Waiting for checks to pass... PR "
             + pr_number
-            + "    https://github.com/wasmerio/wasmer/pull/"
+            + "    https://github.com/wasmerio/wasmer-engine/pull/"
             + pr_number
         )
         print()
@@ -447,7 +446,7 @@ def make_release():
                 "search",
                 "prs",
                 "--repo",
-                "wasmerio/wasmer",
+                "wasmerio/wasmer-engine",
                 "--merged",
                 "--sort",
                 "updated",
@@ -625,7 +624,7 @@ def make_release():
 
     release_notes.append("")
     release_notes.append(
-        "See full list of changes in the [CHANGELOG](https://github.com/wasmerio/wasmer/blob/main/CHANGELOG.md#"
+        "See full list of changes in the [CHANGELOG](https://github.com/wasmerio/wasmer-engine/blob/main/CHANGELOG.md#"
         + hash
         + ")"
     )
