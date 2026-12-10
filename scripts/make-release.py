@@ -1,12 +1,14 @@
 #! /usr/bin/env python3
+# ruff: noqa: TRY002
+# ruff: noqa: PERF402
 
-from itertools import takewhile
-from pathlib import Path
 import argparse
-import time
+import datetime
 import subprocess
 import tempfile
-import datetime
+import time
+from itertools import takewhile
+from pathlib import Path
 
 parser = argparse.ArgumentParser(description="Create a Wasmer release")
 parser.add_argument(
@@ -34,16 +36,16 @@ subprocess.check_output(["gh", "--version"])
 
 
 def get_file_string(file):
-    file_handle = open(file, "r", newline="")
-    file_string = file_handle.read()
-    file_handle.close()
-    return file_string
+    with open(file, "r", newline="") as file_handle:
+        file_string = file_handle.read()
+        file_handle.close()
+        return file_string
 
 
 def write_file_string(file, file_string):
-    file_handle = open(file, "w")
-    file_handle.write(file_string)
-    file_handle.close()
+    with open(file, "w") as file_handle:
+        file_handle.write(file_string)
+        file_handle.close()
 
 
 def replace(file, pattern, subst):

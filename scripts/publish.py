@@ -19,7 +19,6 @@ import os
 import re
 import subprocess
 import sys
-import typing
 from pprint import pprint
 
 try:
@@ -49,11 +48,11 @@ SETTINGS = {
     },
     # workspace members we want to publish but whose path doesn't start by
     # "./lib/"
-    "non-lib-workspace-members": set(["tests/lib/wast"]),
+    "non-lib-workspace-members": {"tests/lib/wast"},
 }
 
 
-def get_latest_version_for_crate(crate_name: str) -> typing.Optional[str]:
+def get_latest_version_for_crate(crate_name: str) -> str | None:
     """Fetches the latest version of a given crate name in local cargo registry."""
     output = subprocess.run(
         ["cargo", "search", crate_name], capture_output=True, check=True
@@ -73,7 +72,7 @@ class Crate:
 
     def __init__(
         self,
-        dependencies: typing.List[str],
+        dependencies: list[str],
         cargo_manifest: dict,
         cargo_file_path="Cargo.toml",
     ):
@@ -144,67 +143,52 @@ class Publisher:
                 and check_local_workspace_dep(t)
             )
 
-        members = set(
-            map(
-                lambda p: p + "/Cargo.toml",
-                filter(
-                    lambda path: (
-                        (
-                            path.startswith("lib/")
-                            and os.path.exists(path + "/Cargo.toml")
+        members = {
+            p + "/Cargo.toml"
+            for p in filter(
+                lambda path: (
+                    (path.startswith("lib/") and os.path.exists(path + "/Cargo.toml"))
+                    or path in SETTINGS["non-lib-workspace-members"]
+                ),
+                itertools.chain(
+                    data["workspace"]["members"],
+                    (
+                        p[1]["path"]
+                        for p in filter(
+                            check_local_dep_fn, data["dependencies"].items()
                         )
-                        or path in SETTINGS["non-lib-workspace-members"]
-                    ),
-                    itertools.chain(
-                        data["workspace"]["members"],
-                        map(
-                            lambda p: p[1]["path"],
-                            filter(check_local_dep_fn, data["dependencies"].items()),
-                        ),
                     ),
                 ),
             )
-        )
+        }
         crates = []
         for member in members:
             with open(member, "rb") as file:
                 member_data = tomllib.load(file)
 
-            def return_dependencies(toml) -> typing.List[str]:
+            def return_dependencies(toml) -> list[str]:
                 acc = set()
                 stack = [toml]
                 while len(stack) > 0:
                     toml = stack.pop()
                     if "dependencies" in toml:
                         acc.update(
-                            list(
-                                map(
-                                    lambda dep: (
-                                        dep[1]["package"]
-                                        if "package" in dep[1]
-                                        else dep[0]
-                                    ),
-                                    filter(
-                                        check_local_dep_fn, toml["dependencies"].items()
-                                    ),
+                            [
+                                (dep[1]["package"] if "package" in dep[1] else dep[0])
+                                for dep in filter(
+                                    check_local_dep_fn, toml["dependencies"].items()
                                 )
-                            )
+                            ]
                         )
                     if "dev-dependencies" in toml:
                         acc.update(
-                            list(
-                                map(
-                                    lambda dep: (
-                                        dep[1]["package"]
-                                        if "package" in dep[1]
-                                        else dep[0]
-                                    ),
-                                    filter(
-                                        check_local_dep_fn,
-                                        toml["dev-dependencies"].items(),
-                                    ),
+                            [
+                                (dep[1]["package"] if "package" in dep[1] else dep[0])
+                                for dep in filter(
+                                    check_local_dep_fn,
+                                    toml["dev-dependencies"].items(),
                                 )
-                            )
+                            ]
                         )
                     if "target" in toml:
                         stack.append(toml["target"])
@@ -217,7 +201,7 @@ class Publisher:
             crates.append(Crate(dependencies, member_data, cargo_file_path=member))
 
         self.crates = crates
-        self.crate_index: typing.Dict[str, Crate] = {c.name: c for c in crates}
+        self.crate_index: dict[str, Crate] = {c.name: c for c in crates}
 
         self.create_publish_order()
 
@@ -231,7 +215,7 @@ class Publisher:
         for crate in self.crates:
             topological_sorter.add(crate.name, *crate.dependencies)
 
-        self.publish_order: typing.List[str] = [*topological_sorter.static_order()]
+        self.publish_order: list[str] = [*topological_sorter.static_order()]
 
     def is_crate_already_published(self, crate_name: str) -> bool:
         """Checks if a given crate name is already published
