@@ -1,5 +1,5 @@
 use crate::indexes::{FunctionIndex, GlobalIndex};
-use crate::units::Pages;
+use crate::units::{Pages, PagesError};
 use std::borrow::ToOwned;
 use std::boxed::Box;
 use std::fmt;
@@ -679,16 +679,26 @@ pub struct MemoryType {
 
 impl MemoryType {
     /// Creates a new descriptor for a WebAssembly memory given the specified
-    /// limits of the memory.
-    pub fn new<IntoPages>(minimum: IntoPages, maximum: Option<IntoPages>, shared: bool) -> Self
+    /// limits of the memory, in [`Pages`] or as a number of pages such as a `u32`.
+    ///
+    /// # Errors
+    ///
+    /// If a limit is a number above [`crate::WASM_MAX_PAGES`]
+    /// ([`PagesError::PageCountOutOfRange`]). Limits in [`Pages`] are not checked.
+    pub fn new<IntoPages>(
+        minimum: IntoPages,
+        maximum: Option<IntoPages>,
+        shared: bool,
+    ) -> Result<Self, PagesError>
     where
-        IntoPages: Into<Pages>,
+        IntoPages: TryInto<Pages>,
+        PagesError: From<IntoPages::Error>,
     {
-        Self {
-            minimum: minimum.into(),
-            maximum: maximum.map(Into::into),
+        Ok(Self {
+            minimum: minimum.try_into()?,
+            maximum: maximum.map(TryInto::try_into).transpose()?,
             shared,
-        }
+        })
     }
 }
 

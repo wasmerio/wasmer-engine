@@ -167,7 +167,7 @@ mod tests {
             Pages::ONE,
             Some(Pages::try_from_pages(4).unwrap()),
             shared,
-        )
+        ).unwrap()
     }
 
     #[wasm_bindgen_test]

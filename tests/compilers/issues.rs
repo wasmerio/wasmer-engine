@@ -202,7 +202,8 @@ fn call_with_static_data_pointers(mut config: crate::Config) -> Result<()> {
             Pages::try_from_pages(1024)?,
             Some(Pages::try_from_pages(2048)?),
             false,
-        ),
+        )
+        .unwrap(),
     )?;
     env.as_mut(&mut store).memory = Some(memory.clone());
     let mut exports = Exports::new();
@@ -758,7 +759,10 @@ fn atomic_rmw_add_race(mut config: crate::Config) -> Result<()> {
 
     let mut store = config.store();
     let pages = Pages::try_from_pages(MEMORY_PAGES as u32)?;
-    let memory = Memory::new(&mut store, MemoryType::new(pages, Some(pages), true))?;
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(pages, Some(pages), true).unwrap(),
+    )?;
     let shared_memory = memory.as_shared(&store).context("memory is not shared")?;
 
     std::thread::scope(|s| {
@@ -1930,11 +1934,9 @@ fn static_memory_calls(enable_m0: bool) -> Result<()> {
 
     let tunables = BaseTunables::new();
     assert!(matches!(
-        tunables.memory_style(&MemoryType::new(
-            Pages::ONE,
-            Some(Pages::try_from_pages(2).unwrap()),
-            false,
-        )),
+        tunables.memory_style(
+            &MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(2).unwrap()), false,).unwrap()
+        ),
         MemoryStyle::Static
     ));
     let mut engine = EngineBuilder::new(config).engine();
@@ -2327,7 +2329,10 @@ fn indirect_call_runtime_m0_abi(mut config: crate::Config) -> Result<()> {
     "#,
     )?;
     let page = Pages::ONE;
-    let memory = Memory::new(&mut store, MemoryType::new(page, Some(page), false))?;
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(page, Some(page), false).unwrap(),
+    )?;
     memory.view(&store).write(0, &73_i32.to_le_bytes())?;
     let provider = Instance::new(
         &mut store,
@@ -2921,7 +2926,7 @@ fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Resu
     let mut store = config.store();
     let memory = Memory::new(
         &mut store,
-        MemoryType::new(Pages::try_from_pages(1)?, None, false),
+        MemoryType::new(Pages::try_from_pages(1)?, None, false).unwrap(),
     )?;
 
     let page_size = WASM_PAGE_SIZE as u64;

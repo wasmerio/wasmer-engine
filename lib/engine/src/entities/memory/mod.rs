@@ -56,7 +56,7 @@ impl Memory {
     /// # let mut store = Store::default();
     /// #
     /// let page = Pages::ONE;
-    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false))?;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false)?)?;
     /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(store: &mut impl AsStoreMut, ty: MemoryType) -> Result<Self, MemoryError> {
@@ -82,7 +82,7 @@ impl Memory {
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value};
     /// # let mut store = Store::default();
     /// #
-    /// let mt = MemoryType::new(Pages::ONE, None, false);
+    /// let mt = MemoryType::new(Pages::ONE, None, false)?;
     /// let m = Memory::new(&mut store, mt)?;
     ///
     /// assert_eq!(m.ty(&mut store), mt);
@@ -114,7 +114,7 @@ impl Memory {
     /// #
     /// let min = Pages::ONE;
     /// let max = Pages::try_from_pages(3)?;
-    /// let m = Memory::new(&mut store, MemoryType::new(min, Some(max), false))?;
+    /// let m = Memory::new(&mut store, MemoryType::new(min, Some(max), false)?)?;
     /// let p = m.grow(&mut store, Pages::try_from_pages(2)?)?;
     ///
     /// assert_eq!(p, min);
@@ -135,7 +135,7 @@ impl Memory {
     /// # let env = FunctionEnv::new(&mut store, ());
     /// #
     /// let page = Pages::ONE;
-    /// let m = Memory::new(&mut store, MemoryType::new(page, Some(page), false))?;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, Some(page), false)?)?;
     ///
     /// // This results in an error: `MemoryError::CouldNotGrow`.
     /// let s = m.grow(&mut store, page).unwrap();

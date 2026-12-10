@@ -1006,7 +1006,8 @@ mod tests {
     // maximum and grows in place, whatever its style.
     #[test]
     fn shared_memory_grows_in_place_up_to_its_maximum() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true).unwrap();
         let mut memory = VMSharedMemory::new(&ty, &dynamic()).unwrap();
         let before = base(&memory);
         assert_eq!(
@@ -1027,7 +1028,8 @@ mod tests {
     // grow beyond it, rather than move.
     #[test]
     fn shared_memory_never_moves_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false).unwrap();
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap().to_shared();
         let before = base(&memory);
         assert!(memory.grow(Pages::ONE).is_err());
@@ -1038,7 +1040,8 @@ mod tests {
     // An unshared memory may still move to grow.
     #[test]
     fn owned_memory_moves_to_grow_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false).unwrap();
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap();
         assert_eq!(
             memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),

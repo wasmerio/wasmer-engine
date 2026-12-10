@@ -118,11 +118,11 @@ fn wpmemorytype_to_type(ty: WPMemoryType) -> WasmResult<MemoryType> {
         let count = u32::try_from(count).map_err(|_| WasmError::ImplLimitExceeded)?;
         Pages::try_from_pages(count).map_err(|_| WasmError::ImplLimitExceeded)
     };
-    Ok(MemoryType::new(
-        pages(ty.initial)?,
-        ty.maximum.map(pages).transpose()?,
-        ty.shared,
-    ))
+    Ok(MemoryType {
+        minimum: pages(ty.initial)?,
+        maximum: ty.maximum.map(pages).transpose()?,
+        shared: ty.shared,
+    })
 }
 
 /// Parses the Import section of the wasm module.

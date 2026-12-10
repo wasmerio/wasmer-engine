@@ -313,7 +313,11 @@ mod tests {
                 });
                 let memory = Memory::new(
                     &mut raw,
-                    MemoryType::new(wasmer_api::Pages::ONE, None, false),
+                    MemoryType {
+                        minimum: wasmer_api::Pages::ONE,
+                        maximum: None,
+                        shared: false,
+                    },
                 )
                 .unwrap();
                 (module, function, memory)
@@ -399,7 +403,11 @@ mod tests {
             .with_mut(|mut raw| {
                 Memory::new(
                     &mut raw,
-                    MemoryType::new(wasmer_api::Pages::ONE, None, false),
+                    MemoryType {
+                        minimum: wasmer_api::Pages::ONE,
+                        maximum: None,
+                        shared: false,
+                    },
                 )
             })
             .unwrap()

@@ -72,7 +72,11 @@ pub fn shared_memory_type(minimum: u32, maximum: Option<u32>) -> Option<MemoryTy
     }
     let minimum = Pages::try_from_pages(minimum).ok()?;
     let maximum = Pages::try_from_pages(maximum).ok()?;
-    Some(MemoryType::new(minimum, Some(maximum), true))
+    Some(MemoryType {
+        minimum,
+        maximum: Some(maximum),
+        shared: true,
+    })
 }
 
 /// Copies `destination.len()` bytes of `memory` from `offset`.

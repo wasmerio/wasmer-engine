@@ -549,7 +549,7 @@ impl Module {
                             "memory" => {
                                 // The javascript API does not yet expose these properties so without
                                 // the type_hints we don't know what memory to import.
-                                let memory_type = MemoryType::new(Pages::ONE, None, false);
+                                let memory_type = MemoryType { minimum: Pages::ONE, maximum: None, shared: false };
                                 ExternType::Memory(memory_type)
                             }
                             "table" => {
@@ -662,7 +662,7 @@ impl Module {
                             ExternType::Global(global_type)
                         }
                         "memory" => {
-                            let memory_type = MemoryType::new(Pages::ONE, None, false);
+                            let memory_type = MemoryType { minimum: Pages::ONE, maximum: None, shared: false };
                             ExternType::Memory(memory_type)
                         }
                         "table" => {

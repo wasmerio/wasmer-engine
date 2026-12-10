@@ -143,6 +143,14 @@ pub enum PagesError {
     PageCountOutOfRange,
 }
 
+/// What converting [`Pages`] to itself cannot fail with: so whatever takes page counts that are
+/// checked takes ones that are not yet as well.
+impl From<std::convert::Infallible> for PagesError {
+    fn from(error: std::convert::Infallible) -> Self {
+        match error {}
+    }
+}
+
 impl TryFrom<Bytes> for Pages {
     type Error = PagesError;
 

@@ -18,8 +18,8 @@ fn called_through_foreign_frames<R>(f: impl FnOnce() -> R) -> R {
 /// the API exists for) and plain where it does not.
 fn growable_memory(store: &mut Store) -> Memory {
     let max = Pages::try_from_pages(4).unwrap();
-    let shared = MemoryType::new(Pages::ONE, Some(max), true);
-    let owned = MemoryType::new(Pages::ONE, Some(max), false);
+    let shared = MemoryType::new(Pages::ONE, Some(max), true).unwrap();
+    let owned = MemoryType::new(Pages::ONE, Some(max), false).unwrap();
     Memory::new(&mut *store, shared)
         .or_else(|_| Memory::new(&mut *store, owned))
         .expect("create memory")

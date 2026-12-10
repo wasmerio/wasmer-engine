@@ -610,9 +610,9 @@ fn memory_ty_round_trips_in_v8() -> Result<(), String> {
 
     let max = Pages::try_from_pages(2).map_err(|err| err.to_string())?;
     for memory_type in [
-        MemoryType::new(Pages::ONE, None, false),
-        MemoryType::new(Pages::ONE, Some(max), false),
-        MemoryType::new(Pages::ONE, Some(max), true),
+        MemoryType::new(Pages::ONE, None, false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), true).unwrap(),
     ] {
         let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
         assert_eq!(memory.ty(&store), memory_type);
@@ -626,7 +626,7 @@ fn memory_grow() -> Result<(), String> {
     let mut store = Store::default();
     let pages = |count| Pages::try_from_pages(count).map_err(|err| err.to_string());
     let min = pages(10)?;
-    let desc = MemoryType::new(min, Some(pages(16)?), false);
+    let desc = MemoryType::new(min, Some(pages(16)?), false).unwrap();
     let memory = Memory::new(&mut store, desc).map_err(|e| format!("{e:?}"))?;
     assert_eq!(memory.view(&store).size(), min);
 
@@ -648,7 +648,7 @@ fn memory_grow() -> Result<(), String> {
     // JS will never give BadMemory unless V8 is broken somehow
     #[cfg(feature = "sys")]
     {
-        let bad_desc = MemoryType::new(pages(15)?, Some(min), false);
+        let bad_desc = MemoryType::new(pages(15)?, Some(min), false).unwrap();
         let bad_result = Memory::new(&mut store, bad_desc);
         assert!(matches!(bad_result, Err(MemoryError::InvalidMemory { .. })));
     }

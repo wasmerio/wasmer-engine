@@ -67,7 +67,7 @@ impl Memory {
 
                 let mut allocated = None;
                 for maximum in smaller_shared_memory_maxima(ty.minimum, requested_maximum) {
-                    let candidate = MemoryType::new(ty.minimum, Some(maximum), true);
+                    let candidate = MemoryType { minimum: ty.minimum, maximum: Some(maximum), shared: true };
                     if let Ok(memory) = Self::js_memory_from_type(&candidate) {
                         tracing::debug!(
                             requested_maximum = requested_maximum.pages(),
@@ -273,7 +273,7 @@ pub trait JsSharedMemoryExt {
     /// # let mut store = Store::default();
     /// let min = Pages::ONE;
     /// let max = Pages::try_from_pages(2)?;
-    /// let memory = Memory::new(&mut store, MemoryType::new(min, Some(max), true))?;
+    /// let memory = Memory::new(&mut store, MemoryType::new(min, Some(max), true)?)?;
     /// let shared = memory.as_shared(&store).unwrap();
     ///
     /// // The same memory JavaScript sees: hand it to code that is not Wasmer's.

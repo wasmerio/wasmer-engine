@@ -60,9 +60,11 @@ pub unsafe extern "C" fn wasm_memorytype_new(
         Some(c_try!(Pages::try_from_pages(limits.max)))
     };
 
-    Some(Box::new(wasm_memorytype_t::new(MemoryType::new(
-        min_pages, max_pages, false,
-    ))))
+    Some(Box::new(wasm_memorytype_t::new(MemoryType {
+        minimum: min_pages,
+        maximum: max_pages,
+        shared: false,
+    })))
 }
 
 #[unsafe(no_mangle)]

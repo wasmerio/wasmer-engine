@@ -1389,7 +1389,11 @@ fn wasm_memorytype_new(mut env: FunctionEnvMut<WasmCapiEnv>, limits_ptr: i32) ->
     };
     insert(
         &mut env,
-        WasmObject::MemoryType(MemoryType::new(min, max, false)),
+        WasmObject::MemoryType(MemoryType {
+            minimum: min,
+            maximum: max,
+            shared: false,
+        }),
     )
 }
 
@@ -2978,7 +2982,7 @@ mod tests {
         let mut store = Store::default();
         let memory = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ZERO, Some(Pages::ONE), false),
+            MemoryType::new(Pages::ZERO, Some(Pages::ONE), false).unwrap(),
         )
         .expect("zero-page memory can be created");
         let table = Table::new(
@@ -3025,8 +3029,11 @@ mod tests {
     fn shared_memory_data_shadow_fails_closed() {
         let mut store = Store::default();
         let max = Pages::try_from_pages(2).unwrap();
-        let memory = Memory::new(&mut store, MemoryType::new(Pages::ONE, Some(max), true))
-            .expect("shared memory can be created");
+        let memory = Memory::new(
+            &mut store,
+            MemoryType::new(Pages::ONE, Some(max), true).unwrap(),
+        )
+        .expect("shared memory can be created");
         let func_env = FunctionEnv::new(&mut store, WasmCapiEnv::default());
         let memory_handle = func_env
             .as_mut(&mut store)
@@ -3048,7 +3055,7 @@ mod tests {
         let mut store = Store::default();
         let memory = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ONE, Some(Pages::ONE), false),
+            MemoryType::new(Pages::ONE, Some(Pages::ONE), false).unwrap(),
         )
         .expect("memory can be created");
         let func_env = FunctionEnv::new(
@@ -3067,7 +3074,7 @@ mod tests {
     #[test]
     fn memory_shadow_sync_preserves_registered_shadows() {
         let mut store = Store::default();
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::ONE), false);
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::ONE), false).unwrap();
         let guest_memory = Memory::new(&mut store, ty).expect("guest memory can be created");
         let memory = Memory::new(&mut store, ty).expect("memory can be created");
         guest_memory
@@ -3144,7 +3151,7 @@ mod tests {
         let mut store = Store::default();
         let memory = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ONE, Some(Pages::ONE), false),
+            MemoryType::new(Pages::ONE, Some(Pages::ONE), false).unwrap(),
         )
         .expect("memory can be created");
         let func_env = FunctionEnv::new(
@@ -3338,7 +3345,7 @@ mod tests {
         let mut store = Store::default();
         let memory = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ONE, Some(Pages::ONE), false),
+            MemoryType::new(Pages::ONE, Some(Pages::ONE), false).unwrap(),
         )
         .expect("memory can be created");
         let func_env = FunctionEnv::new(
@@ -3533,7 +3540,7 @@ mod shared_object_tests {
 
         let memory = Memory::new(
             &mut source_store,
-            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(2).unwrap()), true),
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(2).unwrap()), true).unwrap(),
         )
         .unwrap();
         let source_handle = insert(
@@ -3672,12 +3679,12 @@ mod shared_object_tests {
         let mut store = Store::default();
         let guest_memory = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ONE, Some(Pages::ONE), false),
+            MemoryType::new(Pages::ONE, Some(Pages::ONE), false).unwrap(),
         )
         .unwrap();
         let nested = Memory::new(
             &mut store,
-            MemoryType::new(Pages::ONE, Some(Pages::ONE), true),
+            MemoryType::new(Pages::ONE, Some(Pages::ONE), true).unwrap(),
         )
         .unwrap();
         let env = FunctionEnv::new(
