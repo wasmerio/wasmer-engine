@@ -1,6 +1,3 @@
-// Allow unused imports while developing
-#![allow(unused_imports, dead_code)]
-
 use crate::compiler::SinglepassCompiler;
 use std::{
     fs::File,
@@ -15,10 +12,7 @@ use wasmer_compiler::{
     ModuleMiddleware,
     misc::{CompiledKind, function_kind_to_filename, save_assembly_to_file},
 };
-use wasmer_types::{
-    Features,
-    target::{CpuFeature, Target},
-};
+use wasmer_types::{Features, target::Target};
 
 /// Callbacks to the different Cranelift compilation phases.
 #[derive(Debug, Clone)]

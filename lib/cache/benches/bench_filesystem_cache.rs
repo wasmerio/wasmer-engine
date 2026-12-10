@@ -1,7 +1,5 @@
-#![allow(unused_imports)]
 use criterion::{Criterion, criterion_group, criterion_main};
-use rand::distr::Alphanumeric;
-use rand::{Rng, RngExt, rng};
+use rand::RngExt;
 use tempfile::TempDir;
 use wasmer_cache::Cache;
 use wasmer_cache::{FileSystemCache, Hash};

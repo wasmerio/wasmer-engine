@@ -822,6 +822,8 @@ impl EmitterRiscv for Assembler {
         Ok(())
     }
 
+    // dynasm's RISC-V backend casts shift immediates to u32 internally.
+    #[allow(clippy::unnecessary_cast)]
     fn emit_sll(
         &mut self,
         sz: Size,
@@ -837,13 +839,13 @@ impl EmitterRiscv for Assembler {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SLL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; slli X(dst), X(src1), imm as _);
+                dynasm!(self ; slli X(dst), X(src1), imm as u32);
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SLL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; slli X(dst), X(src1), imm as _);
+                dynasm!(self ; slli X(dst), X(src1), imm);
             }
             (Size::S32, Location::GPR(src1), Location::GPR(src2), Location::GPR(dst)) => {
                 dynasm!(self ; sllw X(dst), X(src1), X(src2));
@@ -852,7 +854,7 @@ impl EmitterRiscv for Assembler {
                 if imm >= u32::BITS {
                     codegen_error!("singlepass SLL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; slliw X(dst), X(src1), imm as _);
+                dynasm!(self ; slliw X(dst), X(src1), imm);
             }
             _ => codegen_error!(
                 "singlepass can't emit SLL {:?} {:?} {:?} {:?}",
@@ -865,6 +867,8 @@ impl EmitterRiscv for Assembler {
         Ok(())
     }
 
+    // dynasm's RISC-V backend casts shift immediates to u32 internally.
+    #[allow(clippy::unnecessary_cast)]
     fn emit_srl(
         &mut self,
         sz: Size,
@@ -880,13 +884,13 @@ impl EmitterRiscv for Assembler {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SRL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srli X(dst), X(src1), imm as _);
+                dynasm!(self ; srli X(dst), X(src1), imm as u32);
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SRL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srli X(dst), X(src1), imm as _);
+                dynasm!(self ; srli X(dst), X(src1), imm);
             }
             (Size::S32, Location::GPR(src1), Location::GPR(src2), Location::GPR(dst)) => {
                 dynasm!(self ; srlw X(dst), X(src1), X(src2));
@@ -895,13 +899,13 @@ impl EmitterRiscv for Assembler {
                 if imm >= u32::BITS {
                     codegen_error!("singlepass SRL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srliw X(dst), X(src1), imm as _);
+                dynasm!(self ; srliw X(dst), X(src1), imm);
             }
             (Size::S32, Location::GPR(src1), Location::Imm64(imm), Location::GPR(dst)) => {
                 if imm >= u32::BITS as _ {
                     codegen_error!("singlepass SRL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srliw X(dst), X(src1), imm as _);
+                dynasm!(self ; srliw X(dst), X(src1), imm as u32);
             }
             (Size::S32, Location::Imm32(imm), Location::GPR(src2), Location::GPR(dst)) => {
                 self.emit_mov_imm(Location::GPR(dst), imm as i64)?;
@@ -918,6 +922,8 @@ impl EmitterRiscv for Assembler {
         Ok(())
     }
 
+    // dynasm's RISC-V backend casts shift immediates to u32 internally.
+    #[allow(clippy::unnecessary_cast)]
     fn emit_sra(
         &mut self,
         sz: Size,
@@ -933,13 +939,13 @@ impl EmitterRiscv for Assembler {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SRA with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srai X(dst), X(src1), imm as _);
+                dynasm!(self ; srai X(dst), X(src1), imm as u32);
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
                 if imm >= u64::BITS as _ {
                     codegen_error!("singlepass SRA with incompatible imm {}", imm);
                 }
-                dynasm!(self ; srai X(dst), X(src1), imm as _);
+                dynasm!(self ; srai X(dst), X(src1), imm);
             }
             (Size::S32, Location::GPR(src1), Location::GPR(src2), Location::GPR(dst)) => {
                 dynasm!(self ; sraw X(dst), X(src1), X(src2));
@@ -948,7 +954,7 @@ impl EmitterRiscv for Assembler {
                 if imm >= u32::BITS {
                     codegen_error!("singlepass SRA with incompatible imm {}", imm);
                 }
-                dynasm!(self ; sraiw X(dst), X(src1), imm as _);
+                dynasm!(self ; sraiw X(dst), X(src1), imm);
             }
             _ => codegen_error!(
                 "singlepass can't emit SRA {:?} {:?} {:?} {:?}",

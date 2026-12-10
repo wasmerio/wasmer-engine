@@ -59,6 +59,7 @@ pub trait FunctionBinaryReader<'a> {
 /// yet translated, and data initializers have not yet been copied out of the
 /// original buffer.
 /// The function bodies will be translated by a specific compiler backend.
+#[derive(Default)]
 pub struct ModuleEnvironment<'data> {
     /// ModuleInfo information.
     pub module: ModuleInfo,

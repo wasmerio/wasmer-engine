@@ -7,7 +7,7 @@
 
 #![deny(missing_docs, trivial_numeric_casts, unused_extern_crates)]
 #![warn(unused_import_braces)]
-#![allow(clippy::new_without_default, clippy::upper_case_acronyms)]
+#![allow(clippy::upper_case_acronyms)]
 #![warn(
     clippy::float_arithmetic,
     clippy::mut_mut,

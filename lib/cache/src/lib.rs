@@ -3,7 +3,6 @@
 
 #![deny(missing_docs, trivial_numeric_casts, unused_extern_crates)]
 #![warn(unused_import_braces)]
-#![allow(clippy::new_without_default)]
 #![warn(
     clippy::float_arithmetic,
     clippy::mut_mut,

@@ -1293,7 +1293,7 @@ impl MachineRiscv {
         let mut temps = vec![];
 
         let imm = match sz {
-            Size::S32 | Size::S64 => Location::Imm32(sz.bits() as u32),
+            Size::S32 | Size::S64 => Location::Imm32(sz.bits()),
             _ => codegen_error!("singlepass emit_ror unreachable"),
         };
         let imm = self.location_to_reg(sz, imm, &mut temps, ImmType::None, false, None)?;

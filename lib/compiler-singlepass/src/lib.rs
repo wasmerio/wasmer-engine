@@ -8,7 +8,6 @@
 //! Compared to Cranelift and LLVM, Singlepass compiles much faster but has worse
 //! runtime performance.
 
-#![allow(clippy::unnecessary_cast)]
 #![cfg_attr(docsrs, feature(doc_cfg))]
 
 #[cfg(target_os = "windows")]

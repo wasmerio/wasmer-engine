@@ -719,7 +719,7 @@ fn atomic_cmpxchg(mut config: crate::Config) -> Result<()> {
     let f: TypedFunction<(i32, i32, i32), i32> =
         instance.exports.get_typed_function(&store, "f")?;
 
-    assert_eq!(f.call(&mut store, 0, 0, 7)?, 0_42);
+    assert_eq!(f.call(&mut store, 0, 0, 7)?, 42);
     assert_eq!(f.call(&mut store, 0, 0, 9)?, 7_042);
     assert_eq!(f.call(&mut store, 0, 7, 11)?, 7_042);
     assert_eq!(f.call(&mut store, 0, 11, 0)?, 11_042);
