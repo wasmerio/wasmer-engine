@@ -434,6 +434,15 @@ pub enum TableError {
         /// The number of elements to grow it by.
         delta: u32,
     },
+    /// The element at `index` is null, where a function was asked for.
+    #[error("the table element at index {index} is null")]
+    NullElement {
+        /// The index of the element.
+        index: u32,
+    },
+    /// The function in the table is not of the type it was asked as.
+    #[error(transparent)]
+    FunctionType(#[from] FunctionTypeError),
     /// The backend of the store does not have this operation, or no table of
     /// this value.
     #[error("{0}")]
@@ -466,6 +475,58 @@ pub struct FunctionTypeError {
 
 impl From<FunctionTypeError> for RuntimeError {
     fn from(error: FunctionTypeError) -> Self {
+        Self::user(Box::new(error))
+    }
+}
+
+/// An error creating a [`Tag`](crate::Tag).
+///
+/// It converts into a [`RuntimeError`], which a host function can return it
+/// as, and which gives it back with [`RuntimeError::downcast_ref`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum TagError {
+    /// The backend of the store has no tag of these parameters.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Another error of the backend of the store.
+    #[error("{0}")]
+    Generic(String),
+}
+
+impl From<TagError> for RuntimeError {
+    fn from(error: TagError) -> Self {
+        Self::user(Box::new(error))
+    }
+}
+
+/// An error creating an [`Exception`](crate::Exception).
+///
+/// It converts into a [`RuntimeError`], which a host function can return it
+/// as, and which gives it back with [`RuntimeError::downcast_ref`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum ExceptionError {
+    /// The tag or a value of the payload is of another
+    /// [`Store`](crate::Store).
+    #[error("cross-`Store` values are not supported")]
+    DifferentStores,
+    /// The payload does not have one value of the type of each parameter of
+    /// the tag.
+    #[error("the tag takes values of types {expected:?}, but the payload has types {found:?}")]
+    PayloadMismatch {
+        /// The types of the parameters of the tag.
+        expected: Vec<Type>,
+        /// The types of the values of the payload.
+        found: Vec<Type>,
+    },
+    /// The backend of the store has no exceptions, or none of this payload.
+    #[error("{0}")]
+    Unsupported(String),
+}
+
+impl From<ExceptionError> for RuntimeError {
+    fn from(error: ExceptionError) -> Self {
         Self::user(Box::new(error))
     }
 }

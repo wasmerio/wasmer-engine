@@ -4,7 +4,7 @@ use crate::{
     backend::sys::entities::engine::NativeEngineExt,
     entities::store::{AsStoreMut, AsStoreRef},
     entities::table::{range_end, typed_element},
-    error::{RuntimeError, TableError},
+    error::TableError,
     vm::{VMExtern, VMExternTable},
 };
 use wasmer_types::TableType;
@@ -145,13 +145,13 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
     {
         let element = self.get(store, index);
-        typed_element(store, index, element)
+        typed_element(store, self.ty(store), self.size(store), index, element)
     }
 
     pub(crate) fn set(

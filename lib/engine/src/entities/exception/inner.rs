@@ -1,7 +1,7 @@
 #[cfg(feature = "sys")]
 use crate::BackendTag;
 use crate::vm::VMExceptionRef;
-use crate::{AsStoreMut, AsStoreRef, RuntimeError, Tag, Value, macros::backend::gen_rt_ty};
+use crate::{AsStoreMut, AsStoreRef, ExceptionError, Tag, Value, macros::backend::gen_rt_ty};
 
 // The exception of each backend, behind [`crate::Exception`].
 gen_rt_ty! {
@@ -24,19 +24,18 @@ impl BackendException {
         store: &mut impl AsStoreMut,
         tag: &Tag,
         payload: &[Value],
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, ExceptionError> {
         match &store.as_store_mut().inner.store {
             #[cfg(feature = "sys")]
             crate::BackendStore::Sys(_) => {
+                // A tag of another backend is one of another store.
                 let BackendTag::Sys(tag) = &tag.0 else {
-                    return Err(RuntimeError::new(
-                        "the tag of an exception must come from the same backend as its store",
-                    ));
+                    return Err(ExceptionError::DifferentStores);
                 };
                 crate::backend::sys::exception::Exception::new(store, tag, payload).map(Self::Sys)
             }
-            _ => Err(RuntimeError::new(
-                "exceptions are only supported by the `sys` backend",
+            _ => Err(ExceptionError::Unsupported(
+                "exceptions are only supported by the `sys` backend".to_owned(),
             )),
         }
     }

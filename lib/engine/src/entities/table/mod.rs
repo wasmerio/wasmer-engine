@@ -5,7 +5,7 @@ pub(crate) use inner::*;
 
 use crate::{
     AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, TypedFunction, Value, WasmTypeList,
-    error::{RuntimeError, TableError},
+    error::TableError,
     vm::{VMExtern, VMExternTable},
 };
 
@@ -50,13 +50,16 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// Returns an error if `index` is out of bounds, if the element is null,
-    /// if the table does not hold functions, and if the signature of the
-    /// function is not the one `Args` and `Rets` give, as
+    /// Returns [`TableError::OutOfBounds`] if `index` is out of bounds,
+    /// [`TableError::NullElement`] if the element is null,
+    /// [`TableError::TypeMismatch`] if the table does not hold functions, and
+    /// [`TableError::FunctionType`] if the signature of the function is not
+    /// the one `Args` and `Rets` give, as
     /// [`Function::typed`](crate::Function::typed) does.
     ///
-    /// On the `js` backend it is also an error if Wasmer does not know the
-    /// signature of the function. JavaScript does not tell the signature of a
+    /// On the `js` backend it is also an error, [`TableError::Unsupported`],
+    /// if Wasmer does not know the signature of the function. JavaScript does
+    /// not tell the signature of a
     /// WebAssembly function, so Wasmer only knows it for an export of an
     /// instance and, with the `wasm-types-polyfill` feature, for a function
     /// that an active element segment put in the table: not for one that a
@@ -93,7 +96,7 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,

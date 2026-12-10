@@ -2,8 +2,7 @@
 use wasmer_types::{TableType, StoreId};
 
 use crate::{
-    AsStoreMut, AsStoreRef, BackendTable, RuntimeError, TableError, TypedFunction, Value,
-    WasmTypeList,
+    AsStoreMut, AsStoreRef, BackendTable, TableError, TypedFunction, Value, WasmTypeList,
     entities::table::{range_end, typed_element},
     v8::{
         bindings::{self, *},
@@ -127,13 +126,13 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
     {
         let element = self.get(store, index);
-        typed_element(store, index, element)
+        typed_element(store, self.ty(store), self.size(store), index, element)
     }
 
     pub fn set(

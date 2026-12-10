@@ -1,8 +1,8 @@
-use wasmer_types::TableType;
+use wasmer_types::{TableType, Type};
 
 use crate::{
     AsStoreMut, AsStoreRef, TypedFunction, Value, WasmTypeList,
-    error::{RuntimeError, TableError},
+    error::TableError,
     macros::backend::{gen_rt_ty, match_rt},
     store::BackendStore,
     vm::{VMExtern, VMExternTable},
@@ -22,27 +22,33 @@ gen_rt_ty! {
     pub BackendTable(entities::table::Table);
 }
 
-/// The typed form of `element`, which a table gave for `index`: what every
+/// The typed form of `element`, which `table` gave for `index`: what every
 /// backend's `get_typed_function` ends with. The signature is checked by
 /// [`crate::Function::typed`].
 pub(crate) fn typed_element<Args, Rets>(
     store: &impl AsStoreRef,
+    table: TableType,
+    size: u32,
     index: u32,
     element: Option<Value>,
-) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+) -> Result<TypedFunction<Args, Rets>, TableError>
 where
     Args: WasmTypeList,
     Rets: WasmTypeList,
 {
     match element {
-        Some(Value::FuncRef(Some(function))) => function.typed(store).map_err(Into::into),
-        Some(Value::FuncRef(None)) => Err(RuntimeError::new(format!(
-            "the table element at index {index} is null"
-        ))),
-        Some(_) => Err(RuntimeError::new("the table does not hold functions")),
-        None => Err(RuntimeError::new(format!(
-            "the table index {index} is out of bounds"
-        ))),
+        Some(Value::FuncRef(Some(function))) => Ok(function.typed(store)?),
+        Some(Value::FuncRef(None)) => Err(TableError::NullElement { index }),
+        // The table does not hold functions.
+        Some(_) => Err(TableError::TypeMismatch {
+            expected: table.ty,
+            found: Type::FuncRef,
+        }),
+        None => Err(TableError::OutOfBounds {
+            index,
+            len: 1,
+            size,
+        }),
     }
 }
 
@@ -107,7 +113,7 @@ impl BackendTable {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,

@@ -2,7 +2,7 @@
 use wasmer_types::{TagType, Type, StoreId};
 
 use crate::{
-    AsStoreMut, AsStoreRef, RuntimeError,
+    AsStoreMut, AsStoreRef, TagError,
     v8::{
         bindings::*,
         utils::convert::{IntoCApiType, IntoWasmerType},
@@ -28,7 +28,7 @@ impl Tag {
     pub fn new<P: Into<Box<[Type]>>>(
         store: &mut impl AsStoreMut,
         params: P,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TagError> {
         check_isolate(store);
         let store_mut = store.as_store_mut();
         let v8_store = store_mut.inner.store.as_v8();
@@ -50,12 +50,14 @@ impl Tag {
 
         let tag_type = unsafe { wasm_tagtype_new(&mut params) };
         if tag_type.is_null() {
-            return Err(RuntimeError::new("v8 could not make the type of the tag"));
+            return Err(TagError::Generic(
+                "v8 could not make the type of the tag".to_owned(),
+            ));
         }
 
         let handle = unsafe { wasm_tag_new(v8_store.inner, tag_type) };
         if handle.is_null() {
-            return Err(RuntimeError::new("v8 could not make the tag"));
+            return Err(TagError::Generic("v8 could not make the tag".to_owned()));
         }
 
         Ok(Self {

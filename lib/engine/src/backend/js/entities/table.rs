@@ -140,7 +140,7 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
@@ -149,11 +149,11 @@ impl Table {
         if let Some(Value::FuncRef(Some(function))) = &element
             && !has_known_signature(function)
         {
-            return Err(RuntimeError::new(format!(
+            return Err(TableError::Unsupported(format!(
                 "the signature of the function at table index {index} is unknown"
             )));
         }
-        typed_element(store, index, element)
+        typed_element(store, self.ty(store), self.size(store), index, element)
     }
 
     pub fn set(

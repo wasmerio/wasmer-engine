@@ -286,18 +286,17 @@ fn table_get() -> Result<(), String> {
     Ok(())
 }
 
-/// The message of the error `result` is.
-fn error_message<T>(result: Result<T, RuntimeError>) -> String {
-    result.err().expect("an error").message()
+/// The error `result` is.
+fn table_error<T>(result: Result<T, TableError>) -> TableError {
+    result.err().expect("an error")
 }
 
 /// The signature mismatch `result` is refused for.
-fn type_mismatch<T>(result: Result<T, RuntimeError>) -> FunctionTypeError {
-    let error = result.err().expect("an error");
-    error
-        .downcast_ref::<FunctionTypeError>()
-        .unwrap_or_else(|| panic!("not a signature mismatch: {error}"))
-        .clone()
+fn type_mismatch<T>(result: Result<T, TableError>) -> FunctionTypeError {
+    match table_error(result) {
+        TableError::FunctionType(error) => error,
+        error => panic!("not a signature mismatch: {error}"),
+    }
 }
 
 #[engine_test]
@@ -346,14 +345,29 @@ fn table_get_typed_function() -> Result<(), String> {
     assert_eq!(both.found, nullary_ty);
     let message = both.to_string();
     assert!(message.contains("[I32] -> [I32]"), "{message}");
+    // The table gives the mismatch its own message.
+    assert_eq!(TableError::from(both).to_string(), message);
 
     // A null element, and indices past the end of the table.
-    let null = error_message(table.get_typed_function::<(), ()>(&mut store, 2));
-    assert!(null.contains("is null"), "{null}");
+    let null = table_error(table.get_typed_function::<(), ()>(&mut store, 2));
+    assert_eq!(null, TableError::NullElement { index: 2 });
     for index in [3, u32::MAX] {
-        let outside = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(outside.contains("out of bounds"), "{outside}");
+        let outside = table_error(table.get_typed_function::<(), ()>(&mut store, index));
+        let size = 3;
+        assert_eq!(
+            outside,
+            TableError::OutOfBounds {
+                index,
+                len: 1,
+                size
+            }
+        );
     }
+
+    // A host function can return the error as a `RuntimeError`, which still
+    // tells what it is.
+    let error = RuntimeError::from(null.clone());
+    assert_eq!(error.downcast_ref::<TableError>(), Some(&null));
 
     Ok(())
 }
@@ -368,8 +382,10 @@ fn table_get_typed_function_needs_a_table_of_functions() -> Result<(), String> {
     let ty = TableType::new(Type::ExternRef, 1, None);
     let table = Table::new(&mut store, ty, Value::ExternRef(None)).map_err(|e| format!("{e:?}"))?;
 
-    let message = error_message(table.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("does not hold functions"), "{message}");
+    let error = table_error(table.get_typed_function::<(), ()>(&mut store, 0));
+    let expected = Type::ExternRef;
+    let found = Type::FuncRef;
+    assert_eq!(error, TableError::TypeMismatch { expected, found });
 
     Ok(())
 }
@@ -398,13 +414,18 @@ fn js_table_get_typed_function_does_not_guess_a_signature() {
     let store_late = instance.exports.get_function("store_late").unwrap();
     store_late.call(&mut store, &[]).unwrap();
 
-    let unknown = "is unknown";
+    let is_unknown = |error: TableError| {
+        let unknown = matches!(&error, TableError::Unsupported(m) if m.contains("is unknown"));
+        assert!(unknown, "{error:?}");
+    };
     for index in [2, 3] {
         // Not even with the signature the function has.
-        let message = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
-        let message = error_message(table.get_typed_function::<i32, i32>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
+        is_unknown(table_error(
+            table.get_typed_function::<(), ()>(&mut store, index),
+        ));
+        is_unknown(table_error(
+            table.get_typed_function::<i32, i32>(&mut store, index),
+        ));
 
         // `get` gives the function as a `() -> ()` one, whatever it is, which
         // `typed` then takes its word for...
@@ -414,8 +435,9 @@ fn js_table_get_typed_function_does_not_guess_a_signature() {
         assert_eq!(guessed.ty(&store), FunctionType::new([], []));
         assert!(guessed.typed::<(), ()>(&store).is_ok());
         // ... and that guess does not become the signature of the function.
-        let message = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
+        is_unknown(table_error(
+            table.get_typed_function::<(), ()>(&mut store, index),
+        ));
     }
 
     // A function known to be a `() -> ()` one is told from those.
@@ -440,15 +462,17 @@ fn js_table_get_typed_function_gives_no_plain_javascript_function() {
     let functions = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap();
     let js_functions: js_sys::WebAssembly::Table = functions.as_jsvalue(&store).unchecked_into();
     assert!(js_functions.set(0, &plain).is_err());
-    let message = error_message(functions.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("is null"), "{message}");
+    let error = table_error(functions.get_typed_function::<(), ()>(&mut store, 0));
+    assert_eq!(error, TableError::NullElement { index: 0 });
 
     let ty = TableType::new(Type::ExternRef, 1, None);
     let references = Table::new(&mut store, ty, Value::ExternRef(None)).unwrap();
     let js_references: js_sys::WebAssembly::Table = references.as_jsvalue(&store).unchecked_into();
     js_references.set_raw(0, &plain).unwrap();
-    let message = error_message(references.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("does not hold functions"), "{message}");
+    let error = table_error(references.get_typed_function::<(), ()>(&mut store, 0));
+    let expected = Type::ExternRef;
+    let found = Type::FuncRef;
+    assert_eq!(error, TableError::TypeMismatch { expected, found });
 }
 
 #[engine_test]
@@ -1070,27 +1094,54 @@ fn exception_new_checks_its_arguments() -> Result<(), String> {
         let exception = Exception::new(&mut store, &tag, &[Value::I32(1)]);
         assert_eq!(exception.unwrap().payload(&mut store), vec![Value::I32(1)]);
 
-        // The payload must have one value of each parameter's type.
-        assert!(Exception::new(&mut store, &tag, &[]).is_err());
-        assert!(Exception::new(&mut store, &tag, &[Value::I32(1), Value::I32(2)]).is_err());
-        assert!(Exception::new(&mut store, &tag, &[Value::I64(1)]).is_err());
+        // The payload must have one value of each parameter's type: the
+        // error tells the types of both.
+        let payloads: [&[Value]; 3] = [&[], &[Value::I32(1), Value::I32(2)], &[Value::I64(1)]];
+        for payload in payloads {
+            let mismatch = ExceptionError::PayloadMismatch {
+                expected: vec![Type::I32],
+                found: payload.iter().map(Value::ty).collect(),
+            };
+            let error = Exception::new(&mut store, &tag, payload).unwrap_err();
+            assert_eq!(error, mismatch);
+        }
 
         // The tag and the references of the payload must be of the store.
         let mut other = Store::default();
         let foreign_tag = Tag::new(&mut other, [Type::I32]).unwrap();
-        assert!(Exception::new(&mut store, &foreign_tag, &[Value::I32(1)]).is_err());
+        assert_eq!(
+            Exception::new(&mut store, &foreign_tag, &[Value::I32(1)]).unwrap_err(),
+            ExceptionError::DifferentStores
+        );
         let ref_tag = Tag::new(&mut store, [Type::ExternRef]).unwrap();
         let foreign = Value::ExternRef(Some(ExternRef::new(&mut other, 0u32)));
-        assert!(Exception::new(&mut store, &ref_tag, &[foreign]).is_err());
+        assert_eq!(
+            Exception::new(&mut store, &ref_tag, &[foreign]).unwrap_err(),
+            ExceptionError::DifferentStores
+        );
+
+        // A host function can return the error as a `RuntimeError`, which
+        // still tells what it is.
+        let error = Exception::new(&mut store, &tag, &[]).unwrap_err();
+        let runtime_error = RuntimeError::from(error.clone());
+        assert_eq!(runtime_error.downcast_ref::<ExceptionError>(), Some(&error));
     }
 
     // Only `sys` has exceptions: other default stores refuse them.
     #[cfg(not(all(feature = "sys", not(feature = "v8-default"))))]
-    assert!(Exception::new(&mut store, &tag, &[Value::I32(1)]).is_err());
+    assert!(matches!(
+        Exception::new(&mut store, &tag, &[Value::I32(1)]),
+        Err(ExceptionError::Unsupported(_))
+    ));
 
     // `js` has tags of numbers only.
     #[cfg(feature = "js")]
-    assert!(Tag::new(&mut store, [Type::ExternRef]).is_err());
+    {
+        let error = Tag::new(&mut store, [Type::ExternRef]).unwrap_err();
+        assert!(matches!(error, TagError::Unsupported(_)), "{error:?}");
+        let runtime_error = RuntimeError::from(error.clone());
+        assert_eq!(runtime_error.downcast_ref::<TagError>(), Some(&error));
+    }
 
     Ok(())
 }
@@ -1118,7 +1169,10 @@ fn dynamic_functions_are_refused_as_funcrefs() -> anyhow::Result<()> {
         assert!(global.set(&mut store, funcref(&dynamic)).is_err());
 
         let tag = Tag::new(&mut store, [Type::FuncRef])?;
-        assert!(Exception::new(&mut store, &tag, &[funcref(&dynamic)]).is_err());
+        assert!(matches!(
+            Exception::new(&mut store, &tag, &[funcref(&dynamic)]),
+            Err(ExceptionError::Unsupported(_))
+        ));
 
         let module = Module::new(
             &store,
