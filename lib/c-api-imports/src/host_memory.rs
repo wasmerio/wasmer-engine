@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, Pages, SharedMemory};
+use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, SharedMemory};
 
 /// What [`wait`] returns when it was woken by a notify.
 pub const WAIT_OK: i32 = 0;
@@ -70,9 +70,7 @@ pub fn shared_memory_type(minimum: u32, maximum: Option<u32>) -> Option<MemoryTy
     if minimum > maximum {
         return None;
     }
-    let minimum = Pages::try_from_pages(minimum).ok()?;
-    let maximum = Pages::try_from_pages(maximum).ok()?;
-    Some(MemoryType::new(minimum, Some(maximum), true))
+    MemoryType::new(minimum, Some(maximum), true).ok()
 }
 
 /// Copies `destination.len()` bytes of `memory` from `offset`.

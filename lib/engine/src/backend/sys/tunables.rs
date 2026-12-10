@@ -23,7 +23,7 @@ mod tests {
 
         // No maximum: treat as wasm32 maximum, so static.
         let minimum = Pages::try_from_pages(3).unwrap();
-        let requested = MemoryType::new(minimum, None, true);
+        let requested = MemoryType::new(minimum, None, true).unwrap();
         let style = tunables.memory_style(&requested);
         match style {
             MemoryStyle::Static => {}
@@ -31,7 +31,7 @@ mod tests {
         }
 
         // Largest valid maximum.
-        let requested = MemoryType::new(minimum, Some(Pages::max_value()), true);
+        let requested = MemoryType::new(minimum, Some(Pages::max_value()), true).unwrap();
         let style = tunables.memory_style(&requested);
         match style {
             MemoryStyle::Static => {}
@@ -39,7 +39,7 @@ mod tests {
         }
 
         // Small maximum
-        let requested = MemoryType::new(minimum, Some(Pages::try_from_pages(16).unwrap()), true);
+        let requested = MemoryType::new(minimum, Some(Pages::try_from_pages(16).unwrap()), true).unwrap();
         let style = tunables.memory_style(&requested);
         match style {
             MemoryStyle::Static => {}
@@ -150,7 +150,7 @@ mod tests {
             .collect();
         assert_eq!(memories.len(), 1);
         let first_memory = memories.pop().unwrap();
-        assert_eq!(first_memory.ty(&store).maximum, None);
+        assert_eq!(first_memory.ty(&store).maximum(), None);
         let view = first_memory.view(&store);
         let x = unsafe { view.data_unchecked_mut() }[0];
         assert_eq!(x, 0);

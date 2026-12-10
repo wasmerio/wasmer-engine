@@ -10,9 +10,9 @@ pub(crate) struct WasmMemoryType {
 impl WasmMemoryType {
     pub(crate) fn new(memory_type: MemoryType) -> Self {
         let limits = wasm_limits_t {
-            min: memory_type.minimum.pages(),
+            min: memory_type.minimum().pages(),
             max: memory_type
-                .maximum
+                .maximum()
                 .map_or(LIMITS_MAX_SENTINEL, Pages::pages),
         };
 
@@ -60,9 +60,8 @@ pub unsafe extern "C" fn wasm_memorytype_new(
         Some(c_try!(Pages::try_from_pages(limits.max)))
     };
 
-    Some(Box::new(wasm_memorytype_t::new(MemoryType::new(
-        min_pages, max_pages, false,
-    ))))
+    let Ok(memory_type) = MemoryType::new(min_pages, max_pages, false);
+    Some(Box::new(wasm_memorytype_t::new(memory_type)))
 }
 
 #[unsafe(no_mangle)]

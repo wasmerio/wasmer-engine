@@ -26,7 +26,11 @@ const SMALL: [usize; 5] = [8, 24, 64, 256, 4096];
 fn memory_view(c: &mut Criterion) {
     let mut store = Store::default();
     let pages = Pages::try_from_pages(PAGES).unwrap();
-    let memory = Memory::new(&mut store, MemoryType::new(pages, Some(pages), true)).unwrap();
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(pages, Some(pages), true).unwrap(),
+    )
+    .unwrap();
     let view = memory.view(&store);
     let size = view.data_size() as usize;
     // Start frames a page past each other, at an unaligned offset.

@@ -223,33 +223,24 @@ impl IntoWasmerExternType for *const wasm_externtype_t {
                     let tabletype = wasm_externtype_as_tabletype_const(self);
                     let valtype = wasm_tabletype_element(tabletype);
                     let limits = *wasm_tabletype_limits(tabletype);
-                    ExternType::Table(wasmer_types::TableType {
-                        ty: valtype.into_wt(),
-                        minimum: limits.min,
-                        maximum: if limits.max == 0 || limits.max == u32::MAX {
+                    ExternType::Table(wasmer_types::TableType::new(valtype.into_wt(), limits.min, if limits.max == 0 || limits.max == u32::MAX {
                             None
                         } else {
                             Some(limits.max)
-                        },
-                        readonly: false,
-                    })
+                        }))
                 }
                 bindings::wasm_externkind_enum_WASM_EXTERN_MEMORY => {
                     let memorytype = wasm_externtype_as_memorytype_const(self);
                     let limits = *wasm_memorytype_limits(memorytype);
-                    ExternType::Memory(wasmer_types::MemoryType {
-                        minimum: wasmer_types::Pages::try_from_pages(limits.min)
+                    let maximum = if limits.max == 0 || limits.max == u32::MAX {
+                        None
+                    } else {
+                        Some(limits.max)
+                    };
+                    ExternType::Memory(
+                        wasmer_types::MemoryType::new(limits.min, maximum, limits.shared)
                             .map_err(|err| err.to_string())?,
-                        maximum: if limits.max == 0 || limits.max == u32::MAX {
-                            None
-                        } else {
-                            Some(
-                                wasmer_types::Pages::try_from_pages(limits.max)
-                                    .map_err(|err| err.to_string())?,
-                            )
-                        },
-                        shared: limits.shared,
-                    })
+                    )
                 }
                 bindings::wasm_externkind_enum_WASM_EXTERN_TAG => {
                     let tagtype = wasm_externtype_as_tagtype_const(self);

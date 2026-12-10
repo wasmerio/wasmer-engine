@@ -17,6 +17,8 @@ mod metering;
 mod middlewares;
 mod multi_value_imports;
 mod progress;
+#[cfg(feature = "llvm")]
+mod readonly_table;
 mod serialize;
 mod shared_memory;
 mod traps;

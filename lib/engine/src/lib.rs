@@ -157,7 +157,7 @@
 //! # use wasmer_engine::{imports, Function, FunctionEnv, FunctionEnvMut, Memory, MemoryType, Store, Imports};
 //! # fn imports_example(mut store: &mut Store) -> anyhow::Result<Imports> {
 //! let page = wasmer_engine::Pages::ONE;
-//! let memory = Memory::new(&mut store, MemoryType::new(page, None, false))?;
+//! let memory = Memory::new(&mut store, MemoryType::new(page, None, false)?)?;
 //! Ok(imports! {
 //!     "env" => {
 //!          "my_function" => Function::new_typed(&mut store, || println!("Hello")),

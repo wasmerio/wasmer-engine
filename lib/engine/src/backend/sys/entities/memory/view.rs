@@ -94,7 +94,7 @@ impl<'a> MemoryView<'a> {
     /// # let mut store = Store::default();
     /// #
     /// let page = Pages::ONE;
-    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false))?;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false)?)?;
     ///
     /// assert_eq!(m.view(&mut store).size(), page);
     /// # Ok::<(), Box<dyn std::error::Error>>(())

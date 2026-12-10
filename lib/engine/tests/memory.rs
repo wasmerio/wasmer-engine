@@ -20,6 +20,7 @@ fn memory_type(minimum: u32, maximum: u32, shared: bool) -> MemoryType {
         Some(Pages::try_from_pages(maximum).unwrap()),
         shared,
     )
+    .unwrap()
 }
 
 #[test]
@@ -339,7 +340,7 @@ fn test_wasm_slice_read_to_bytes_copies_every_element() {
     let mut store = Store::default();
     let mem = Memory::new(
         &mut store,
-        MemoryType::new(Pages::try_from_pages(2).unwrap(), None, false),
+        MemoryType::new(Pages::try_from_pages(2).unwrap(), None, false).unwrap(),
     )
     .unwrap();
     let view = mem.view(&store);
@@ -569,4 +570,60 @@ fn js_shared_memory_gives_its_local_js_memory() {
         &js_memory,
         &attached.as_jsvalue(&other_store)
     ));
+}
+
+/// A memory grows by `Pages`, by a number of pages, and by anything that converts into `Pages`,
+/// and refuses a number that is not a page count.
+#[engine_test]
+fn test_memory_grows_by_a_number_of_pages() -> Result<(), String> {
+    fn grow_by<P: Into<Pages>>(
+        memory: &Memory,
+        store: &mut Store,
+        delta: P,
+    ) -> Result<Pages, wasmer_engine::MemoryError> {
+        memory.grow(store, delta.into())
+    }
+    let mut store = Store::default();
+    let memory = Memory::new(&mut store, memory_type(1, 10, false)).unwrap();
+    assert_eq!(memory.grow(&mut store, 1u32).unwrap().pages(), 1);
+    assert_eq!(memory.grow(&mut store, Pages::ONE).unwrap().pages(), 2);
+    assert_eq!(grow_by(&memory, &mut store, Pages::ONE).unwrap().pages(), 3);
+    assert_eq!(memory.grow(&mut store, 0u32).unwrap().pages(), 4);
+    assert_eq!(
+        memory.grow(&mut store, wasmer_engine::WASM_MAX_PAGES + 1),
+        Err(wasmer_engine::MemoryError::InvalidPages(
+            wasmer_engine::PagesError::PageCountOutOfRange
+        ))
+    );
+    assert_eq!(memory.view(&store).size().pages(), 4);
+    Ok(())
+}
+
+/// A memory type takes its limits in `Pages`, as numbers of pages, and from anything that
+/// converts into `Pages`, and refuses a number that is not a page count.
+#[engine_test]
+fn test_memory_type_takes_numbers_of_pages() -> Result<(), String> {
+    fn of<P: Into<Pages>>(minimum: P, maximum: P) -> MemoryType {
+        MemoryType::new(minimum.into(), Some(maximum.into()), false).unwrap()
+    }
+    let numbers = MemoryType::new(1, Some(10), false).unwrap();
+    assert_eq!(numbers.minimum().pages(), 1);
+    assert_eq!(numbers.maximum().map(Pages::pages), Some(10));
+    assert_eq!(
+        MemoryType::new(Pages::ONE, None, true).unwrap().minimum(),
+        Pages::ONE
+    );
+    assert_eq!(of(Pages::ONE, Pages::try_from(10).unwrap()), numbers);
+    for (minimum, maximum) in [
+        (wasmer_engine::WASM_MAX_PAGES + 1, None),
+        (1, Some(wasmer_engine::WASM_MAX_PAGES + 1)),
+    ] {
+        assert_eq!(
+            MemoryType::new(minimum, maximum, false),
+            Err(wasmer_engine::PagesError::PageCountOutOfRange)
+        );
+    }
+    let mut store = Store::default();
+    Memory::new(&mut store, MemoryType::new(1u32, None, false).unwrap()).unwrap();
+    Ok(())
 }

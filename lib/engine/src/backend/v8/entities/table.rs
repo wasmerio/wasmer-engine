@@ -27,11 +27,11 @@ unsafe impl Sync for Table {}
 
 impl Table {
     pub(crate) fn type_to_v8(ty: TableType) -> *mut wasm_tabletype_t {
-        let valtype = unsafe { wasm_valtype_new(ty.ty.into_ct()) };
+        let valtype = unsafe { wasm_valtype_new(ty.ty().into_ct()) };
 
         let limits = Box::into_raw(Box::new(wasm_limits_t {
-            min: ty.minimum,
-            max: ty.maximum.unwrap_or(wasm_limits_max_default),
+            min: ty.minimum(),
+            max: ty.maximum().unwrap_or(wasm_limits_max_default),
             shared: false,
         }));
 
@@ -74,18 +74,13 @@ impl Table {
         let table_limits = unsafe { wasm_tabletype_limits(table_type) };
         let table_type = unsafe { wasm_tabletype_element(table_type) };
 
-        TableType {
-            ty: table_type.into_wt(),
-            minimum: unsafe { (*table_limits).min },
-            maximum: unsafe {
+        TableType::new(table_type.into_wt(), unsafe { (*table_limits).min }, unsafe {
                 if (*table_limits).max == wasm_limits_max_default {
                     None
                 } else {
                     Some((*table_limits).max)
                 }
-            },
-            readonly: false,
-        }
+            })
     }
 
     pub fn get(&self, store: &mut impl AsStoreMut, index: u32) -> Option<Value> {
@@ -100,14 +95,14 @@ impl Table {
             let ref_ = wasm_table_get(self.handle, index);
 
             if ref_.is_null() {
-                return match self.ty(store).ty {
+                return match self.ty(store).ty() {
                     wasmer_types::Type::ExternRef => Some(Value::ExceptionRef(None)),
                     wasmer_types::Type::FuncRef => Some(Value::FuncRef(None)),
                     ty => panic!("unsupported table type: {ty:?}"),
                 };
             }
 
-            let kind = match self.ty(store).ty {
+            let kind = match self.ty(store).ty() {
                 wasmer_types::Type::ExternRef => wasm_valkind_enum_WASM_EXTERNREF,
                 wasmer_types::Type::FuncRef => wasm_valkind_enum_WASM_FUNCREF,
                 ty => panic!("unsupported table type: {ty:?}"),

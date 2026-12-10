@@ -92,7 +92,7 @@ impl<'a> MemoryView<'a> {
     /// # let mut store = Store::default();
     /// #
     /// let page = Pages::ONE;
-    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false))?;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false)?)?;
     ///
     /// assert_eq!(m.size(&store), page);
     /// # Ok::<(), Box<dyn std::error::Error>>(())
@@ -129,7 +129,7 @@ impl<'a> MemoryView<'a> {
     /// # let mut store = Store::default();
     /// let min = Pages::ONE;
     /// let max = Pages::try_from_pages(2)?;
-    /// let memory = Memory::new(&mut store, MemoryType::new(min, Some(max), true))?;
+    /// let memory = Memory::new(&mut store, MemoryType::new(min, Some(max), true)?)?;
     /// let view = memory.as_js().view(&store);
     ///
     /// // The word is 0: it becomes 7.
