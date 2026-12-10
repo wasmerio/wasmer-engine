@@ -1656,3 +1656,44 @@ fn a_shared_handle_is_a_cheap_clone() {
     let second = shared.clone();
     assert!(second.try_with(|_| ()).is_ok());
 }
+
+thread_local! {
+    /// What `guest_cannot_suspend` said in each poll of an import's future.
+    static CANNOT_SUSPEND: RefCell<Vec<bool>> = const { RefCell::new(Vec::new()) };
+}
+
+#[test]
+fn a_host_future_is_told_whether_its_guest_can_suspend() {
+    let mut store = Store::default();
+    let module = Module::new(&store, GUEST).unwrap();
+    let env = FunctionEnv::new(&mut store, Counter::default());
+    let wait = Function::new_typed_async(
+        &mut store,
+        &env,
+        async |_: &mut AsyncEnv<Counter>, x: i32| -> i32 {
+            std::future::poll_fn(|_| {
+                let cannot = wasmer_engine::sys::guest_cannot_suspend();
+                CANNOT_SUSPEND.with_borrow_mut(|seen| seen.push(cannot));
+                Poll::Ready(())
+            })
+            .await;
+            x * 2
+        },
+    );
+    let instance =
+        Instance::new(&mut store, &module, &imports! { "h" => { "wait" => wait } }).unwrap();
+    let run = instance.exports.get_function("run").unwrap().clone();
+
+    // A sync entry: the guest cannot suspend, so a host that can wait for
+    // another thread blocks rather than returning `Pending`.
+    run.call(&mut store, &[Value::I32(4)]).unwrap();
+    // `call_async`: the guest can suspend.
+    let params = [Value::I32(4)];
+    let mut call = Box::pin(run.call_async(&mut store, &params));
+    assert!(matches!(poll(&mut call), Poll::Ready(Ok(_))));
+    drop(call);
+
+    assert_eq!(CANNOT_SUSPEND.take(), [true, false]);
+    // Only while the import's future is polled.
+    assert!(!wasmer_engine::sys::guest_cannot_suspend());
+}

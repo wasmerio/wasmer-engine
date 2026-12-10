@@ -7,6 +7,8 @@ pub(crate) mod error;
 pub(crate) mod tunables;
 pub mod vm;
 
+#[cfg(feature = "async")]
+pub use async_runtime::{block_guests_that_cannot_suspend, guest_cannot_suspend};
 pub use engine::NativeEngineExt;
 pub use entities::*;
 pub use tunables::*;
