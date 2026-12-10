@@ -180,10 +180,6 @@ impl LLVM {
         self
     }
 
-    /// Compiler IR verification is always enabled for LLVM.
-    #[deprecated(note = "LLVM compiler IR verification is always enabled")]
-    pub fn enable_verifier(&mut self) {}
-
     /// Callbacks that will triggered in the different compilation
     /// phases in LLVM.
     pub fn callbacks(&mut self, callbacks: Option<LLVMCallbacks>) -> &mut Self {

@@ -244,13 +244,6 @@ pub struct VMOffsets {
 }
 
 impl VMOffsets {
-    #[deprecated(note = "Use try_new function instead")]
-    /// Return a new `VMOffsets` instance, for a given pointer size
-    /// (panics if the VM offsets cannot be properly created).
-    pub fn new(pointer_size: u8, module: &ModuleInfo) -> Self {
-        Self::try_new(pointer_size, module).unwrap()
-    }
-
     /// Return a new `VMOffsets` instance, for a given pointer size.
     pub fn try_new(pointer_size: u8, module: &ModuleInfo) -> Result<Self, String> {
         let mut local_fixed_funcref_table_offsets =
