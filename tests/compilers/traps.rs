@@ -30,7 +30,10 @@ fn test_zero_page_memory_access(config: crate::Config) -> Result<()> {
             );
             let module = Module::new(&store, wat)?;
             let imports = if imported {
-                let memory = Memory::new(&mut store, MemoryType::new(0, Some(1), false))?;
+                let memory = Memory::new(
+                    &mut store,
+                    MemoryType::new(Pages::ZERO, Some(Pages::ONE), false).unwrap(),
+                )?;
                 imports! { "env" => { "memory" => memory } }
             } else {
                 imports! {}
@@ -39,7 +42,7 @@ fn test_zero_page_memory_access(config: crate::Config) -> Result<()> {
             let memory = instance.exports.get_memory("memory")?;
             let load = instance.exports.get_function("load")?;
             let store_func = instance.exports.get_function("store")?;
-            assert_eq!(memory.size(&store), Pages(0));
+            assert_eq!(memory.size(&store), Pages::ZERO);
             for address in [0, 65535, 65536, 0x4000_0000, -1] {
                 for function in [load, store_func] {
                     let error = function
@@ -49,7 +52,7 @@ fn test_zero_page_memory_access(config: crate::Config) -> Result<()> {
                 }
             }
 
-            assert_eq!(memory.grow(&mut store, 1)?, Pages(0));
+            assert_eq!(memory.grow(&mut store, Pages::ONE)?, Pages::ZERO);
             let last_valid_address = WASM_PAGE_SIZE as i32 - width;
             for address in [0, last_valid_address] {
                 store_func.call(&mut store, &[Value::I32(address)])?;

@@ -12,7 +12,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use wasmer_engine::{
     Function, FunctionType, Global, Instance, InstantiationError, Memory, MemoryType, Module,
-    RuntimeError, Store, Table, TableType, Type, Value, imports,
+    Pages, RuntimeError, Store, Table, TableType, Type, Value, imports,
 };
 
 const GUEST: &str = r#"(module
@@ -40,8 +40,12 @@ fn panic_of<R>(f: impl FnOnce() -> R) -> String {
     }
 }
 
-fn assert_cross_store<T: std::fmt::Debug>(what: &str, result: Result<T, RuntimeError>) {
-    let message = result.unwrap_err().message();
+fn assert_cross_store<T, E>(what: &str, result: Result<T, E>)
+where
+    T: std::fmt::Debug,
+    E: Into<RuntimeError>,
+{
+    let message = result.map_err(Into::into).unwrap_err().message();
     assert!(message.contains("cross-`Store`"), "{what}: {message}");
 }
 
@@ -75,7 +79,11 @@ fn a_handle_belongs_to_its_store() {
         assert!(!table.is_from_store(&second));
     }
     for memory in [
-        &Memory::new(&mut first, MemoryType::new(1, None, false)).unwrap(),
+        &Memory::new(
+            &mut first,
+            MemoryType::new(Pages::ONE, None, false).unwrap(),
+        )
+        .unwrap(),
         exports.get_memory("memory").unwrap(),
     ] {
         assert!(memory.is_from_store(&first));
@@ -107,7 +115,11 @@ fn an_import_of_another_store_is_refused() {
     let mut second = Store::default();
     let function = Function::new_typed(&mut first, || {});
     let global = Global::new(&mut first, Value::I32(1)).unwrap();
-    let memory = Memory::new(&mut first, MemoryType::new(1, None, false)).unwrap();
+    let memory = Memory::new(
+        &mut first,
+        MemoryType::new(Pages::ONE, None, false).unwrap(),
+    )
+    .unwrap();
     let cases = [
         (
             r#"(import "h" "x" (func))"#,
@@ -156,7 +168,7 @@ fn a_handle_used_with_another_store_panics() {
         panic_of(|| table.size(&second)),
         panic_of(|| table.get(&mut second, 0)),
         panic_of(|| memory.view(&second).data_size()),
-        panic_of(|| memory.grow(&mut second, 1)),
+        panic_of(|| memory.grow(&mut second, Pages::ONE)),
     ];
     for (index, message) in panics.iter().enumerate() {
         assert!(message.contains("wrong context"), "{index}: {message}");
@@ -212,7 +224,7 @@ fn a_global_v8_cannot_hold_is_refused() {
             Global::new_mut(&mut store, value.clone()),
         ];
         for result in results {
-            let message = result.unwrap_err().message();
+            let message = result.unwrap_err().to_string();
             assert!(message.contains("not supported in V8"), "{message}");
         }
     }

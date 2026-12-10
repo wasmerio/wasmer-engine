@@ -313,7 +313,7 @@ impl FuncTrampoline {
             // like an imported memory (see `CtxType::memory`).
             let local_memory_index = wasm_module.local_memory_index(memory_index);
             let inline_memory_index =
-                local_memory_index.filter(|_| !wasm_module.memories[memory_index].shared);
+                local_memory_index.filter(|_| !wasm_module.memories[memory_index].is_shared());
             let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
                 let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
                 let offset = intrinsics.i32_ty.const_int(offset.into(), false);

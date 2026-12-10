@@ -40,7 +40,27 @@ where
         }
     }
 
-    pub(crate) fn into_function(self) -> Function {
+    /// Returns the untyped [`Function`] this typed function calls.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{Function, Store, TypedFunction, Value};
+    /// # let mut store = Store::default();
+    /// let double = Function::new_typed(&mut store, |x: i32| x * 2);
+    /// let typed: TypedFunction<i32, i32> = double.typed(&store).unwrap();
+    ///
+    /// assert_eq!(typed.as_function(), &double);
+    /// let results = typed.as_function().call(&mut store, &[Value::I32(21)]).unwrap();
+    /// assert_eq!(results.to_vec(), vec![Value::I32(42)]);
+    /// ```
+    pub fn as_function(&self) -> &Function {
+        &self.func
+    }
+
+    /// Converts the typed function back into the untyped [`Function`] it
+    /// calls, as `Function::from` does.
+    pub fn into_function(self) -> Function {
         self.func
     }
 }

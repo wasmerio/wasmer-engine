@@ -198,9 +198,13 @@ fn call_with_static_data_pointers(mut config: crate::Config) -> Result<()> {
     let mut env = FunctionEnv::new(&mut store, env);
     let memory = Memory::new(
         &mut store,
-        MemoryType::new(Pages(1024), Some(Pages(2048)), false),
-    )
-    .unwrap();
+        MemoryType::new(
+            Pages::try_from_pages(1024)?,
+            Some(Pages::try_from_pages(2048)?),
+            false,
+        )
+        .unwrap(),
+    )?;
     env.as_mut(&mut store).memory = Some(memory.clone());
     let mut exports = Exports::new();
     exports.insert("memory", memory);
@@ -754,9 +758,10 @@ fn atomic_rmw_add_race(mut config: crate::Config) -> Result<()> {
     "#;
 
     let mut store = config.store();
+    let pages = Pages::try_from_pages(MEMORY_PAGES as u32)?;
     let memory = Memory::new(
         &mut store,
-        MemoryType::new(MEMORY_PAGES as u32, Some(MEMORY_PAGES as u32), true),
+        MemoryType::new(pages, Some(pages), true).unwrap(),
     )?;
     let shared_memory = memory.as_shared(&store).context("memory is not shared")?;
 
@@ -1929,7 +1934,9 @@ fn static_memory_calls(enable_m0: bool) -> Result<()> {
 
     let tunables = BaseTunables::new();
     assert!(matches!(
-        tunables.memory_style(&MemoryType::new(1, Some(2), false)),
+        tunables.memory_style(
+            &MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(2).unwrap()), false,).unwrap()
+        ),
         MemoryStyle::Static
     ));
     let mut engine = EngineBuilder::new(config).engine();
@@ -2321,7 +2328,11 @@ fn indirect_call_runtime_m0_abi(mut config: crate::Config) -> Result<()> {
             i32.const 0 i32.load local.get 0 i32.add))
     "#,
     )?;
-    let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), false))?;
+    let page = Pages::ONE;
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(page, Some(page), false).unwrap(),
+    )?;
     memory.view(&store).write(0, &73_i32.to_le_bytes())?;
     let provider = Instance::new(
         &mut store,
@@ -2905,5 +2916,26 @@ fn fpcr_is_preserved(mut config: crate::Config) -> Result<()> {
         assert_eq!(before, after, "{name}: FPCR {before:#x} -> {after:#x}");
     }
 
+    Ok(())
+}
+
+/// `Memory::grow_at_least(min_size)` used to compute the page delta as `u64`
+/// and truncate it with `as u32`.
+#[compiler_test(issues)]
+fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Result<()> {
+    let mut store = config.store();
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(Pages::try_from_pages(1)?, None, false).unwrap(),
+    )?;
+
+    let page_size = WASM_PAGE_SIZE as u64;
+    let want: u64 = (1u64 << 32) * page_size + 2 * page_size;
+    let result = memory.grow_at_least(&mut store, want);
+    let have = memory.view(&store).data_size();
+    assert!(
+        result.is_err() || have >= want,
+        "grow_at_least({want:#x}) -> {result:?}; memory size now {have:#x} bytes"
+    );
     Ok(())
 }

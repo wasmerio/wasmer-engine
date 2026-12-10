@@ -173,7 +173,7 @@ impl FuncTranslator {
         function_body: &FunctionBodyData,
         config: &LLVM,
         memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>,
-        _table_styles: &PrimaryMap<TableIndex, TableStyle>,
+        table_styles: &PrimaryMap<TableIndex, TableStyle>,
         host_interrupts: bool,
         target: &Triple,
         opt_style: OptimizationStyle,
@@ -474,7 +474,7 @@ impl FuncTranslator {
             )?,
             unreachable_depth: 0,
             memory_styles,
-            _table_styles,
+            table_styles,
             module: &module,
             module_translation,
             signature_hashes,
@@ -1844,7 +1844,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ptr_to_current_length,
                 } => {
                     // Bounds check it.
-                    let minimum = self.wasm_module.memories[memory_index].minimum;
+                    let minimum = self.wasm_module.memories[memory_index].minimum();
                     let value_size_v = intrinsics.i64_ty.const_int(value_size as u64, false);
                     let ptr_in_bounds = if offset.is_const() {
                         // When the offset is constant, if it's below the minimum
@@ -2410,7 +2410,7 @@ pub struct LLVMFunctionCodeGenerator<'ctx, 'a> {
     ctx: CtxType<'ctx, 'a>,
     unreachable_depth: usize,
     memory_styles: &'a PrimaryMap<MemoryIndex, MemoryStyle>,
-    _table_styles: &'a PrimaryMap<TableIndex, TableStyle>,
+    table_styles: &'a PrimaryMap<TableIndex, TableStyle>,
     module: &'a Module<'ctx>,
     module_translation: &'a ModuleTranslationState,
     signature_hashes: &'a PrimaryMap<SignatureIndex, SignatureHash>,
@@ -3725,7 +3725,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let table_bound = if local_fixed_funcref_table.is_some() {
                     self.intrinsics
                         .i32_ty
-                        .const_int(table.minimum.into(), false)
+                        .const_int(table.minimum().into(), false)
                 } else {
                     let (_, table_bound) = *generic_table.as_ref().unwrap();
                     err!(self.builder.build_int_truncate(
@@ -3819,7 +3819,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ))
                     .into_pointer_value();
 
-                    if !table.readonly {
+                    if !self.table_styles[table_index].is_readonly() {
                         // trap if we're trying to call a null funcref
                         let funcref_not_null = err!(
                             self.builder
@@ -3944,7 +3944,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 err!(self.builder.build_unreachable());
                 self.builder.position_at_end(continue_block);
 
-                let callee_vmctx = if table.readonly {
+                let callee_vmctx = if self.table_styles[table_index].is_readonly() {
                     *vmctx
                 } else {
                     let ctx_ptr_ptr = self
@@ -11792,7 +11792,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                                 .tables
                                 .get(TableIndex::from_u32(table))
                                 .unwrap()
-                                .ty,
+                                .ty(),
                         )?,
                         "",
                     )
