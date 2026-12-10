@@ -150,7 +150,7 @@ mod tests {
             .collect();
         assert_eq!(memories.len(), 1);
         let first_memory = memories.pop().unwrap();
-        assert_eq!(first_memory.ty(&store).maximum, None);
+        assert_eq!(first_memory.ty(&store).maximum(), None);
         let view = first_memory.view(&store);
         let x = unsafe { view.data_unchecked_mut() }[0];
         assert_eq!(x, 0);

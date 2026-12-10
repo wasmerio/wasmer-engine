@@ -106,7 +106,7 @@ impl Memory {
     }
 
     pub(crate) fn copy(&self, store: &impl AsStoreRef) -> Result<SharedMemory, MemoryError> {
-        if self.ty(store).shared {
+        if self.ty(store).is_shared() {
             let mem = self.handle.get(store.as_store_ref().objects().as_sys());
             let copied = mem.copy()?;
             let ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>> = copied

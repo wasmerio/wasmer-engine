@@ -1387,14 +1387,8 @@ fn wasm_memorytype_new(mut env: FunctionEnvMut<WasmCapiEnv>, limits_ptr: i32) ->
     ) else {
         return INVALID_HANDLE;
     };
-    insert(
-        &mut env,
-        WasmObject::MemoryType(MemoryType {
-            minimum: min,
-            maximum: max,
-            shared: false,
-        }),
-    )
+    let Ok(memory_type) = MemoryType::new(min, max, false);
+    insert(&mut env, WasmObject::MemoryType(memory_type))
 }
 
 fn wasm_memory_new(mut env: FunctionEnvMut<WasmCapiEnv>, _store: i32, type_handle: i32) -> i32 {
@@ -1473,7 +1467,7 @@ fn wasm_shared_memorytype_new(mut env: FunctionEnvMut<WasmCapiEnv>, limits_ptr: 
 
 fn wasm_memorytype_is_shared(env: FunctionEnvMut<WasmCapiEnv>, type_handle: i32) -> i32 {
     match env.data().state.get(type_handle) {
-        Some(WasmObject::MemoryType(ty)) if ty.shared => BOOL_TRUE,
+        Some(WasmObject::MemoryType(ty)) if ty.is_shared() => BOOL_TRUE,
         _ => BOOL_FALSE,
     }
 }
@@ -1624,7 +1618,7 @@ fn memory_supports_shadow(env: &FunctionEnvMut<WasmCapiEnv>, memory: &Memory) ->
     // the data pointer APIs fail closed for shared memories. Guests reach
     // those through `wasm_memory_read`, `wasm_memory_write` and the atomic
     // imports instead.
-    !memory.ty(env).shared
+    !memory.ty(env).is_shared()
 }
 
 fn copy_wasmer_memory_to_guest(
@@ -2332,7 +2326,7 @@ fn wasm_table_grow(
     let Some(table) = table_from_handle(&env, table_handle) else {
         return BOOL_FALSE;
     };
-    let element_ty = table.ty(&env).ty;
+    let element_ty = table.ty(&env).ty();
     let init_val = if init <= INVALID_HANDLE {
         null_ref_for(element_ty)
     } else {
@@ -2370,7 +2364,7 @@ fn wasm_table_set(
     let Some(table) = table_from_handle(&env, table_handle) else {
         return BOOL_FALSE;
     };
-    let element_ty = table.ty(&env).ty;
+    let element_ty = table.ty(&env).ty();
     let value = ref_value_from_handle(&env, ref_handle, element_ty);
     if table.set(&mut env, index, value).is_ok() {
         BOOL_TRUE
@@ -2399,7 +2393,7 @@ fn wasm_tabletype_new(
 
 fn wasm_tabletype_element(mut env: FunctionEnvMut<WasmCapiEnv>, tabletype_handle: i32) -> i32 {
     let ty = match env.data().state.get(tabletype_handle) {
-        Some(WasmObject::TableType(ty)) => ty.ty,
+        Some(WasmObject::TableType(ty)) => ty.ty(),
         _ => return INVALID_HANDLE,
     };
     insert(&mut env, WasmObject::ValType(ty))
@@ -2424,9 +2418,9 @@ fn wasm_table_new(
         _ => return INVALID_HANDLE,
     };
     let init_val = if init_handle <= INVALID_HANDLE {
-        null_ref_for(ty.ty)
+        null_ref_for(ty.ty())
     } else {
-        ref_value_from_handle(&env, init_handle, ty.ty)
+        ref_value_from_handle(&env, init_handle, ty.ty())
     };
     match Table::new(&mut env, ty, init_val) {
         Ok(table) => insert(&mut env, WasmObject::Table(table)),

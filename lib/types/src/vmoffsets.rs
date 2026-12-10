@@ -262,7 +262,7 @@ impl VMOffsets {
         let fixed_table_err = |table: &TableType| {
             format!(
                 "cannot allocate fixed Table with {} elements",
-                table.minimum,
+                table.minimum(),
             )
         };
         for (table_index, table) in module.tables.iter() {
@@ -274,7 +274,7 @@ impl VMOffsets {
                 size_of_local_fixed_funcref_tables = size_of_local_fixed_funcref_tables
                     .checked_add(
                         table
-                            .minimum
+                            .minimum()
                             .checked_mul(size_of_vmcaller_checked_anyfunc)
                             .ok_or_else(|| fixed_table_err(table))?,
                     )

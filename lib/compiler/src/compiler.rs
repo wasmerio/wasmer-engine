@@ -902,7 +902,7 @@ pub fn validate_module_fixed_table_size(
         .values()
         .skip(module.num_imported_tables)
         .filter(|table| table.is_fixed_funcref_table())
-        .fold(0u32, |total, table| total.saturating_add(table.minimum));
+        .fold(0u32, |total, table| total.saturating_add(table.minimum()));
 
     if total_table_elements > max_table_elements {
         return Err(CompileError::Resource(format!(

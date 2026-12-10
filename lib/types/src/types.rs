@@ -1,5 +1,5 @@
 use crate::indexes::{FunctionIndex, GlobalIndex};
-use crate::units::{Pages, PagesError};
+use crate::units::Pages;
 use std::borrow::ToOwned;
 use std::boxed::Box;
 use std::fmt;
@@ -619,14 +619,9 @@ impl fmt::Display for TagType {
 #[derive(RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct TableType {
-    /// The type of data stored in elements of the table.
-    pub ty: Type,
-    /// The minimum number of elements in the table.
-    pub minimum: u32,
-    /// The maximum number of elements in the table.
-    pub maximum: Option<u32>,
-    /// Whether the table is known to be immutable at runtime.
-    pub readonly: bool,
+    ty: Type,
+    minimum: u32,
+    maximum: Option<u32>,
 }
 
 impl TableType {
@@ -637,8 +632,25 @@ impl TableType {
             ty,
             minimum,
             maximum,
-            readonly: false,
         }
+    }
+
+    /// The type of data stored in elements of the table.
+    #[inline]
+    pub fn ty(&self) -> Type {
+        self.ty
+    }
+
+    /// The minimum number of elements in the table.
+    #[inline]
+    pub fn minimum(&self) -> u32 {
+        self.minimum
+    }
+
+    /// The maximum number of elements in the table, if it has one.
+    #[inline]
+    pub fn maximum(&self) -> Option<u32> {
+        self.maximum
     }
 
     /// Return true if it's a function reference table with a fixed number of elements.
@@ -669,36 +681,53 @@ impl fmt::Display for TableType {
 #[derive(RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct MemoryType {
-    /// The minimum number of pages in the memory.
-    pub minimum: Pages,
-    /// The maximum number of pages in the memory.
-    pub maximum: Option<Pages>,
-    /// Whether the memory may be shared between multiple threads.
-    pub shared: bool,
+    minimum: Pages,
+    maximum: Option<Pages>,
+    shared: bool,
 }
 
 impl MemoryType {
     /// Creates a new descriptor for a WebAssembly memory given the specified
     /// limits of the memory, in [`Pages`] or as a number of pages such as a `u32`.
     ///
+    /// Limits in [`Pages`] cannot fail (the error is [`std::convert::Infallible`]),
+    /// so `let Ok(ty) = MemoryType::new(Pages::ONE, None, false);` needs no unwrap.
+    ///
     /// # Errors
     ///
     /// If a limit is a number above [`crate::WASM_MAX_PAGES`]
-    /// ([`PagesError::PageCountOutOfRange`]). Limits in [`Pages`] are not checked.
+    /// ([`crate::PagesError::PageCountOutOfRange`]).
     pub fn new<IntoPages>(
         minimum: IntoPages,
         maximum: Option<IntoPages>,
         shared: bool,
-    ) -> Result<Self, PagesError>
+    ) -> Result<Self, IntoPages::Error>
     where
         IntoPages: TryInto<Pages>,
-        PagesError: From<IntoPages::Error>,
     {
         Ok(Self {
             minimum: minimum.try_into()?,
             maximum: maximum.map(TryInto::try_into).transpose()?,
             shared,
         })
+    }
+
+    /// The minimum number of pages in the memory.
+    #[inline]
+    pub fn minimum(&self) -> Pages {
+        self.minimum
+    }
+
+    /// The maximum number of pages in the memory, if it has one.
+    #[inline]
+    pub fn maximum(&self) -> Option<Pages> {
+        self.maximum
+    }
+
+    /// Whether the memory may be shared between multiple threads.
+    #[inline]
+    pub fn is_shared(&self) -> bool {
+        self.shared
     }
 }
 
@@ -799,6 +828,27 @@ impl<T> ExportType<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_table_type_is_read_through_its_accessors() {
+        let ty = TableType::new(Type::FuncRef, 2, Some(8));
+        assert_eq!(ty.ty(), Type::FuncRef);
+        assert_eq!(ty.minimum(), 2);
+        assert_eq!(ty.maximum(), Some(8));
+    }
+
+    #[test]
+    fn a_memory_type_takes_pages_without_failing_and_checks_numbers() {
+        let Ok(ty) = MemoryType::new(Pages::ONE, Some(Pages(4)), true);
+        assert_eq!(ty.minimum(), Pages::ONE);
+        assert_eq!(ty.maximum(), Some(Pages(4)));
+        assert!(ty.is_shared());
+        assert_eq!(MemoryType::new(1u32, Some(4), true), Ok(ty));
+        assert_eq!(
+            MemoryType::new(1u32, Some(crate::WASM_MAX_PAGES + 1), false),
+            Err(crate::PagesError::PageCountOutOfRange)
+        );
+    }
 
     const VOID_TO_VOID: ([Type; 0], [Type; 0]) = ([], []);
     const I32_I32_TO_VOID: ([Type; 2], [Type; 0]) = ([Type::I32, Type::I32], []);

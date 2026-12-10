@@ -46,12 +46,14 @@ unsafe impl Sync for Memory {}
 
 impl Memory {
     pub fn new(store: &mut impl AsStoreMut, mut ty: MemoryType) -> Result<Self, MemoryError> {
-        if ty.shared
-            && let Some(maximum) = ty.maximum
+        if ty.is_shared()
+            && let Some(maximum) = ty.maximum()
             && maximum > JS_SHARED_MEMORY_MAXIMUM_PAGES
-            && ty.minimum <= JS_SHARED_MEMORY_MAXIMUM_PAGES
+            && ty.minimum() <= JS_SHARED_MEMORY_MAXIMUM_PAGES
         {
-            ty.maximum = Some(JS_SHARED_MEMORY_MAXIMUM_PAGES);
+            let Ok(bounded) =
+                MemoryType::new(ty.minimum(), Some(JS_SHARED_MEMORY_MAXIMUM_PAGES), true);
+            ty = bounded;
             tracing::debug!(
                 requested_maximum = maximum.pages(),
                 allocated_maximum = JS_SHARED_MEMORY_MAXIMUM_PAGES.pages(),
@@ -60,14 +62,14 @@ impl Memory {
         }
         let js_memory = match Self::js_memory_from_type(&ty) {
             Ok(memory) => memory,
-            Err(original_error) if ty.shared => {
-                let Some(requested_maximum) = ty.maximum else {
+            Err(original_error) if ty.is_shared() => {
+                let Some(requested_maximum) = ty.maximum() else {
                     return Err(original_error);
                 };
 
                 let mut allocated = None;
-                for maximum in smaller_shared_memory_maxima(ty.minimum, requested_maximum) {
-                    let candidate = MemoryType { minimum: ty.minimum, maximum: Some(maximum), shared: true };
+                for maximum in smaller_shared_memory_maxima(ty.minimum(), requested_maximum) {
+                    let Ok(candidate) = MemoryType::new(ty.minimum(), Some(maximum), true);
                     if let Ok(memory) = Self::js_memory_from_type(&candidate) {
                         tracing::debug!(
                             requested_maximum = requested_maximum.pages(),
@@ -95,12 +97,12 @@ impl Memory {
         // Annotation is here to prevent spurious IDE warnings.
         #[allow(unused_unsafe)]
         unsafe {
-            js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum.pages().into())
+            js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum().pages().into())
                 .unwrap();
-            if let Some(max) = ty.maximum {
+            if let Some(max) = ty.maximum() {
                 js_sys::Reflect::set(&descriptor, &"maximum".into(), &max.pages().into()).unwrap();
             }
-            js_sys::Reflect::set(&descriptor, &"shared".into(), &ty.shared.into()).unwrap();
+            js_sys::Reflect::set(&descriptor, &"shared".into(), &ty.is_shared().into()).unwrap();
         }
 
         let js_memory = js_sys::WebAssembly::Memory::new(&descriptor).map_err(|e| {
@@ -201,7 +203,7 @@ impl Memory {
     }
 
     pub fn copy(&self, _store: &impl AsStoreRef) -> Result<SharedMemory, MemoryError> {
-        if !self.handle.ty.shared {
+        if !self.handle.ty.is_shared() {
             return Err(MemoryError::MemoryNotShared);
         }
         Ok(SharedMemory::new(crate::vm::VMSharedMemory::Js(

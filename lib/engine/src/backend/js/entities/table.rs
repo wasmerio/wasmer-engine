@@ -66,11 +66,11 @@ impl Table {
     ) -> Result<Self, RuntimeError> {
         let mut store = store;
         let descriptor = js_sys::Object::new();
-        js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum.into())?;
-        if let Some(max) = ty.maximum {
+        js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum().into())?;
+        if let Some(max) = ty.maximum() {
             js_sys::Reflect::set(&descriptor, &"maximum".into(), &max.into())?;
         }
-        let element = match ty.ty {
+        let element = match ty.ty() {
             Type::FuncRef => "anyfunc",
             Type::ExternRef => "externref",
             other => {
@@ -99,13 +99,13 @@ impl Table {
     pub fn get(&self, store: &mut impl AsStoreMut, index: u32) -> Option<Value> {
         let value = self.handle.table.get_raw(index).ok()?;
         if value.is_null() {
-            return Some(match self.handle.ty.ty {
+            return Some(match self.handle.ty.ty() {
                 Type::FuncRef => Value::FuncRef(None),
                 Type::ExternRef => Value::ExternRef(None),
                 _ => return None,
             });
         }
-        match self.handle.ty.ty {
+        match self.handle.ty.ty() {
             Type::FuncRef => {
                 let func = value.dyn_into::<js_sys::Function>().ok()?;
                 let vm_function = match VMFunction::type_from_js(&func) {

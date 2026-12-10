@@ -18,10 +18,10 @@ pub(crate) struct WasmTableType {
 impl WasmTableType {
     pub(crate) fn new(table_type: TableType) -> Self {
         let limits = wasm_limits_t {
-            min: table_type.minimum as _,
-            max: table_type.maximum.unwrap_or(LIMITS_MAX_SENTINEL),
+            min: table_type.minimum() as _,
+            max: table_type.maximum().unwrap_or(LIMITS_MAX_SENTINEL),
         };
-        let content = table_type.ty.into();
+        let content = table_type.ty().into();
 
         Self {
             _table_type: table_type,

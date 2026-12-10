@@ -11,4 +11,17 @@ use serde::{Deserialize, Serialize};
 pub enum TableStyle {
     /// Signatures are stored in the table and checked in the caller.
     CallerChecksSignature,
+    /// As [`TableStyle::CallerChecksSignature`], for a fixed `funcref` table
+    /// that nothing changes after instantiation and whose elements past the
+    /// first are all functions of its own module: a call through it needs no
+    /// null check, and runs with the caller's instance.
+    ReadonlyCallerChecksSignature,
+}
+
+impl TableStyle {
+    /// Whether the table is known to be immutable at runtime.
+    #[inline]
+    pub fn is_readonly(&self) -> bool {
+        matches!(self, Self::ReadonlyCallerChecksSignature)
+    }
 }

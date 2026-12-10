@@ -228,12 +228,7 @@ fn global_new_refuses_what_js_cannot_create() {
 #[engine_test]
 fn table_new() -> Result<(), String> {
     let mut store = Store::default();
-    let table_type = TableType {
-        ty: Type::FuncRef,
-        minimum: 0,
-        maximum: None,
-        readonly: false,
-    };
+    let table_type = TableType::new(Type::FuncRef, 0, None);
     let f = Function::new_typed(&mut store, || {});
     let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f)))
         .map_err(|e| format!("{e:?}"))?;
@@ -431,12 +426,7 @@ fn table_set() -> Result<(), String> {
     {
         let mut store = Store::default();
 
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: None,
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, None);
         let extern_ref = ExternRef::new(&mut store, 0u32);
         let table = Table::new(
             &mut store,
@@ -512,12 +502,7 @@ fn table_grow() -> Result<(), String> {
     #[cfg(feature = "sys")]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::FuncRef,
-            minimum: 0,
-            maximum: Some(10),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::FuncRef, 0, Some(10));
         let f = Function::new_typed(&mut store, |num: i32| num + 1);
         let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f.clone())))
             .map_err(|e| format!("{e:?}"))?;
@@ -547,12 +532,7 @@ fn table_copy() -> Result<(), String> {
     #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: Some(1),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, Some(1));
         // Three tables, so that a copy between two of them can reach the one
         // next to either, and one of them is the last in the store.
         let tables = (1..=3u32)
@@ -591,11 +571,7 @@ fn table_copy() -> Result<(), String> {
 #[engine_test]
 fn memory_new() -> Result<(), String> {
     let mut store = Store::default();
-    let memory_type = MemoryType {
-        shared: false,
-        minimum: Pages::ZERO,
-        maximum: Some(Pages::try_from_pages(10).map_err(|err| err.to_string())?),
-    };
+    let memory_type = MemoryType::new(0, Some(10), false).map_err(|err| err.to_string())?;
     let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
     assert_eq!(memory.view(&store).size(), Pages::ZERO);
     assert_eq!(memory.ty(&store), memory_type);

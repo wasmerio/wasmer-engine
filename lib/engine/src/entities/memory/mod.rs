@@ -212,7 +212,7 @@ impl Memory {
         store: &impl AsStoreRef,
         new_store: &mut impl AsStoreMut,
     ) -> Result<Self, MemoryError> {
-        if !self.ty(store).shared {
+        if !self.ty(store).is_shared() {
             return Err(MemoryError::MemoryNotShared);
         }
 

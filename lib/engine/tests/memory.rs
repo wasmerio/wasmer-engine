@@ -607,10 +607,10 @@ fn test_memory_type_takes_numbers_of_pages() -> Result<(), String> {
         MemoryType::new(minimum.into(), Some(maximum.into()), false).unwrap()
     }
     let numbers = MemoryType::new(1, Some(10), false).unwrap();
-    assert_eq!(numbers.minimum.pages(), 1);
-    assert_eq!(numbers.maximum.map(Pages::pages), Some(10));
+    assert_eq!(numbers.minimum().pages(), 1);
+    assert_eq!(numbers.maximum().map(Pages::pages), Some(10));
     assert_eq!(
-        MemoryType::new(Pages::ONE, None, true).unwrap().minimum,
+        MemoryType::new(Pages::ONE, None, true).unwrap().minimum(),
         Pages::ONE
     );
     assert_eq!(of(Pages::ONE, Pages(10)), numbers);

@@ -974,7 +974,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // unless it is shared: a shared memory owns its definition so that it
         // can outlive the instance, and its slot holds a pointer to it, like
         // an imported memory.
-        let is_indirect = local_memory_index.is_none() || self.module.memories[memory_index].shared;
+        let is_indirect =
+            local_memory_index.is_none() || self.module.memories[memory_index].is_shared();
         let offset = if let Some(local_memory_index) = local_memory_index {
             self.vmoffsets.vmctx_vmmemory_definition(local_memory_index)
         } else {
@@ -2555,7 +2556,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )?;
                     self.machine.move_location(
                         Size::S32,
-                        Location::Imm32(table.minimum),
+                        Location::Imm32(table.minimum()),
                         Location::GPR(table_count),
                     )?;
                 } else if let Some(local_table_index) = self.module.local_table_index(table_index) {

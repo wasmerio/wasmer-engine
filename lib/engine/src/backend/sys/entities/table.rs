@@ -35,7 +35,7 @@ fn set_table_item(
     item_index: u32,
     item: TableElement,
 ) -> Result<(), RuntimeError> {
-    validate_table_item_type(table.ty().ty, &item)?;
+    validate_table_item_type(table.ty().ty(), &item)?;
 
     table
         .set(item_index, item)
@@ -84,7 +84,7 @@ impl Table {
         init: Value,
     ) -> Result<Self, RuntimeError> {
         let item = value_to_table_element(store, init)?;
-        validate_table_item_type(ty.ty, &item)?;
+        validate_table_item_type(ty.ty(), &item)?;
         let mut store = store.as_store_mut();
         let tunables = store.engine().tunables();
         let style = tunables.table_style(&ty);

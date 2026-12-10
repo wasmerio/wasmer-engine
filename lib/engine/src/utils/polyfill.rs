@@ -56,7 +56,7 @@ impl ModuleInfoPolyfill {
                     let ty = self.info.tables.get(*index).ok_or_else(|| {
                         format!("table export `{name}` references unknown table {index:?}")
                     })?;
-                    ty.ty == Type::ExternRef
+                    ty.ty() == Type::ExternRef
                 }
                 ExportIndex::Memory(_) => false,
                 ExportIndex::Global(index) => {
@@ -665,12 +665,7 @@ pub fn parse_import_section(
             }
             TypeRef::Table(ref tab) => {
                 module_info.declare_table_import(
-                    TableType {
-                        ty: wpreftype_to_type(tab.element_type)?,
-                        minimum: tab.initial as u32,
-                        maximum: tab.maximum.map(|v| v as u32),
-                        readonly: false,
-                    },
+                    TableType::new(wpreftype_to_type(tab.element_type)?, tab.initial as u32, tab.maximum.map(|v| v as u32)),
                     module_name,
                     field_name,
                 )?;
@@ -708,12 +703,7 @@ pub fn parse_table_section(
 
     for entry in tables {
         let table = entry.map_err(transform_err)?;
-        module_info.declare_table(TableType {
-            ty: wpreftype_to_type(table.ty.element_type)?,
-            minimum: table.ty.initial as u32,
-            maximum: table.ty.maximum.map(|v| v as u32),
-            readonly: false,
-        })?;
+        module_info.declare_table(TableType::new(wpreftype_to_type(table.ty.element_type)?, table.ty.initial as u32, table.ty.maximum.map(|v| v as u32)))?;
     }
 
     Ok(())
@@ -727,7 +717,12 @@ fn wpmemorytype_to_type(ty: WPMemoryType) -> WasmResult<MemoryType> {
         let count = u32::try_from(count).map_err(|err| err.to_string())?;
         Pages::try_from_pages(count).map_err(|err| err.to_string())
     };
-    Ok(MemoryType { minimum: pages(ty.initial)?, maximum: ty.maximum.map(pages).transpose()?, shared: ty.shared })
+    let Ok(memory) = MemoryType::new(
+        pages(ty.initial)?,
+        ty.maximum.map(pages).transpose()?,
+        ty.shared,
+    );
+    Ok(memory)
 }
 
 /// Parses the Memory section of the wasm module.

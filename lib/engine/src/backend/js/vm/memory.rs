@@ -117,7 +117,7 @@ impl TryFrom<VMMemory> for VMSharedMemory {
     type Error = MemoryError;
 
     fn try_from(memory: VMMemory) -> Result<Self, Self::Error> {
-        if !memory.ty.shared
+        if !memory.ty.is_shared()
             || !memory
                 .memory
                 .buffer()
@@ -215,7 +215,7 @@ mod tests {
         source.grow(&mut store, Pages::ONE).unwrap();
         source.view(&store).write(0, &[41]).unwrap();
         let copy = source.copy(&store).unwrap().attach(&mut store);
-        assert!(copy.ty(&store).shared);
+        assert!(copy.ty(&store).is_shared());
         assert_eq!(copy.size(&store).pages(), 2);
         source.view(&store).write(0, &[99]).unwrap();
         let mut byte = [0];

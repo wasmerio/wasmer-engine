@@ -160,8 +160,8 @@ impl Table {
             ));
         }
 
-        let dst_ty = dst_table.ty(store).ty;
-        let src_ty = src_table.ty(store).ty;
+        let dst_ty = dst_table.ty(store).ty();
+        let src_ty = src_table.ty(store).ty();
         if dst_ty != src_ty {
             return Err(RuntimeError::new(format!(
                 "source table element type {src_ty} does not match destination table element type {dst_ty}"
@@ -214,7 +214,7 @@ mod test {
         let ty = TableType::new(Type::FuncRef, 0, None);
         let table = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap();
         table.grow(&mut store, 100, Value::FuncRef(None)).unwrap();
-        assert_eq!(table.ty(&store).minimum, 0);
+        assert_eq!(table.ty(&store).minimum(), 0);
         let imports = imports! {"env" => {"table" => table}};
         let _instance = Instance::new(&mut store, &module, &imports).unwrap();
     }

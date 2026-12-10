@@ -75,12 +75,7 @@ fn main() -> anyhow::Result<()> {
     assert_eq!(guest_table.size(&store), 3);
     assert_eq!(
         guest_table.ty(&store),
-        TableType {
-            ty: Type::FuncRef,
-            minimum: 3,
-            maximum: Some(6),
-            readonly: false
-        }
+        TableType::new(Type::FuncRef, 3, Some(6))
     );
 
     // == Setting elements in a table ==
@@ -110,12 +105,7 @@ fn main() -> anyhow::Result<()> {
     assert_eq!(guest_table.size(&store), 6);
     assert_eq!(
         guest_table.ty(&store),
-        TableType {
-            ty: Type::FuncRef,
-            minimum: 3,
-            maximum: Some(6),
-            readonly: false
-        }
+        TableType::new(Type::FuncRef, 3, Some(6))
     );
     // Now demonstrate that the function we grew the table with is actually in the table.
     for table_index in 3..6 {
