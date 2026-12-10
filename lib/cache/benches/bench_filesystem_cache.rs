@@ -1,4 +1,3 @@
-#![allow(unused_imports)]
 use criterion::{Criterion, criterion_group, criterion_main};
 use rand::distr::Alphanumeric;
 use rand::{Rng, RngExt, rng};
