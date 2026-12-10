@@ -242,12 +242,7 @@ fn global_new_refuses_what_js_cannot_create() {
 #[engine_test]
 fn table_new() -> Result<(), String> {
     let mut store = Store::default();
-    let table_type = TableType {
-        ty: Type::FuncRef,
-        minimum: 0,
-        maximum: None,
-        readonly: false,
-    };
+    let table_type = TableType::new(Type::FuncRef, 0, None);
     let f = Function::new_typed(&mut store, || {});
     let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f)))
         .map_err(|e| format!("{e:?}"))?;
@@ -486,12 +481,7 @@ fn table_set() -> Result<(), String> {
     {
         let mut store = Store::default();
 
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: None,
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, None);
         let extern_ref = ExternRef::new(&mut store, 0u32);
         let table = Table::new(
             &mut store,
@@ -567,12 +557,7 @@ fn table_grow() -> Result<(), String> {
     #[cfg(feature = "sys")]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::FuncRef,
-            minimum: 0,
-            maximum: Some(10),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::FuncRef, 0, Some(10));
         let f = Function::new_typed(&mut store, |num: i32| num + 1);
         let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f.clone())))
             .map_err(|e| format!("{e:?}"))?;
@@ -602,12 +587,7 @@ fn table_copy() -> Result<(), String> {
     #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: Some(1),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, Some(1));
         // Three tables, so that a copy between two of them can reach the one
         // next to either, and one of them is the last in the store.
         let tables = (1..=3u32)
@@ -651,12 +631,7 @@ fn table_fill() -> Result<(), String> {
     #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 4,
-            maximum: Some(4),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 4, Some(4));
         let number = |store: &mut Store, n: u32| Value::ExternRef(Some(ExternRef::new(store, n)));
         let zero = number(&mut store, 0);
         let table = Table::new(&mut store, table_type, zero).map_err(|e| format!("{e:?}"))?;
@@ -704,12 +679,7 @@ fn table_errors_tell_their_cause() -> Result<(), String> {
     #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 2,
-            maximum: Some(3),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 2, Some(3));
         let null = || Value::ExternRef(None);
         let table = Table::new(&mut store, table_type, null()).map_err(|e| format!("{e:?}"))?;
 
@@ -816,11 +786,7 @@ fn exports_give_tags() -> Result<(), String> {
 #[engine_test]
 fn memory_new() -> Result<(), String> {
     let mut store = Store::default();
-    let memory_type = MemoryType {
-        shared: false,
-        minimum: Pages::ZERO,
-        maximum: Some(Pages::try_from_pages(10).map_err(|err| err.to_string())?),
-    };
+    let memory_type = MemoryType::new(0, Some(10), false).map_err(|err| err.to_string())?;
     let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
     assert_eq!(memory.view(&store).size(), Pages::ZERO);
     assert_eq!(memory.ty(&store), memory_type);
@@ -835,9 +801,9 @@ fn memory_ty_round_trips_in_v8() -> Result<(), String> {
 
     let max = Pages::try_from_pages(2).map_err(|err| err.to_string())?;
     for memory_type in [
-        MemoryType::new(Pages::ONE, None, false),
-        MemoryType::new(Pages::ONE, Some(max), false),
-        MemoryType::new(Pages::ONE, Some(max), true),
+        MemoryType::new(Pages::ONE, None, false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), true).unwrap(),
     ] {
         let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
         assert_eq!(memory.ty(&store), memory_type);
@@ -851,7 +817,7 @@ fn memory_grow() -> Result<(), String> {
     let mut store = Store::default();
     let pages = |count| Pages::try_from_pages(count).map_err(|err| err.to_string());
     let min = pages(10)?;
-    let desc = MemoryType::new(min, Some(pages(16)?), false);
+    let desc = MemoryType::new(min, Some(pages(16)?), false).unwrap();
     let memory = Memory::new(&mut store, desc).map_err(|e| format!("{e:?}"))?;
     assert_eq!(memory.view(&store).size(), min);
 
@@ -873,7 +839,7 @@ fn memory_grow() -> Result<(), String> {
     // JS will never give BadMemory unless V8 is broken somehow
     #[cfg(feature = "sys")]
     {
-        let bad_desc = MemoryType::new(pages(15)?, Some(min), false);
+        let bad_desc = MemoryType::new(pages(15)?, Some(min), false).unwrap();
         let bad_result = Memory::new(&mut store, bad_desc);
         assert!(matches!(bad_result, Err(MemoryError::InvalidMemory { .. })));
     }

@@ -1,5 +1,5 @@
 //! The WebAssembly possible errors
-use crate::{ExternType, Pages, progress::UserAbort};
+use crate::{ExternType, Pages, PagesError, progress::UserAbort};
 use std::io;
 use thiserror::Error;
 
@@ -96,9 +96,26 @@ pub enum MemoryError {
     /// An atomic operation failed.
     #[error("Atomic operation failed: {0}")]
     AtomicOperationFailed(AtomicsError),
+    /// A page count given to the memory is not one.
+    #[error("{0}")]
+    InvalidPages(PagesError),
     /// A user defined error value, used for error cases not listed above.
     #[error("A user-defined error occurred: {0}")]
     Generic(String),
+}
+
+impl From<PagesError> for MemoryError {
+    fn from(error: PagesError) -> Self {
+        Self::InvalidPages(error)
+    }
+}
+
+/// What converting [`Pages`] to itself cannot fail with: so a memory takes both page counts that
+/// are checked and ones that are not yet.
+impl From<std::convert::Infallible> for MemoryError {
+    fn from(error: std::convert::Infallible) -> Self {
+        match error {}
+    }
 }
 
 /// Error that can occur during atomic operations. (notify/wait)

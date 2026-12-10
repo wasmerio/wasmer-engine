@@ -549,7 +549,7 @@ impl Module {
                             "memory" => {
                                 // The javascript API does not yet expose these properties so without
                                 // the type_hints we don't know what memory to import.
-                                let memory_type = MemoryType::new(Pages::ONE, None, false);
+                                let Ok(memory_type) = MemoryType::new(Pages::ONE, None, false);
                                 ExternType::Memory(memory_type)
                             }
                             "table" => {
@@ -662,7 +662,7 @@ impl Module {
                             ExternType::Global(global_type)
                         }
                         "memory" => {
-                            let memory_type = MemoryType::new(Pages::ONE, None, false);
+                            let Ok(memory_type) = MemoryType::new(Pages::ONE, None, false);
                             ExternType::Memory(memory_type)
                         }
                         "table" => {
@@ -800,8 +800,8 @@ mod tests {
         let ExternType::Memory(memory) = imports[0].ty() else {
             panic!("expected a memory import");
         };
-        assert!(memory.shared);
-        assert_eq!(memory.maximum.map(|pages| pages.pages()), Some(16));
+        assert!(memory.is_shared());
+        assert_eq!(memory.maximum().map(|pages| pages.pages()), Some(16));
         assert!(matches!(imports[1].ty(), ExternType::Function(f) if f.params().len() == 1));
         let exports = module.exports().map(|e| e.name().to_owned()).collect::<Vec<_>>();
         assert_eq!(exports, ["g", "h"]);

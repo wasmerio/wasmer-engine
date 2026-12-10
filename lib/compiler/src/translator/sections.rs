@@ -118,11 +118,12 @@ fn wpmemorytype_to_type(ty: WPMemoryType) -> WasmResult<MemoryType> {
         let count = u32::try_from(count).map_err(|_| WasmError::ImplLimitExceeded)?;
         Pages::try_from_pages(count).map_err(|_| WasmError::ImplLimitExceeded)
     };
-    Ok(MemoryType::new(
+    let Ok(memory) = MemoryType::new(
         pages(ty.initial)?,
         ty.maximum.map(pages).transpose()?,
         ty.shared,
-    ))
+    );
+    Ok(memory)
 }
 
 /// Parses the Import section of the wasm module.
@@ -177,12 +178,11 @@ pub fn parse_import_section<'data>(
             }
             TypeRef::Table(ref tab) => {
                 environ.declare_table_import(
-                    TableType {
-                        ty: wpreftype_to_type(tab.element_type)?,
-                        minimum: tab.initial as u32,
-                        maximum: tab.maximum.map(|v| v as u32),
-                        readonly: false,
-                    },
+                    TableType::new(
+                        wpreftype_to_type(tab.element_type)?,
+                        tab.initial as u32,
+                        tab.maximum.map(|v| v as u32),
+                    ),
                     module_name,
                     field_name,
                 )?;
@@ -227,12 +227,11 @@ pub fn parse_table_section(
         if table.ty.table64 {
             unimplemented!("64bit tables are not implemented yet");
         }
-        environ.declare_table(TableType {
-            ty: wpreftype_to_type(table.ty.element_type).unwrap(),
-            minimum: table.ty.initial as u32,
-            maximum: table.ty.maximum.map(|v| v as u32),
-            readonly: false,
-        })?;
+        environ.declare_table(TableType::new(
+            wpreftype_to_type(table.ty.element_type).unwrap(),
+            table.ty.initial as u32,
+            table.ty.maximum.map(|v| v as u32),
+        ))?;
     }
 
     Ok(())

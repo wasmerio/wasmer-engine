@@ -45,7 +45,7 @@ pub unsafe extern "C" fn wasm_table_new(
     let store = store?;
     let table_type = table_type?;
     let table_type = table_type.inner()._table_type;
-    let init_val = init_value(init, table_type.ty);
+    let init_val = init_value(init, table_type.ty());
 
     let created = c_try!(store.inner.with_mut(|mut store_mut| Table::new(
         &mut store_mut,
@@ -127,7 +127,7 @@ fn set_element(
     index: wasm_table_size_t,
     r: *const wasm_ref_t,
 ) -> Result<(), TableError> {
-    let value = init_value(r, table.ty(store).ty);
+    let value = init_value(r, table.ty(store).ty());
     table.set(store, index, value)
 }
 
@@ -139,7 +139,7 @@ fn grow(
     delta: wasm_table_size_t,
     init: *const wasm_ref_t,
 ) -> Result<u32, TableError> {
-    let init_val = init_value(init, table.ty(store).ty);
+    let init_val = init_value(init, table.ty(store).ty());
     table.grow(store, delta, init_val)
 }
 

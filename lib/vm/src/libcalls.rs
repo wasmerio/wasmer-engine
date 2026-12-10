@@ -272,7 +272,7 @@ pub unsafe extern "C" fn wasmer_vm_table_fill(
         let result = {
             let table_index = TableIndex::from_u32(table_index);
             let instance = (*vmctx).instance_mut();
-            let elem = match instance.get_table(table_index).ty().ty {
+            let elem = match instance.get_table(table_index).ty().ty() {
                 Type::ExternRef => TableElement::ExternRef(item.extern_ref),
                 Type::FuncRef => TableElement::FuncRef(item.func_ref),
                 _ => panic!("Unrecognized table type: does not contain references"),
@@ -384,7 +384,7 @@ pub unsafe extern "C" fn wasmer_vm_table_set(
         let instance = (*vmctx).instance_mut();
         let table_index = LocalTableIndex::from_u32(table_index);
 
-        let elem = match instance.get_local_table(table_index).ty().ty {
+        let elem = match instance.get_local_table(table_index).ty().ty() {
             Type::ExternRef => TableElement::ExternRef(value.extern_ref),
             Type::FuncRef => TableElement::FuncRef(value.func_ref),
             _ => panic!("Unrecognized table type: does not contain references"),
@@ -414,7 +414,7 @@ pub unsafe extern "C" fn wasmer_vm_imported_table_set(
     unsafe {
         let instance = (*vmctx).instance_mut();
         let table_index = TableIndex::from_u32(table_index);
-        let elem = match instance.get_table(table_index).ty().ty {
+        let elem = match instance.get_table(table_index).ty().ty() {
             Type::ExternRef => TableElement::ExternRef(value.extern_ref),
             Type::FuncRef => TableElement::FuncRef(value.func_ref),
             _ => panic!("Unrecognized table type: does not contain references"),
@@ -445,7 +445,7 @@ pub unsafe extern "C" fn wasmer_vm_table_grow(
             let instance = (*vmctx).instance_mut();
             let table_index = LocalTableIndex::from_u32(table_index);
 
-            let init_value = match instance.get_local_table(table_index).ty().ty {
+            let init_value = match instance.get_local_table(table_index).ty().ty() {
                 Type::ExternRef => TableElement::ExternRef(init_value.extern_ref),
                 Type::FuncRef => TableElement::FuncRef(init_value.func_ref),
                 _ => panic!("Unrecognized table type: does not contain references"),
@@ -474,7 +474,7 @@ pub unsafe extern "C" fn wasmer_vm_imported_table_grow(
         on_host_stack(|| {
             let instance = (*vmctx).instance_mut();
             let table_index = TableIndex::from_u32(table_index);
-            let init_value = match instance.get_table(table_index).ty().ty {
+            let init_value = match instance.get_table(table_index).ty().ty() {
                 Type::ExternRef => TableElement::ExternRef(init_value.extern_ref),
                 Type::FuncRef => TableElement::FuncRef(init_value.func_ref),
                 _ => panic!("Unrecognized table type: does not contain references"),

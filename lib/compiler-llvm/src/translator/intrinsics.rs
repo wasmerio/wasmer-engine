@@ -1666,7 +1666,7 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
                 // slot holds a pointer to it, like an imported memory.
                 let local_memory_index = wasm_module.local_memory_index(index);
                 let inline_memory_index =
-                    local_memory_index.filter(|_| !wasm_module.memories[index].shared);
+                    local_memory_index.filter(|_| !wasm_module.memories[index].is_shared());
                 let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
                     let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
                     let offset = intrinsics.i32_ty.const_int(offset.into(), false);
@@ -2484,8 +2484,8 @@ pub fn tbaa_label<'ctx>(
 
 fn is_table_growable(module: &WasmerCompilerModule, index: TableIndex) -> Option<bool> {
     let table = module.tables.get(index)?;
-    match table.maximum {
+    match table.maximum() {
         None => Some(true),
-        Some(max) => Some(max > table.minimum),
+        Some(max) => Some(max > table.minimum()),
     }
 }

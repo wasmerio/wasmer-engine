@@ -106,7 +106,7 @@ impl Memory {
     }
 
     pub(crate) fn copy(&self, store: &impl AsStoreRef) -> Result<SharedMemory, MemoryError> {
-        if self.ty(store).shared {
+        if self.ty(store).is_shared() {
             let mem = self.handle.get(store.as_store_ref().objects().as_sys());
             let copied = mem.copy()?;
             let ops: Option<Arc<dyn SharedMemoryOps + Send + Sync>> = copied
@@ -384,7 +384,7 @@ mod tests {
     fn shared_memory_keeps_a_custom_memory() {
         let count = |count: &AtomicUsize| count.load(Ordering::SeqCst);
         let raw =
-            VMSharedMemory::new(&MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true), &MemoryStyle::Static).unwrap();
+            VMSharedMemory::new(&MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true).unwrap(), &MemoryStyle::Static).unwrap();
         let counts = Arc::<Counts>::default();
         let custom = Counting {
             memory: raw.clone(),

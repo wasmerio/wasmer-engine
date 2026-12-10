@@ -49,7 +49,7 @@ fn set_table_item(
     item_index: u32,
     item: TableElement,
 ) -> Result<(), TableError> {
-    validate_table_item_type(table.ty().ty, &item)?;
+    validate_table_item_type(table.ty().ty(), &item)?;
     range_end(item_index, 1, table.size())?;
 
     table.set(item_index, item).map_err(trap_error)
@@ -108,7 +108,7 @@ impl Table {
         ty: TableType,
         init: Value,
     ) -> Result<Self, TableError> {
-        let item = value_to_table_element(store, ty.ty, init)?;
+        let item = value_to_table_element(store, ty.ty(), init)?;
         let mut store = store.as_store_mut();
         let tunables = store.engine().tunables();
         let style = tunables.table_style(&ty);
@@ -160,7 +160,7 @@ impl Table {
         index: u32,
         val: Value,
     ) -> Result<(), TableError> {
-        let item = value_to_table_element(store, self.ty(store).ty, val)?;
+        let item = value_to_table_element(store, self.ty(store).ty(), val)?;
         set_table_item(
             self.handle.get_mut(store.objects_mut().as_sys_mut()),
             index,
@@ -180,7 +180,7 @@ impl Table {
         delta: u32,
         init: Value,
     ) -> Result<u32, TableError> {
-        let item = value_to_table_element(store, self.ty(store).ty, init)?;
+        let item = value_to_table_element(store, self.ty(store).ty(), init)?;
         let table = self.handle.get_mut(store.objects_mut().as_sys_mut());
         let current = table.size();
 
@@ -196,7 +196,7 @@ impl Table {
         val: Value,
         len: u32,
     ) -> Result<(), TableError> {
-        let item = value_to_table_element(store, self.ty(store).ty, val)?;
+        let item = value_to_table_element(store, self.ty(store).ty(), val)?;
         let table = self.handle.get_mut(store.objects_mut().as_sys_mut());
         let end = range_end(dst_index, len, table.size())?;
         for index in dst_index..end {

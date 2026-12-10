@@ -137,7 +137,7 @@ pub fn resolve_imports(
                     ImportIndex::Table(index) => {
                         let import_table_ty = t.ty();
                         let expected_table_ty = &module.tables[*index];
-                        if import_table_ty.ty != expected_table_ty.ty {
+                        if import_table_ty.ty() != expected_table_ty.ty() {
                             return Err(LinkError::Import(
                                 import_key.module.to_string(),
                                 import_key.field.to_string(),

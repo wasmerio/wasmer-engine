@@ -213,9 +213,7 @@ struct VMMemoryConfig {
 
 impl VMMemoryConfig {
     fn ty(&self, minimum: Pages) -> MemoryType {
-        let mut out = self.memory;
-        out.minimum = minimum;
-
+        let Ok(out) = MemoryType::new(minimum, self.memory.maximum(), self.memory.is_shared());
         out
     }
 
@@ -319,26 +317,26 @@ impl VMOwnedMemory {
         memory_type: MmapType,
     ) -> Result<Self, MemoryError> {
         unsafe {
-            if memory.minimum > Pages::max_value() {
+            if memory.minimum() > Pages::max_value() {
                 return Err(MemoryError::MinimumMemoryTooLarge {
-                    min_requested: memory.minimum,
+                    min_requested: memory.minimum(),
                     max_allowed: Pages::max_value(),
                 });
             }
             // `maximum` cannot be set to more than `65536` pages.
-            if let Some(max) = memory.maximum {
+            if let Some(max) = memory.maximum() {
                 if max > Pages::max_value() {
                     return Err(MemoryError::MaximumMemoryTooLarge {
                         max_requested: max,
                         max_allowed: Pages::max_value(),
                     });
                 }
-                if max < memory.minimum {
+                if max < memory.minimum() {
                     return Err(MemoryError::InvalidMemory {
                         reason: format!(
                             "the maximum ({} pages) is less than the minimum ({} pages)",
                             max.pages(),
-                            memory.minimum.pages()
+                            memory.minimum().pages()
                         ),
                     });
                 }
@@ -351,19 +349,19 @@ impl VMOwnedMemory {
             let minimum_pages = match style {
                 // A shared memory is used from other threads while it grows,
                 // so it must never move: reserve its maximum up front.
-                MemoryStyle::Dynamic { .. } if memory.shared => {
-                    memory.maximum.unwrap_or_else(Pages::max_value)
+                MemoryStyle::Dynamic { .. } if memory.is_shared() => {
+                    memory.maximum().unwrap_or_else(Pages::max_value)
                 }
-                MemoryStyle::Dynamic { .. } => memory.minimum,
+                MemoryStyle::Dynamic { .. } => memory.minimum(),
                 MemoryStyle::Static => {
                     let bound = MemoryStyle::static_bound();
-                    assert_ge!(bound, memory.minimum);
+                    assert_ge!(bound, memory.minimum());
                     bound
                 }
             };
             let minimum_bytes = minimum_pages.bytes().0;
             let request_bytes = minimum_bytes.checked_add(offset_guard_bytes).unwrap();
-            let mapped_pages = memory.minimum;
+            let mapped_pages = memory.minimum();
             let mapped_bytes = mapped_pages.bytes();
 
             let mut alloc = Mmap::accessible_reserved(
@@ -377,7 +375,7 @@ impl VMOwnedMemory {
 
             let base_ptr = alloc.as_mut_ptr();
             let mem_length = memory
-                .minimum
+                .minimum()
                 .bytes()
                 .0
                 .max(alloc.as_slice_accessible().len());
@@ -403,7 +401,7 @@ impl VMOwnedMemory {
             Ok(Self {
                 mmap,
                 config: VMMemoryConfig {
-                    maximum: memory.maximum,
+                    maximum: memory.maximum(),
                     offset_guard_size: offset_guard_bytes,
                     memory: *memory,
                     style: *style,
@@ -818,7 +816,7 @@ impl VMMemory {
     /// This creates a `Memory` with owned metadata: this can be used to create a memory
     /// that will be imported into Wasm modules.
     pub fn new(memory: &MemoryType, style: &MemoryStyle) -> Result<Self, MemoryError> {
-        Ok(if memory.shared {
+        Ok(if memory.is_shared() {
             Self(Box::new(VMSharedMemory::new(memory, style)?))
         } else {
             Self(Box::new(VMOwnedMemory::new(memory, style)?))
@@ -843,7 +841,7 @@ impl VMMemory {
         vm_memory_location: NonNull<VMMemoryDefinition>,
     ) -> Result<Self, MemoryError> {
         unsafe {
-            Ok(if memory.shared {
+            Ok(if memory.is_shared() {
                 Self(Box::new(VMSharedMemory::from_definition(
                     memory,
                     style,
@@ -1006,7 +1004,8 @@ mod tests {
     // maximum and grows in place, whatever its style.
     #[test]
     fn shared_memory_grows_in_place_up_to_its_maximum() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true).unwrap();
         let mut memory = VMSharedMemory::new(&ty, &dynamic()).unwrap();
         let before = base(&memory);
         assert_eq!(
@@ -1027,7 +1026,8 @@ mod tests {
     // grow beyond it, rather than move.
     #[test]
     fn shared_memory_never_moves_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false).unwrap();
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap().to_shared();
         let before = base(&memory);
         assert!(memory.grow(Pages::ONE).is_err());
@@ -1038,7 +1038,8 @@ mod tests {
     // An unshared memory may still move to grow.
     #[test]
     fn owned_memory_moves_to_grow_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
+        let ty =
+            MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false).unwrap();
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap();
         assert_eq!(
             memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),

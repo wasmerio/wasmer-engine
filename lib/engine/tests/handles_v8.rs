@@ -79,7 +79,11 @@ fn a_handle_belongs_to_its_store() {
         assert!(!table.is_from_store(&second));
     }
     for memory in [
-        &Memory::new(&mut first, MemoryType::new(Pages::ONE, None, false)).unwrap(),
+        &Memory::new(
+            &mut first,
+            MemoryType::new(Pages::ONE, None, false).unwrap(),
+        )
+        .unwrap(),
         exports.get_memory("memory").unwrap(),
     ] {
         assert!(memory.is_from_store(&first));
@@ -111,7 +115,11 @@ fn an_import_of_another_store_is_refused() {
     let mut second = Store::default();
     let function = Function::new_typed(&mut first, || {});
     let global = Global::new(&mut first, Value::I32(1)).unwrap();
-    let memory = Memory::new(&mut first, MemoryType::new(Pages::ONE, None, false)).unwrap();
+    let memory = Memory::new(
+        &mut first,
+        MemoryType::new(Pages::ONE, None, false).unwrap(),
+    )
+    .unwrap();
     let cases = [
         (
             r#"(import "h" "x" (func))"#,

@@ -31,10 +31,10 @@ impl Memory {
         let mut store_mut = store.as_store_mut();
         let v8_store = store_mut.inner.store.as_v8();
 
-        let max_requested = ty.maximum.unwrap_or(Pages::max_value());
+        let max_requested = ty.maximum().unwrap_or(Pages::max_value());
 
-        let min = ty.minimum.pages();
-        let max = ty.maximum.map_or(wasm_limits_max_default, Pages::pages);
+        let min = ty.minimum().pages();
+        let max = ty.maximum().map_or(wasm_limits_max_default, Pages::pages);
 
         if max_requested.pages() < min {
             return Err(MemoryError::InvalidMemory {
@@ -56,7 +56,7 @@ impl Memory {
         let limits = Box::into_raw(Box::new(wasm_limits_t {
             min,
             max,
-            shared: ty.shared,
+            shared: ty.is_shared(),
         }));
 
         let memorytype = unsafe { wasm_memorytype_new(limits) };
@@ -88,21 +88,10 @@ impl Memory {
         let memory_type: *mut wasm_memorytype_t = unsafe { wasm_memory_type(self.handle.0) };
         let limits: *const wasm_limits_t = unsafe { wasm_memorytype_limits(memory_type) };
 
-        MemoryType {
-            shared: unsafe { (*limits).shared },
-            minimum: Pages::try_from_pages(unsafe { (*limits).min })
-                .expect("V8 memory minimum must fit in wasm32 pages"),
-            maximum: unsafe {
-                if (*limits).max == wasm_limits_max_default {
-                    None
-                } else {
-                    Some(
-                        Pages::try_from_pages((*limits).max)
-                            .expect("V8 memory maximum must fit in wasm32 pages"),
-                    )
-                }
-            },
-        }
+        let limits = unsafe { *limits };
+        let maximum = (limits.max != wasm_limits_max_default).then_some(limits.max);
+        MemoryType::new(limits.min, maximum, limits.shared)
+            .expect("V8 memory limits must fit in wasm32 pages")
     }
 
     pub fn size(&self, store: &impl AsStoreRef) -> Pages {
@@ -175,7 +164,7 @@ impl Memory {
         check_owner(store, self.store_id);
 
         let ty = self.ty(store);
-        if !ty.shared {
+        if !ty.is_shared() {
             return Err(MemoryError::MemoryNotShared);
         }
 
@@ -183,9 +172,9 @@ impl Memory {
         let v8_store = store_ref.inner.store.as_v8();
 
         let limits = wasm_limits_t {
-            min: ty.minimum.pages(),
-            max: ty.maximum.unwrap_or(Pages::max_value()).pages(),
-            shared: ty.shared,
+            min: ty.minimum().pages(),
+            max: ty.maximum().unwrap_or(Pages::max_value()).pages(),
+            shared: ty.is_shared(),
         };
 
         let memorytype = unsafe { wasm_memorytype_new(&limits) };

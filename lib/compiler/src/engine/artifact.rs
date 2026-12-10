@@ -900,7 +900,7 @@ impl Artifact {
                 .tables
                 .values()
                 .skip(module.num_imported_tables)
-                .fold(0u32, |total, ty| total.saturating_add(ty.minimum));
+                .fold(0u32, |total, ty| total.saturating_add(ty.minimum()));
             let table_allocation_room = tunables
                 .max_table_elements()
                 .saturating_sub(initial_table_elements);
