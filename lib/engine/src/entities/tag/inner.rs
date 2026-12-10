@@ -1,7 +1,7 @@
 use wasmer_types::{TagType, Type};
 
 use crate::{
-    AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, RuntimeError,
+    AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, TagError,
     macros::backend::{gen_rt_ty, match_rt},
     vm::{VMExtern, VMExternTag},
 };
@@ -20,7 +20,7 @@ impl BackendTag {
     pub fn new<P: Into<Box<[Type]>>>(
         store: &mut impl AsStoreMut,
         params: P,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TagError> {
         match &store.as_store_mut().inner.store {
             #[cfg(feature = "sys")]
             crate::BackendStore::Sys(_) => {

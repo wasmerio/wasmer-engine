@@ -93,7 +93,7 @@ pub(crate) fn analyze_readonly_funcref_table(
 
     // We're expecting all table elements are initialized except the first one (null pointer).
     if table_initializer.offset_expr != InitExpr::new([InitExprOp::I32Const(1)])
-        || table_initializer.elements.len() as u32 != table.minimum.saturating_sub(1)
+        || table_initializer.elements.len() as u32 != table.minimum().saturating_sub(1)
     {
         return Ok(None);
     }

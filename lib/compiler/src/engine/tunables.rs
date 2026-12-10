@@ -130,7 +130,7 @@ pub trait Tunables {
             .tables
             .values()
             .skip(module.num_imported_tables)
-            .fold(0u32, |total, ty| total.saturating_add(ty.minimum));
+            .fold(0u32, |total, ty| total.saturating_add(ty.minimum()));
         if total_table_elements > max_table_elements {
             return Err(LinkError::Resource(format!(
                 "Total table ({total_table_elements}) is larger than maximum allowed size ({max_table_elements})!",

@@ -1,5 +1,5 @@
 //! The WebAssembly possible errors
-use crate::{ExternType, Pages, progress::UserAbort};
+use crate::{ExternType, Pages, PagesError, progress::UserAbort};
 use std::io;
 use thiserror::Error;
 
@@ -54,7 +54,7 @@ pub enum MemoryError {
     Region(String),
     /// The operation would cause the size of the memory to exceed the maximum or would cause
     /// an overflow leading to unindexable memory.
-    #[error("The memory could not grow: current size {} pages, requested increase: {} pages", current.0, attempted_delta.0)]
+    #[error("The memory could not grow: current size {} pages, requested increase: {} pages", current.pages(), attempted_delta.pages())]
     CouldNotGrow {
         /// The current size in pages.
         current: Pages,
@@ -68,7 +68,7 @@ pub enum MemoryError {
         reason: String,
     },
     /// Caller asked for more minimum memory than we can give them.
-    #[error("The minimum requested ({} pages) memory is greater than the maximum allowed memory ({} pages)", min_requested.0, max_allowed.0)]
+    #[error("The minimum requested ({} pages) memory is greater than the maximum allowed memory ({} pages)", min_requested.pages(), max_allowed.pages())]
     MinimumMemoryTooLarge {
         /// The number of pages requested as the minimum amount of memory.
         min_requested: Pages,
@@ -76,7 +76,7 @@ pub enum MemoryError {
         max_allowed: Pages,
     },
     /// Caller asked for a maximum memory greater than we can give them.
-    #[error("The maximum requested memory ({} pages) is greater than the maximum allowed memory ({} pages)", max_requested.0, max_allowed.0)]
+    #[error("The maximum requested memory ({} pages) is greater than the maximum allowed memory ({} pages)", max_requested.pages(), max_allowed.pages())]
     MaximumMemoryTooLarge {
         /// The number of pages requested as the maximum amount of memory.
         max_requested: Pages,
@@ -96,9 +96,26 @@ pub enum MemoryError {
     /// An atomic operation failed.
     #[error("Atomic operation failed: {0}")]
     AtomicOperationFailed(AtomicsError),
+    /// A page count given to the memory is not one.
+    #[error("{0}")]
+    InvalidPages(PagesError),
     /// A user defined error value, used for error cases not listed above.
     #[error("A user-defined error occurred: {0}")]
     Generic(String),
+}
+
+impl From<PagesError> for MemoryError {
+    fn from(error: PagesError) -> Self {
+        Self::InvalidPages(error)
+    }
+}
+
+/// What converting [`Pages`] to itself cannot fail with: so a memory takes both page counts that
+/// are checked and ones that are not yet.
+impl From<std::convert::Infallible> for MemoryError {
+    fn from(error: std::convert::Infallible) -> Self {
+        match error {}
+    }
 }
 
 /// Error that can occur during atomic operations. (notify/wait)

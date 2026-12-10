@@ -3,7 +3,7 @@ use wasmer_types::{FunctionType, RawValue};
 use crate::{
     AsStoreMut, AsStoreRef, CallWrapper, ExportError, Exportable, Extern, FunctionEnv,
     FunctionEnvMut, HostFunction, TypedFunction, Value, WasmTypeList, WithEnv, WithoutEnv,
-    error::RuntimeError,
+    error::{FunctionTypeError, RuntimeError},
     macros::backend::{gen_rt_ty, match_rt},
     vm::{VMExtern, VMExternFunction, VMFuncRef},
 };
@@ -452,7 +452,7 @@ impl BackendFunction {
     /// #
     /// let sum = instance.exports.get_function("sum").unwrap();
     ///
-    /// // This results in an error: `RuntimeError`
+    /// // This results in an error: `FunctionTypeError`
     /// let sum_typed : TypedFunction<(i64, i64), i32> = sum.typed(&mut store).unwrap();
     /// ```
     ///
@@ -478,42 +478,22 @@ impl BackendFunction {
     /// #
     /// let sum = instance.exports.get_function("sum").unwrap();
     ///
-    /// // This results in an error: `RuntimeError`
+    /// // This results in an error: `FunctionTypeError`
     /// let sum_typed: TypedFunction<(i32, i32), i64> = sum.typed(&mut store).unwrap();
     /// ```
     #[inline]
     pub fn typed<Args, Rets>(
         &self,
         store: &impl AsStoreRef,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, FunctionTypeError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
     {
-        let ty = self.ty(store);
-
-        // type check
-        {
-            let expected = ty.params();
-            let given = Args::wasm_types();
-
-            if expected != given {
-                return Err(RuntimeError::new(format!(
-                    "given types (`{given:?}`) for the function arguments don't match the actual types (`{expected:?}`)",
-                )));
-            }
-        }
-
-        {
-            let expected = ty.results();
-            let given = Rets::wasm_types();
-
-            if expected != given {
-                // todo: error result types don't match
-                return Err(RuntimeError::new(format!(
-                    "given types (`{given:?}`) for the function results don't match the actual types (`{expected:?}`)",
-                )));
-            }
+        let expected = self.ty(store);
+        if expected.params() != Args::wasm_types() || expected.results() != Rets::wasm_types() {
+            let found = FunctionType::new(Args::wasm_types(), Rets::wasm_types());
+            return Err(FunctionTypeError { expected, found });
         }
 
         Ok(TypedFunction::new(store, super::Function(self.clone())))

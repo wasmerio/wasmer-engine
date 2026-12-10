@@ -291,7 +291,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                             .expect("fixed funcref table must have inline VMContext storage"),
                     )?,
                     TableSize::Static {
-                        bound: table.minimum,
+                        bound: table.minimum(),
                     },
                     u32::from(self.offsets.size_of_vmcaller_checked_anyfunc()),
                     true,
@@ -324,7 +324,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     }
                 };
 
-                let flags = if Some(table.minimum) == table.maximum {
+                let flags = if Some(table.minimum()) == table.maximum() {
                     // A fixed-size table can't be resized so its base address won't
                     // change.
                     insert_mem_flags(func, MemFlagsData::trusted().with_readonly(true))
@@ -338,9 +338,9 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     flags,
                 });
 
-                let bound = if Some(table.minimum) == table.maximum {
+                let bound = if Some(table.minimum()) == table.maximum() {
                     TableSize::Static {
-                        bound: table.minimum,
+                        bound: table.minimum(),
                     }
                 } else {
                     let flags = insert_mem_flags(func, MemFlagsData::trusted());
@@ -1580,7 +1580,7 @@ impl FuncEnvironment<'_> {
     fn inline_memory_definition(&self, index: MemoryIndex) -> Option<LocalMemoryIndex> {
         self.module
             .local_memory_index(index)
-            .filter(|_| !self.module.memories[index].shared)
+            .filter(|_| !self.module.memories[index].is_shared())
     }
 
     /// The `VMContext` offset of the pointer to the `VMMemoryDefinition` of a
@@ -1922,7 +1922,7 @@ impl FuncEnvironment<'_> {
 
         // If necessary, check the signature.
         match self.table_styles[table_index] {
-            TableStyle::CallerChecksSignature => {
+            TableStyle::CallerChecksSignature | TableStyle::ReadonlyCallerChecksSignature => {
                 let sig_hash_type = ir::types::I64;
                 let expected_sig_hash = builder.ins().iconst(
                     sig_hash_type,
@@ -2264,7 +2264,7 @@ impl FuncEnvironment<'_> {
         index: MemoryIndex,
         _heap: Heap,
     ) -> WasmResult<ir::Value> {
-        if self.module.memories[index].shared {
+        if self.module.memories[index].is_shared() {
             let (func_sig, index_arg, func_idx) = self.get_memory_size_func(pos.func, index);
             let memory_index = pos.ins().iconst(I32, index_arg as i64);
             let (vmctx, func_addr) =

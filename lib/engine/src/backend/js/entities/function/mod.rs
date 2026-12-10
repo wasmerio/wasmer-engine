@@ -808,10 +808,9 @@ struct AsyncHost<T> {
 
 #[cfg(feature = "async")]
 impl<T: 'static> AsyncHost<T> {
-    /// The body of the `WebAssembly.Suspending` import a guest calls, given
-    /// the arguments in an array: it returns the promise the guest waits on.
-    /// Nothing of the host function runs here: its future runs on the
-    /// microtask queue, once the guest waits.
+    /// The body of a call, given the arguments in an array: it polls the host
+    /// future once, and has the guest wait for the rest if it must (see
+    /// `jspi::start`).
     ///
     /// Parameters that are all numbers arrive as they are, with no array in
     /// between; the body is then the function itself. Returns the body, and
@@ -824,15 +823,15 @@ impl<T: 'static> AsyncHost<T> {
                 arity,
                 Box::new(move |numbers| {
                     let numbers = Arguments::Numbers(numeric::copy(numbers));
-                    let (host, args) = (Rc::clone(&self), numbers);
-                    jspi::start(id, move || host.import(args))
+                    let host = Rc::clone(&self);
+                    jspi::start(id, self.ty.results(), move || host.import(numbers))
                 }),
             );
             return (start.into(), false);
         }
         let start = Closure::wrap(Box::new(move |args: Array| {
-            let (host, args) = (Rc::clone(&self), Arguments::Array(args));
-            jspi::start(id, move || host.import(args))
+            let host = Rc::clone(&self);
+            jspi::start(id, self.ty.results(), move || host.import(Arguments::Array(args)))
         }) as Box<dyn Fn(Array) -> Result<JsValue, JsValue>>);
         (start.into_js_value(), true)
     }

@@ -287,7 +287,7 @@ impl Instance {
     /// Whether the indexed local memory is shared, so that its `VMContext`
     /// slot holds a pointer to its definition rather than the definition.
     fn is_local_memory_shared(&self, index: LocalMemoryIndex) -> bool {
-        self.module.memories[self.module.memory_index(index)].shared
+        self.module.memories[self.module.memory_index(index)].is_shared()
     }
 
     /// Return a pointer to the `VMMemoryDefinition`s.
@@ -673,7 +673,7 @@ impl Instance {
         }
 
         for (dst, src) in (dst..dst + len).zip(src..src + len) {
-            let element = match table.ty().ty {
+            let element = match table.ty().ty() {
                 wasmer_types::Type::FuncRef => TableElement::FuncRef(elem[src as usize]),
                 wasmer_types::Type::ExternRef => {
                     // Externref element expressions can only produce null here.
@@ -1635,7 +1635,7 @@ fn initialize_tables(instance: &mut Instance) -> Result<(), Trap> {
             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
         }
 
-        if let wasmer_types::Type::FuncRef = table.ty().ty {
+        if let wasmer_types::Type::FuncRef = table.ty().ty() {
             for (i, func_idx) in init.elements.iter().enumerate() {
                 let anyfunc = instance.func_ref(*func_idx);
                 table

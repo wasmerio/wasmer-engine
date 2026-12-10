@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, Pages, SharedMemory};
+use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, SharedMemory};
 
 /// What [`wait`] returns when it was woken by a notify.
 pub const WAIT_OK: i32 = 0;
@@ -67,10 +67,10 @@ impl AtomicOp {
 /// within the 32-bit address space.
 pub fn shared_memory_type(minimum: u32, maximum: Option<u32>) -> Option<MemoryType> {
     let maximum = maximum?;
-    if minimum > maximum || maximum > Pages::max_value().0 {
+    if minimum > maximum {
         return None;
     }
-    Some(MemoryType::new(Pages(minimum), Some(Pages(maximum)), true))
+    MemoryType::new(minimum, Some(maximum), true).ok()
 }
 
 /// Copies `destination.len()` bytes of `memory` from `offset`.

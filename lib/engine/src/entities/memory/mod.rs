@@ -55,7 +55,9 @@ impl Memory {
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value};
     /// # let mut store = Store::default();
     /// #
-    /// let m = Memory::new(&mut store, MemoryType::new(1, None, false)).unwrap();
+    /// let page = Pages::ONE;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, None, false)?)?;
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn new(store: &mut impl AsStoreMut, ty: MemoryType) -> Result<Self, MemoryError> {
         BackendMemory::new(store, ty).map(Self)
@@ -80,10 +82,11 @@ impl Memory {
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value};
     /// # let mut store = Store::default();
     /// #
-    /// let mt = MemoryType::new(1, None, false);
-    /// let m = Memory::new(&mut store, mt).unwrap();
+    /// let mt = MemoryType::new(Pages::ONE, None, false)?;
+    /// let m = Memory::new(&mut store, mt)?;
     ///
     /// assert_eq!(m.ty(&mut store), mt);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn ty(&self, store: &impl AsStoreRef) -> MemoryType {
         self.0.ty(store)
@@ -109,28 +112,34 @@ impl Memory {
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value, WASM_MAX_PAGES};
     /// # let mut store = Store::default();
     /// #
-    /// let m = Memory::new(&mut store, MemoryType::new(1, Some(3), false)).unwrap();
-    /// let p = m.grow(&mut store, 2).unwrap();
+    /// let min = Pages::ONE;
+    /// let max = Pages::try_from_pages(3)?;
+    /// let m = Memory::new(&mut store, MemoryType::new(min, Some(max), false)?)?;
+    /// let p = m.grow(&mut store, Pages::try_from_pages(2)?)?;
     ///
-    /// assert_eq!(p, Pages(1));
-    /// assert_eq!(m.view(&mut store).size(), Pages(3));
+    /// assert_eq!(p, min);
+    /// assert_eq!(m.view(&store).size(), max);
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     ///
     /// # Errors
     ///
     /// Returns an error if memory can't be grown by the specified amount
-    /// of pages.
+    /// of pages, or if `delta` is not a page count ([`MemoryError::InvalidPages`]).
     ///
+    /// `delta` is [`Pages`], or a number of pages such as a `u32`.
     /// ```should_panic
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value, WASM_MAX_PAGES};
     /// # use wasmer_engine::FunctionEnv;
     /// # let mut store = Store::default();
     /// # let env = FunctionEnv::new(&mut store, ());
     /// #
-    /// let m = Memory::new(&mut store, MemoryType::new(1, Some(1), false)).unwrap();
+    /// let page = Pages::ONE;
+    /// let m = Memory::new(&mut store, MemoryType::new(page, Some(page), false)?)?;
     ///
     /// // This results in an error: `MemoryError::CouldNotGrow`.
-    /// let s = m.grow(&mut store, 1).unwrap();
+    /// let s = m.grow(&mut store, page).unwrap();
+    /// # Ok::<(), Box<dyn std::error::Error>>(())
     /// ```
     pub fn grow<IntoPages>(
         &self,
@@ -138,8 +147,10 @@ impl Memory {
         delta: IntoPages,
     ) -> Result<Pages, MemoryError>
     where
-        IntoPages: Into<Pages>,
+        IntoPages: TryInto<Pages>,
+        MemoryError: From<IntoPages::Error>,
     {
+        let delta: Pages = delta.try_into()?;
         self.0.grow(store, delta)
     }
 
@@ -201,7 +212,7 @@ impl Memory {
         store: &impl AsStoreRef,
         new_store: &mut impl AsStoreMut,
     ) -> Result<Self, MemoryError> {
-        if !self.ty(store).shared {
+        if !self.ty(store).is_shared() {
             return Err(MemoryError::MemoryNotShared);
         }
 
