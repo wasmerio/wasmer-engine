@@ -613,7 +613,7 @@ fn test_memory_type_takes_numbers_of_pages() -> Result<(), String> {
         MemoryType::new(Pages::ONE, None, true).unwrap().minimum(),
         Pages::ONE
     );
-    assert_eq!(of(Pages::ONE, Pages(10)), numbers);
+    assert_eq!(of(Pages::ONE, Pages::try_from(10).unwrap()), numbers);
     for (minimum, maximum) in [
         (wasmer_engine::WASM_MAX_PAGES + 1, None),
         (1, Some(wasmer_engine::WASM_MAX_PAGES + 1)),

@@ -20,16 +20,13 @@ pub const WASM_MAX_PAGES: u32 = 0x10000;
 pub const WASM_MIN_PAGES: u32 = 0x100;
 
 /// Units of WebAssembly pages (as specified to be 65,536 bytes).
-///
-/// The count is public, as it always was, so `Pages(n)` is not checked: [`Pages::try_from_pages`]
-/// and `Pages::try_from(n)` refuse one above [`WASM_MAX_PAGES`].
 #[derive(
     Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, RkyvSerialize, RkyvDeserialize, Archive,
 )]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug), compare(PartialEq, PartialOrd))]
-pub struct Pages(pub u32);
+pub struct Pages(u32);
 
 impl Pages {
     /// Zero WebAssembly pages.
@@ -92,8 +89,8 @@ impl fmt::Debug for Pages {
     }
 }
 
-/// A page count, as `Pages` took it before it checked it: one above [`WASM_MAX_PAGES`] is an
-/// error.
+/// A page count, checked as [`Pages::try_from_pages`] checks it: one above [`WASM_MAX_PAGES`] is
+/// an error.
 impl TryFrom<u32> for Pages {
     type Error = PagesError;
 

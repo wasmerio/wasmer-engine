@@ -839,9 +839,10 @@ mod tests {
 
     #[test]
     fn a_memory_type_takes_pages_without_failing_and_checks_numbers() {
-        let Ok(ty) = MemoryType::new(Pages::ONE, Some(Pages(4)), true);
+        let four = Pages::try_from(4u32).unwrap();
+        let Ok(ty) = MemoryType::new(Pages::ONE, Some(four), true);
         assert_eq!(ty.minimum(), Pages::ONE);
-        assert_eq!(ty.maximum(), Some(Pages(4)));
+        assert_eq!(ty.maximum(), Some(four));
         assert!(ty.is_shared());
         assert_eq!(MemoryType::new(1u32, Some(4), true), Ok(ty));
         assert_eq!(

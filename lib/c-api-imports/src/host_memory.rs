@@ -9,7 +9,7 @@ use std::{
     time::Duration,
 };
 
-use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, Pages, SharedMemory};
+use wasmer_api::{AsStoreRef, Memory, MemoryLocation, MemoryType, SharedMemory};
 
 /// What [`wait`] returns when it was woken by a notify.
 pub const WAIT_OK: i32 = 0;
