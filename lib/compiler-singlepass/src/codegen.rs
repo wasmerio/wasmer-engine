@@ -31,15 +31,12 @@ use wasmer_compiler::{
     },
 };
 
+use wasmer_types::target::{CallingConvention, Target};
 use wasmer_types::{
     CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, GlobalIndex,
     LocalFunctionIndex, MemoryIndex, MemoryStyle, ModuleInfo, SignatureIndex, TableIndex, TrapCode,
     Type, VMBuiltinFunctionIndex, VMOffsets,
     entity::{EntityRef, PrimaryMap},
-};
-use wasmer_types::{
-    target::{CallingConvention, Target},
-    vmctx_offset,
 };
 
 #[allow(type_alias_bounds)]
@@ -986,7 +983,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             self,
             need_check,
             is_indirect,
-            vmctx_offset(offset)?,
+            offset.try_into()?,
             self.special_labels.heap_access_oob,
             self.special_labels.unaligned_atomic,
         )
@@ -1051,7 +1048,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             Size::S64,
             Location::Memory(
                 self.machine.get_vmctx_reg(),
-                vmctx_offset(self.vmoffsets.vmctx_interrupt_slot())?,
+                self.vmoffsets.vmctx_interrupt_slot().try_into()?,
             ),
             Location::GPR(reg),
         )?;
@@ -1323,7 +1320,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 {
                     let offset = self.vmoffsets.vmctx_vmglobal_definition(local_global_index);
                     (
-                        Location::Memory(self.machine.get_vmctx_reg(), vmctx_offset(offset)?),
+                        Location::Memory(self.machine.get_vmctx_reg(), offset.try_into()?),
                         None,
                     )
                 } else {
@@ -1334,7 +1331,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         .vmctx_vmglobal_import_definition(global_index);
                     self.machine.emit_relaxed_mov(
                         Size::S64,
-                        Location::Memory(self.machine.get_vmctx_reg(), vmctx_offset(offset)?),
+                        Location::Memory(self.machine.get_vmctx_reg(), offset.try_into()?),
                         Location::GPR(tmp),
                     )?;
                     (Location::Memory(tmp, 0), Some(tmp))
@@ -1359,7 +1356,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 {
                     let offset = self.vmoffsets.vmctx_vmglobal_definition(local_global_index);
                     (
-                        Location::Memory(self.machine.get_vmctx_reg(), vmctx_offset(offset)?),
+                        Location::Memory(self.machine.get_vmctx_reg(), offset.try_into()?),
                         None,
                     )
                 } else {
@@ -1370,7 +1367,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         .vmctx_vmglobal_import_definition(global_index);
                     self.machine.emit_relaxed_mov(
                         Size::S64,
-                        Location::Memory(self.machine.get_vmctx_reg(), vmctx_offset(offset)?),
+                        Location::Memory(self.machine.get_vmctx_reg(), offset.try_into()?),
                         Location::GPR(tmp),
                     )?;
                     (Location::Memory(tmp, 0), Some(tmp))
@@ -2459,9 +2456,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                                 Size::S64,
                                 Location::Memory(
                                     vmctx,
-                                    vmctx_offset(
-                                        this.vmoffsets.vmctx_vmfunction_import_body(index),
-                                    )?,
+                                    this.vmoffsets
+                                        .vmctx_vmfunction_import_body(index)
+                                        .try_into()?,
                                 ),
                                 Location::GPR(target),
                             )?;
@@ -2469,9 +2466,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                                 Size::S64,
                                 Location::Memory(
                                     vmctx,
-                                    vmctx_offset(
-                                        this.vmoffsets.vmctx_vmfunction_import_vmctx(index),
-                                    )?,
+                                    this.vmoffsets
+                                        .vmctx_vmfunction_import_vmctx(index)
+                                        .try_into()?,
                                 ),
                                 Location::GPR(M::PARAM_GPRS[0]),
                             )?;
@@ -2549,7 +2546,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         Location::Imm32(
                             self.vmoffsets
                                 .vmctx_fixed_funcref_table_anyfuncs(local_table_index)
-                                .expect("fixed funcref table must have inline VMContext storage"),
+                                .expect("fixed funcref table must have inline VMContext storage")
+                                .as_u32(),
                         ),
                         Location::GPR(table_base),
                         false,
@@ -2561,11 +2559,12 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )?;
                 } else if let Some(local_table_index) = self.module.local_table_index(table_index) {
                     let (vmctx_offset_base, vmctx_offset_len) = (
-                        vmctx_offset(self.vmoffsets.vmctx_vmtable_definition(local_table_index))?,
-                        vmctx_offset(
-                            self.vmoffsets
-                                .vmctx_vmtable_definition_current_elements(local_table_index),
-                        )?,
+                        self.vmoffsets
+                            .vmctx_vmtable_definition(local_table_index)
+                            .try_into()?,
+                        self.vmoffsets
+                            .vmctx_vmtable_definition_current_elements(local_table_index)
+                            .try_into()?,
                     );
                     self.machine.move_location(
                         Size::S64,
@@ -2582,10 +2581,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     let import_offset = self.vmoffsets.vmctx_vmtable_import(table_index);
                     self.machine.move_location(
                         Size::S64,
-                        Location::Memory(
-                            self.machine.get_vmctx_reg(),
-                            vmctx_offset(import_offset)?,
-                        ),
+                        Location::Memory(self.machine.get_vmctx_reg(), import_offset.try_into()?),
                         Location::GPR(table_base),
                     )?;
 
@@ -2888,7 +2884,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if local_memory_index.is_some() {
                                 VMBuiltinFunctionIndex::get_memory32_size_index()
                             } else {
@@ -2919,9 +2915,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_memory_init_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_memory_init_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -2959,11 +2955,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(
-                            self.vmoffsets.vmctx_builtin_function(
-                                VMBuiltinFunctionIndex::get_data_drop_index(),
-                            ),
-                        )?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_data_drop_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -2989,9 +2983,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_memory_copy_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_memory_copy_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -3047,7 +3041,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(memory_fill_index))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(memory_fill_index)
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -3084,7 +3080,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if local_memory_index.is_some() {
                                 VMBuiltinFunctionIndex::get_memory32_grow_index()
                             } else {
@@ -3688,9 +3684,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_raise_trap_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_raise_trap_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5603,11 +5599,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(
-                            self.vmoffsets.vmctx_builtin_function(
-                                VMBuiltinFunctionIndex::get_func_ref_index(),
-                            ),
-                        )?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_func_ref_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5646,7 +5640,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if self.module.local_table_index(table_index).is_some() {
                                 VMBuiltinFunctionIndex::get_table_set_index()
                             } else {
@@ -5690,7 +5684,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if self.module.local_table_index(table_index).is_some() {
                                 VMBuiltinFunctionIndex::get_table_get_index()
                             } else {
@@ -5732,7 +5726,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if self.module.local_table_index(table_index).is_some() {
                                 VMBuiltinFunctionIndex::get_table_size_index()
                             } else {
@@ -5771,7 +5765,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
+                        i32::try_from(self.vmoffsets.vmctx_builtin_function(
                             if self.module.local_table_index(table_index).is_some() {
                                 VMBuiltinFunctionIndex::get_table_grow_index()
                             } else {
@@ -5815,9 +5809,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_table_copy_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_table_copy_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5860,9 +5854,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_table_fill_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_table_fill_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5897,9 +5891,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(
-                            VMBuiltinFunctionIndex::get_table_init_index(),
-                        ))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_table_init_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5937,11 +5931,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(
-                            self.vmoffsets.vmctx_builtin_function(
-                                VMBuiltinFunctionIndex::get_elem_drop_index(),
-                            ),
-                        )?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(VMBuiltinFunctionIndex::get_elem_drop_index())
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -5982,7 +5974,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(memory_atomic_wait32))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(memory_atomic_wait32)
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -6032,7 +6026,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(memory_atomic_wait64))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(memory_atomic_wait64)
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;
@@ -6081,7 +6077,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     Size::S64,
                     Location::Memory(
                         self.machine.get_vmctx_reg(),
-                        vmctx_offset(self.vmoffsets.vmctx_builtin_function(memory_atomic_notify))?,
+                        self.vmoffsets
+                            .vmctx_builtin_function(memory_atomic_notify)
+                            .try_into()?,
                     ),
                     Location::GPR(self.machine.get_gpr_for_call()),
                 )?;

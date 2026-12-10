@@ -77,7 +77,7 @@ pub use crate::store_id::StoreId;
 pub use crate::table::TableStyle;
 pub use crate::trapcode::TrapCode;
 pub use crate::utils::is_wasm;
-pub use crate::vmoffsets::{VMBuiltinFunctionIndex, VMOffsets, vmctx_offset};
+pub use crate::vmoffsets::{VMBuiltinFunctionIndex, VMOffset, VMOffsets};
 pub use serialize::ARTIFACT_VERSION;
 
 /// Offset in bytes from the beginning of the function.
