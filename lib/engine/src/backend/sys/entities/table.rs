@@ -3,12 +3,12 @@ use crate::{
     BackendTable, ExternRef, Function, TypedFunction, Value, WasmTypeList,
     backend::sys::entities::engine::NativeEngineExt,
     entities::store::{AsStoreMut, AsStoreRef},
-    entities::table::typed_element,
-    error::RuntimeError,
+    entities::table::{range_end, typed_element},
+    error::TableError,
     vm::{VMExtern, VMExternTable},
 };
 use wasmer_types::TableType;
-use wasmer_vm::{StoreHandle, TableElement, VMTable};
+use wasmer_vm::{StoreHandle, TableElement, Trap, VMTable};
 
 #[derive(Debug, Clone)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
@@ -20,13 +20,27 @@ pub struct Table {
 fn validate_table_item_type(
     table_ty: wasmer_types::Type,
     item: &TableElement,
-) -> Result<(), RuntimeError> {
-    match (table_ty, item) {
-        (wasmer_types::Type::ExternRef, TableElement::ExternRef(_))
-        | (wasmer_types::Type::FuncRef, TableElement::FuncRef(_)) => Ok(()),
-        (ty, item) => Err(RuntimeError::new(format!(
-            "value {item:?} does not match table element type {ty}"
-        ))),
+) -> Result<(), TableError> {
+    let found = match item {
+        TableElement::ExternRef(_) => wasmer_types::Type::ExternRef,
+        TableElement::FuncRef(_) => wasmer_types::Type::FuncRef,
+    };
+    if table_ty == found {
+        Ok(())
+    } else {
+        Err(TableError::TypeMismatch {
+            expected: table_ty,
+            found,
+        })
+    }
+}
+
+/// The error of a trap that a table raised as its elements were written:
+/// the ranges are checked before, so it is not one of being out of bounds.
+fn trap_error(trap: Trap) -> TableError {
+    match trap {
+        Trap::Lib { trap_code, .. } => TableError::Generic(trap_code.message().to_string()),
+        trap => TableError::Generic(trap.to_string()),
     }
 }
 
@@ -34,33 +48,44 @@ fn set_table_item(
     table: &mut VMTable,
     item_index: u32,
     item: TableElement,
-) -> Result<(), RuntimeError> {
+) -> Result<(), TableError> {
     validate_table_item_type(table.ty().ty(), &item)?;
+    range_end(item_index, 1, table.size())?;
 
-    table
-        .set(item_index, item)
-        .map_err(Into::<RuntimeError>::into)
+    table.set(item_index, item).map_err(trap_error)
 }
 
+/// The element `val` is in a table of `table_ty` elements.
 fn value_to_table_element(
     store: &mut impl AsStoreMut,
+    table_ty: wasmer_types::Type,
     val: Value,
-) -> Result<wasmer_vm::TableElement, RuntimeError> {
+) -> Result<wasmer_vm::TableElement, TableError> {
     if !val.is_from_store(store) {
-        return Err(RuntimeError::new("cannot pass Value across contexts"));
+        return Err(TableError::DifferentStores);
     }
     if !val.is_funcref_usable(store) {
-        return Err(crate::entities::function::dynamic_funcref_error());
+        return Err(TableError::Unsupported(
+            crate::entities::function::DYNAMIC_FUNCREF.to_string(),
+        ));
     }
-    Ok(match val {
+    let found = val.ty();
+    let item = match val {
         Value::ExternRef(extern_ref) => {
             wasmer_vm::TableElement::ExternRef(extern_ref.map(|e| e.vm_externref().unwrap_sys()))
         }
         Value::FuncRef(func_ref) => {
             wasmer_vm::TableElement::FuncRef(func_ref.map(|f| f.vm_funcref(store).unwrap_sys()))
         }
-        _ => return Err(RuntimeError::new("val is not reference")),
-    })
+        _ => {
+            return Err(TableError::TypeMismatch {
+                expected: table_ty,
+                found,
+            });
+        }
+    };
+    validate_table_item_type(table_ty, &item)?;
+    Ok(item)
 }
 
 fn value_from_table_element(store: &mut impl AsStoreMut, item: wasmer_vm::TableElement) -> Value {
@@ -82,15 +107,14 @@ impl Table {
         store: &mut impl AsStoreMut,
         ty: TableType,
         init: Value,
-    ) -> Result<Self, RuntimeError> {
-        let item = value_to_table_element(store, init)?;
-        validate_table_item_type(ty.ty(), &item)?;
+    ) -> Result<Self, TableError> {
+        let item = value_to_table_element(store, ty.ty(), init)?;
         let mut store = store.as_store_mut();
         let tunables = store.engine().tunables();
         let style = tunables.table_style(&ty);
         let mut table = tunables
             .create_host_table(&ty, &style)
-            .map_err(RuntimeError::new)?;
+            .map_err(TableError::Generic)?;
 
         let num_elements = table.size();
         for i in 0..num_elements {
@@ -121,13 +145,13 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
     {
         let element = self.get(store, index);
-        typed_element(store, index, element)
+        typed_element(store, self.ty(store), self.size(store), index, element)
     }
 
     pub(crate) fn set(
@@ -135,8 +159,8 @@ impl Table {
         store: &mut impl AsStoreMut,
         index: u32,
         val: Value,
-    ) -> Result<(), RuntimeError> {
-        let item = value_to_table_element(store, val)?;
+    ) -> Result<(), TableError> {
+        let item = value_to_table_element(store, self.ty(store).ty(), val)?;
         set_table_item(
             self.handle.get_mut(store.objects_mut().as_sys_mut()),
             index,
@@ -155,14 +179,30 @@ impl Table {
         store: &mut impl AsStoreMut,
         delta: u32,
         init: Value,
-    ) -> Result<u32, RuntimeError> {
-        let item = value_to_table_element(store, init)?;
-        let obj_mut = store.objects_mut().as_sys_mut();
+    ) -> Result<u32, TableError> {
+        let item = value_to_table_element(store, self.ty(store).ty(), init)?;
+        let table = self.handle.get_mut(store.objects_mut().as_sys_mut());
+        let current = table.size();
 
-        self.handle
-            .get_mut(obj_mut)
+        table
             .grow(delta, item)
-            .ok_or_else(|| RuntimeError::new(format!("failed to grow table by `{delta}`")))
+            .ok_or(TableError::CouldNotGrow { current, delta })
+    }
+
+    pub(crate) fn fill(
+        &self,
+        store: &mut impl AsStoreMut,
+        dst_index: u32,
+        val: Value,
+        len: u32,
+    ) -> Result<(), TableError> {
+        let item = value_to_table_element(store, self.ty(store).ty(), val)?;
+        let table = self.handle.get_mut(store.objects_mut().as_sys_mut());
+        let end = range_end(dst_index, len, table.size())?;
+        for index in dst_index..end {
+            table.set(index, item.clone()).map_err(trap_error)?;
+        }
+        Ok(())
     }
 
     pub(crate) fn copy(
@@ -172,12 +212,12 @@ impl Table {
         src_table: &Self,
         src_index: u32,
         len: u32,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         if dst_table.handle.store_id() != src_table.handle.store_id() {
-            return Err(RuntimeError::new(
-                "cross-`Store` table copies are not supported",
-            ));
+            return Err(TableError::DifferentStores);
         }
+        range_end(src_index, len, src_table.size(store))?;
+        range_end(dst_index, len, dst_table.size(store))?;
         if dst_table.handle.internal_handle() == src_table.handle.internal_handle() {
             let table = dst_table.handle.get_mut(store.objects_mut().as_sys_mut());
             table.copy_within(dst_index, src_index, len)
@@ -188,8 +228,7 @@ impl Table {
             );
             VMTable::copy(dst_table, src_table, dst_index, src_index, len)
         }
-        .map_err(Into::<RuntimeError>::into)?;
-        Ok(())
+        .map_err(trap_error)
     }
 
     pub(crate) fn from_vm_extern(store: &mut impl AsStoreMut, vm_extern: VMExternTable) -> Self {

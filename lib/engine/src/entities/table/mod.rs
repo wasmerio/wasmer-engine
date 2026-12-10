@@ -5,7 +5,7 @@ pub(crate) use inner::*;
 
 use crate::{
     AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, TypedFunction, Value, WasmTypeList,
-    error::RuntimeError,
+    error::TableError,
     vm::{VMExtern, VMExternTable},
 };
 
@@ -32,7 +32,7 @@ impl Table {
         store: &mut impl AsStoreMut,
         ty: TableType,
         init: Value,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TableError> {
         BackendTable::new(store, ty, init).map(Self)
     }
 
@@ -50,13 +50,16 @@ impl Table {
     ///
     /// # Errors
     ///
-    /// Returns an error if `index` is out of bounds, if the element is null,
-    /// if the table does not hold functions, and if the signature of the
-    /// function is not the one `Args` and `Rets` give, as
+    /// Returns [`TableError::OutOfBounds`] if `index` is out of bounds,
+    /// [`TableError::NullElement`] if the element is null,
+    /// [`TableError::TypeMismatch`] if the table does not hold functions, and
+    /// [`TableError::FunctionType`] if the signature of the function is not
+    /// the one `Args` and `Rets` give, as
     /// [`Function::typed`](crate::Function::typed) does.
     ///
-    /// On the `js` backend it is also an error if Wasmer does not know the
-    /// signature of the function. JavaScript does not tell the signature of a
+    /// On the `js` backend it is also an error, [`TableError::Unsupported`],
+    /// if Wasmer does not know the signature of the function. JavaScript does
+    /// not tell the signature of a
     /// WebAssembly function, so Wasmer only knows it for an export of an
     /// instance and, with the `wasm-types-polyfill` feature, for a function
     /// that an active element segment put in the table: not for one that a
@@ -93,7 +96,7 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
@@ -107,7 +110,7 @@ impl Table {
         store: &mut impl AsStoreMut,
         index: u32,
         val: Value,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         self.0.set(store, index, val)
     }
 
@@ -130,8 +133,44 @@ impl Table {
         store: &mut impl AsStoreMut,
         delta: u32,
         init: Value,
-    ) -> Result<u32, RuntimeError> {
+    ) -> Result<u32, TableError> {
         self.0.grow(store, delta, init)
+    }
+
+    /// Sets the `len` elements of the table starting at `dst_index` to `val`,
+    /// as the `table.fill` instruction does.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the range is out of bounds of the table, in which
+    /// case no element is set, and if `val` is not a value the table can
+    /// hold, as [`Table::set`] does.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{Function, Store, Table, TableType, Type, Value};
+    /// # let mut store = Store::default();
+    /// let ty = TableType::new(Type::FuncRef, 4, None);
+    /// let table = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap();
+    /// let f = Function::new_typed(&mut store, || {});
+    ///
+    /// table.fill(&mut store, 1, Value::FuncRef(Some(f)), 2).unwrap();
+    ///
+    /// let is_set = |index| matches!(table.get(&mut store, index), Some(Value::FuncRef(Some(_))));
+    /// assert_eq!([0, 1, 2, 3].map(is_set), [false, true, true, false]);
+    ///
+    /// // A range that ends after the table.
+    /// assert!(table.fill(&mut store, 3, Value::FuncRef(None), 2).is_err());
+    /// ```
+    pub fn fill(
+        &self,
+        store: &mut impl AsStoreMut,
+        dst_index: u32,
+        val: Value,
+        len: u32,
+    ) -> Result<(), TableError> {
+        self.0.fill(store, dst_index, val, len)
     }
 
     /// Copies the `len` elements of `src_table` starting at `src_index`
@@ -148,24 +187,18 @@ impl Table {
         src_table: &Self,
         src_index: u32,
         len: u32,
-    ) -> Result<(), RuntimeError> {
-        if !src_table.is_from_store(store) {
-            return Err(RuntimeError::new(
-                "source table does not belong to the provided Store",
-            ));
-        }
-        if !dst_table.is_from_store(store) {
-            return Err(RuntimeError::new(
-                "destination table does not belong to the provided Store",
-            ));
+    ) -> Result<(), TableError> {
+        if !src_table.is_from_store(store) || !dst_table.is_from_store(store) {
+            return Err(TableError::DifferentStores);
         }
 
         let dst_ty = dst_table.ty(store).ty();
         let src_ty = src_table.ty(store).ty();
         if dst_ty != src_ty {
-            return Err(RuntimeError::new(format!(
-                "source table element type {src_ty} does not match destination table element type {dst_ty}"
-            )));
+            return Err(TableError::TypeMismatch {
+                expected: dst_ty,
+                found: src_ty,
+            });
         }
 
         BackendTable::copy(store, &dst_table.0, dst_index, &src_table.0, src_index, len)

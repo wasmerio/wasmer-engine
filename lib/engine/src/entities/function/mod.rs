@@ -35,7 +35,7 @@ use wasmer_types::{FunctionType, RawValue};
 
 use crate::{
     AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, TypedFunction, Value, WasmTypeList,
-    error::RuntimeError,
+    error::{FunctionTypeError, RuntimeError},
     vm::{VMExtern, VMExternFunction, VMFuncRef},
 };
 
@@ -561,7 +561,7 @@ impl Function {
     /// #
     /// let sum = instance.exports.get_function("sum").unwrap();
     ///
-    /// // This results in an error: `RuntimeError`
+    /// // This results in an error: `FunctionTypeError`
     /// let sum_typed : TypedFunction<(i64, i64), i32> = sum.typed(&mut store).unwrap();
     /// ```
     ///
@@ -587,13 +587,13 @@ impl Function {
     /// #
     /// let sum = instance.exports.get_function("sum").unwrap();
     ///
-    /// // This results in an error: `RuntimeError`
+    /// // This results in an error: `FunctionTypeError`
     /// let sum_typed: TypedFunction<(i32, i32), i64> = sum.typed(&mut store).unwrap();
     /// ```
     pub fn typed<Args, Rets>(
         &self,
         store: &impl AsStoreRef,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, FunctionTypeError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
