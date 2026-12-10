@@ -398,14 +398,13 @@ def make_release():
         raise Exception("could not commit checkout main " + RELEASE_VERSION_WITH_V)
 
     if not (already_released):
-        proc = subprocess.Popen(
-            ["gh", "pr", "merge", "--auto", pr_number, "--merge", "--delete-branch"],
-            stdout=subprocess.PIPE,
-            cwd=temp_dir.name,
+        print(
+            "Please review and merge (with a merge commit) the PR manually: "
+            + "https://github.com/wasmerio/wasmer-engine/pull/"
+            + pr_number
         )
-        proc.wait()
 
-    # wait for bors to merge PR
+    # wait for the PR to be merged manually
     while not (already_released):
         print("git pull origin main...")
         proc = subprocess.Popen(
