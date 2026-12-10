@@ -96,6 +96,8 @@ cranelift+riscv64 spec::r#if::cranelift
 # no SIMD on riscv, Cranelift will not handle them
 cranelift+riscv64 spec::simd
 cranelift+riscv64 relaxed
+cranelift+riscv64 wasmer::llvm_compile_time_hog
+
 # 6078
 cranelift+riscv64 wasmer::simd_generated_ext_ops
 cranelift+riscv64 wasmer::simd
