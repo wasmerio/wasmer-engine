@@ -17,6 +17,7 @@ singlepass spec::simd # Singlepass doesn't support yet SIMD (no one asked for th
 singlepass relaxed # Singlepass doesn't support relaxed SIMD yet
 singlepass wasmer::simd_generated_ext_ops
 singlepass wasmer::simd
+singlepass wasmer::llvm_compile_time_hog
 
 # Exception handling
 singlepass      spec::throw
@@ -127,6 +128,9 @@ llvm+loongarch64  spec::simd_f64x2::llvm
 llvm+loongarch64  spec::simd_load::llvm
 llvm+loongarch64  spec::simd_splat::llvm
 
+# Will be fixed in LLVM 24.1
+llvm              wasmer::llvm_compile_time_hog
+llvm              wasmer::simd_f32x4_abs_i64x2
 
 # Windows doesn't overcommit and fails to allocate 4GB of memory
 windows wasmer::max_size_of_memory
