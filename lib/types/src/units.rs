@@ -99,6 +99,14 @@ impl TryFrom<u32> for Pages {
     }
 }
 
+/// The page count, as [`Pages::pages`] gives it. Every `Pages` holds a valid count, so this
+/// cannot fail.
+impl From<Pages> for u32 {
+    fn from(pages: Pages) -> Self {
+        pages.pages()
+    }
+}
+
 /// Units of WebAssembly memory in terms of 8-bit bytes.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
@@ -204,6 +212,10 @@ mod tests {
             Pages::try_from(WASM_MAX_PAGES + 1),
             Err(PagesError::PageCountOutOfRange)
         );
+        assert_eq!(u32::from(Pages::ZERO), 0);
+        assert_eq!(u32::from(Pages::max_value()), WASM_MAX_PAGES);
+        let count: u32 = Pages::try_from(7u32).unwrap().into();
+        assert_eq!(count, 7);
     }
 
     #[test]
