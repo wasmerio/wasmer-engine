@@ -80,10 +80,11 @@ fn global_set() -> Result<(), String> {
     );
 
     // A host function can return the error as a `RuntimeError`, which still
-    // tells what it is.
+    // tells what it is. The JavaScript backend puts `user: ` before the
+    // message of such an error.
     let error = RuntimeError::from(mismatch.clone());
     assert_eq!(error.downcast_ref::<GlobalError>(), Some(&mismatch));
-    assert_eq!(error.message(), mismatch.to_string());
+    assert!(error.message().ends_with(&mismatch.to_string()));
 
     // Set on same type should succeed
     global_i32_mut
