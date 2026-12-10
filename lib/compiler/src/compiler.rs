@@ -291,6 +291,7 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 }
 
 /// A bucket containing a group of functions and their total size, used to balance compilation units for parallel compilation.
+#[derive(Default)]
 pub struct FunctionBucket<'a> {
     functions: Vec<(LocalFunctionIndex, &'a FunctionBodyData<'a>)>,
     /// IR size of the bucket (in bytes).

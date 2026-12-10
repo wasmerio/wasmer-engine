@@ -86,7 +86,7 @@ impl SinglepassCompiler {
         let total_function_call_trampolines = module.signatures.len() as u64;
         let total_dynamic_trampolines = module.num_imported_functions as u64;
         let total_steps = WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE
-            * ((total_dynamic_trampolines + total_function_call_trampolines) as u64)
+            * (total_dynamic_trampolines + total_function_call_trampolines)
             + function_body_inputs
                 .iter()
                 .map(|(_, body)| body.data.len() as u64)

@@ -5618,10 +5618,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                             .emit_call_register(this.machine.get_gpr_for_call())
                     },
                     // [vmctx, func_index] -> funcref
-                    iter::once((
-                        Location::Imm32(function_index as u32),
-                        CanonicalizeType::None,
-                    )),
+                    iter::once((Location::Imm32(function_index), CanonicalizeType::None)),
                     iter::once(WpType::I32),
                     iter::once(WpType::Ref(WpRefType::new(true, WpHeapType::FUNC).unwrap())),
                     NativeCallType::IncludeVMCtxArgument,
