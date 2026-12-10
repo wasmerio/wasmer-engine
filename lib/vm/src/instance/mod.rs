@@ -980,7 +980,7 @@ impl Instance {
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let shared = self.module.memories[memory_index].shared;
+        let shared = self.module.memories[memory_index].is_shared();
         let ret = unsafe { memory32_atomic_check32(memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
@@ -1039,7 +1039,7 @@ impl Instance {
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let shared = self.module.memories[memory_index].shared;
+        let shared = self.module.memories[memory_index].is_shared();
         let ret = unsafe { memory32_atomic_check64(memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
