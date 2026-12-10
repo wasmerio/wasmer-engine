@@ -460,6 +460,12 @@ impl VMOffsets {
         self.size_of_vmctx =
             offset_by(self.vmctx_stack_limit_begin, 1, pointer_size + pointer_size)?;
 
+        // The layout size bounds every VMContext offset. Reject oversized modules
+        // here rather than panicking or failing later during code generation.
+        let _: i32 = VMOffset(self.size_of_vmctx)
+            .try_into()
+            .map_err(|_| "VMContext size exceeds i32::MAX")?;
+
         Ok(())
     }
 }
@@ -961,7 +967,7 @@ impl VMOffsets {
 
 #[cfg(test)]
 mod tests {
-    use super::{VMOffset, align};
+    use super::align;
 
     #[test]
     fn alignment() {
