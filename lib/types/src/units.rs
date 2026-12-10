@@ -20,13 +20,16 @@ pub const WASM_MAX_PAGES: u32 = 0x10000;
 pub const WASM_MIN_PAGES: u32 = 0x100;
 
 /// Units of WebAssembly pages (as specified to be 65,536 bytes).
+///
+/// The count is public, as it always was, so `Pages(n)` is not checked: [`Pages::try_from_pages`]
+/// and `Pages::try_from(n)` refuse one above [`WASM_MAX_PAGES`].
 #[derive(
     Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, RkyvSerialize, RkyvDeserialize, Archive,
 )]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug), compare(PartialEq, PartialOrd))]
-pub struct Pages(u32);
+pub struct Pages(pub u32);
 
 impl Pages {
     /// Zero WebAssembly pages.
@@ -89,6 +92,16 @@ impl fmt::Debug for Pages {
     }
 }
 
+/// A page count, as `Pages` took it before it checked it: one above [`WASM_MAX_PAGES`] is an
+/// error.
+impl TryFrom<u32> for Pages {
+    type Error = PagesError;
+
+    fn try_from(pages: u32) -> Result<Self, Self::Error> {
+        Self::try_from_pages(pages)
+    }
+}
+
 /// Units of WebAssembly memory in terms of 8-bit bytes.
 #[derive(Copy, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
@@ -120,7 +133,7 @@ impl From<u32> for Bytes {
 }
 
 /// An error when constructing a [`Pages`] value.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Error)]
 pub enum PagesError {
     /// The byte count is not an exact multiple of a WebAssembly page.
     #[error("Byte count is not a multiple of the WebAssembly page size")]
@@ -184,6 +197,16 @@ mod tests {
                 Err(PagesError::PageCountOutOfRange)
             );
         }
+    }
+
+    #[test]
+    fn convert_page_counts() {
+        assert_eq!(Pages::try_from(0u32), Ok(Pages::ZERO));
+        assert_eq!(Pages::try_from(WASM_MAX_PAGES), Ok(Pages::max_value()));
+        assert_eq!(
+            Pages::try_from(WASM_MAX_PAGES + 1),
+            Err(PagesError::PageCountOutOfRange)
+        );
     }
 
     #[test]

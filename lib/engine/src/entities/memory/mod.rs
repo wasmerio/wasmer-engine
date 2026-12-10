@@ -125,8 +125,9 @@ impl Memory {
     /// # Errors
     ///
     /// Returns an error if memory can't be grown by the specified amount
-    /// of pages.
+    /// of pages, or if `delta` is not a page count ([`MemoryError::InvalidPages`]).
     ///
+    /// `delta` is [`Pages`], or a number of pages such as a `u32`.
     /// ```should_panic
     /// # use wasmer_engine::{Memory, MemoryType, Pages, Store, Type, Value, WASM_MAX_PAGES};
     /// # use wasmer_engine::FunctionEnv;
@@ -146,8 +147,10 @@ impl Memory {
         delta: IntoPages,
     ) -> Result<Pages, MemoryError>
     where
-        IntoPages: Into<Pages>,
+        IntoPages: TryInto<Pages>,
+        MemoryError: From<IntoPages::Error>,
     {
+        let delta: Pages = delta.try_into()?;
         self.0.grow(store, delta)
     }
 
