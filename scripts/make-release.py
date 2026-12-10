@@ -505,45 +505,6 @@ def make_release():
     )
     proc.wait()
 
-    # release done, update release
-
-    release_notes = []
-
-    if not (len(added) == 0) and not (len(changed) == 0):
-        release_notes.append("## What's Changed")
-        release_notes.append("")
-
-    for a in added:
-        release_notes.append(a)
-
-    for c in changed:
-        release_notes.append(c)
-
-    hash = args.release_version + "---" + DATE
-    hash = hash.replace(".", "")
-    hash = hash.replace("/", "")
-
-    release_notes.append("")
-    release_notes.append(
-        "See full list of changes in the [CHANGELOG](https://github.com/wasmerio/wasmer-engine/blob/main/CHANGELOG.md#"
-        + hash
-        + ")"
-    )
-
-    proc = subprocess.Popen(
-        [
-            "gh",
-            "release",
-            "edit",
-            RELEASE_VERSION_WITH_V,
-            "--notes",
-            "\n".join(release_notes),
-        ],
-        stdout=subprocess.PIPE,
-        cwd=temp_dir.name,
-    )
-    proc.wait()
-
     print("Script done and merged 🎉🎉🎉")
 
 
