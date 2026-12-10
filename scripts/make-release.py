@@ -505,77 +505,9 @@ def make_release():
     )
     proc.wait()
 
-    # Make release and wait for it to finish
-    if not (already_released):
-        proc = subprocess.Popen(
-            [
-                "gh",
-                "workflow",
-                "run",
-                "build.yml",
-                "--field",
-                "release=" + RELEASE_VERSION_WITH_V,
-                "--ref",
-                RELEASE_VERSION_WITH_V,
-            ],
-            stdout=subprocess.PIPE,
-            cwd=temp_dir.name,
-        )
-        proc.wait()
-        time.sleep(5)
-
-    while True:
-        # gh run list --workflow=build.yml
-        proc = subprocess.Popen(
-            ["gh", "run", "list", "--workflow=build.yml"],
-            stdout=subprocess.PIPE,
-            cwd=temp_dir.name,
-        )
-        proc.wait()
-
-        workflow_line = ""
-        if proc.returncode == 0:
-            for line in proc.stdout:
-                line = line.decode("utf-8").rstrip()
-                if RELEASE_VERSION_WITH_V in line:
-                    workflow_line = line
-                    break
-
-        print("workflow line: " + workflow_line)
-
-        if workflow_line.startswith("X"):
-            raise Exception("release workflow failed")
-
-        proc = subprocess.Popen(
-            ["gh", "release", "list"], stdout=subprocess.PIPE, cwd=temp_dir.name
-        )
-        proc.wait()
-
-        release_line = ""
-        if proc.returncode == 0:
-            for line in proc.stdout:
-                line = line.decode("utf-8").rstrip()
-                if RELEASE_VERSION_WITH_V in line:
-                    release_line = line
-                    break
-
-        if release_line != "":
-            break
-        else:
-            print("not released yet")
-
-        time.sleep(30)
-
     # release done, update release
 
-    release_notes = [
-        "Install this version of wasmer:",
-        "",
-        "```sh",
-        'curl https://get.wasmer.io -sSfL | sh -s "' + RELEASE_VERSION_WITH_V + '"',
-        "```",
-        "",
-    ]
+    release_notes = []
 
     if not (len(added) == 0) and not (len(changed) == 0):
         release_notes.append("## What's Changed")
