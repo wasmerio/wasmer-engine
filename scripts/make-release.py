@@ -233,8 +233,18 @@ def make_release():
                 "could not run git checkout -b release-" + args.release_version
             )
 
-        replace(
-            temp_dir.name + "/CHANGELOG.md", "## **Unreleased**", "\n".join(changelog)
+        changelog_path = Path(temp_dir.name) / "CHANGELOG.md"
+        changelog_path.touch(exist_ok=True)
+        if "## **Unreleased**" in get_file_string(changelog_path):
+            replace(changelog_path, "## **Unreleased**", "\n".join(changelog))
+        else:
+            write_file_string(
+                changelog_path,
+                "\n".join(changelog) + get_file_string(changelog_path),
+            )
+        subprocess.check_output(
+            ["git", "add", "CHANGELOG.md"],
+            cwd=temp_dir.name,
         )
 
         proc = subprocess.Popen(
