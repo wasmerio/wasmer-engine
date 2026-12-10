@@ -384,7 +384,7 @@ mod tests {
     fn shared_memory_keeps_a_custom_memory() {
         let count = |count: &AtomicUsize| count.load(Ordering::SeqCst);
         let raw =
-            VMSharedMemory::new(&MemoryType::new(1, Some(4), true), &MemoryStyle::Static).unwrap();
+            VMSharedMemory::new(&MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true), &MemoryStyle::Static).unwrap();
         let counts = Arc::<Counts>::default();
         let custom = Counting {
             memory: raw.clone(),
@@ -411,20 +411,20 @@ mod tests {
             2,
             "the last handle reattaches its own"
         );
-        attached.grow(&mut other, 1).unwrap();
-        last.grow(&mut other, 1).unwrap();
+        attached.grow(&mut other, Pages::ONE).unwrap();
+        last.grow(&mut other, Pages::ONE).unwrap();
         assert_eq!(
             count(&counts.grows),
             2,
             "growth goes through the custom memory"
         );
-        assert_eq!(raw.size().0, 3);
+        assert_eq!(raw.size().pages(), 3);
 
         let copy = memory.copy(&store).unwrap();
         assert_eq!(count(&counts.copies), 1);
         let copy = copy.try_attach(&mut other).unwrap();
-        copy.grow(&mut other, 1).unwrap();
+        copy.grow(&mut other, Pages::ONE).unwrap();
         assert_eq!(count(&counts.grows), 3);
-        assert_eq!(raw.size().0, 3, "the copy is a separate allocation");
+        assert_eq!(raw.size().pages(), 3, "the copy is a separate allocation");
     }
 }

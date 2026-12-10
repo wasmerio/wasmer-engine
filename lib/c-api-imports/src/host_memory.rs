@@ -67,10 +67,12 @@ impl AtomicOp {
 /// within the 32-bit address space.
 pub fn shared_memory_type(minimum: u32, maximum: Option<u32>) -> Option<MemoryType> {
     let maximum = maximum?;
-    if minimum > maximum || maximum > Pages::max_value().0 {
+    if minimum > maximum {
         return None;
     }
-    Some(MemoryType::new(Pages(minimum), Some(Pages(maximum)), true))
+    let minimum = Pages::try_from_pages(minimum).ok()?;
+    let maximum = Pages::try_from_pages(maximum).ok()?;
+    Some(MemoryType::new(minimum, Some(maximum), true))
 }
 
 /// Copies `destination.len()` bytes of `memory` from `offset`.

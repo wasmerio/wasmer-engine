@@ -16,12 +16,11 @@ use crate::{
 };
 use more_asserts::assert_ge;
 use std::cell::UnsafeCell;
-use std::convert::TryInto;
 use std::ptr::NonNull;
 use std::slice;
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
-use wasmer_types::{Bytes, MemoryError, MemoryStyle, MemoryType, Pages, WASM_PAGE_SIZE};
+use wasmer_types::{MemoryError, MemoryStyle, MemoryType, Pages, WASM_PAGE_SIZE};
 
 // The memory mapped area
 #[derive(Debug)]
@@ -49,7 +48,12 @@ impl WasmMmap {
     fn size(&self) -> Pages {
         let current_length =
             unsafe { VMMemoryDefinition::load_current_length(self.get_vm_memory_definition()) };
-        Bytes::from(current_length).try_into().unwrap()
+        Self::pages_rounded_down(current_length)
+    }
+
+    fn pages_rounded_down(byte_len: usize) -> Pages {
+        // A file-backed mapping may include a partial Wasm page.
+        Pages::try_from_pages(u32::try_from(byte_len / WASM_PAGE_SIZE).unwrap()).unwrap()
     }
 
     ///
@@ -62,7 +66,7 @@ impl WasmMmap {
         may_move: bool,
     ) -> Result<Pages, MemoryError> {
         // Optimization of memory.grow 0 calls.
-        if delta.0 == 0 {
+        if delta.pages() == 0 {
             return Ok(self.size);
         }
 
@@ -112,9 +116,9 @@ impl WasmMmap {
             let request_bytes =
                 new_bytes
                     .checked_add(guard_bytes)
-                    .ok_or_else(|| MemoryError::CouldNotGrow {
-                        current: new_pages,
-                        attempted_delta: Bytes(guard_bytes).try_into().unwrap(),
+                    .ok_or(MemoryError::CouldNotGrow {
+                        current: prev_pages,
+                        attempted_delta: delta,
                     })?;
 
             let mut new_mmap =
@@ -161,9 +165,11 @@ impl WasmMmap {
     ) -> Result<(), MemoryError> {
         let cur_size = self.size.bytes().0 as u64;
         if cur_size < min_size {
-            let growth = min_size - cur_size;
-            let growth_pages = ((growth - 1) / WASM_PAGE_SIZE as u64) + 1;
-            self.grow(Pages(growth_pages as u32), conf, may_move)?;
+            let delta_bytes = min_size - cur_size;
+            let delta = Pages::from_bytes_rounded_up(delta_bytes).map_err(|err| {
+                MemoryError::Generic(format!("could not represent {delta_bytes} in Pages: {err}"))
+            })?;
+            self.grow(delta, conf, may_move)?;
         }
 
         Ok(())
@@ -331,7 +337,8 @@ impl VMOwnedMemory {
                     return Err(MemoryError::InvalidMemory {
                         reason: format!(
                             "the maximum ({} pages) is less than the minimum ({} pages)",
-                            max.0, memory.minimum.0
+                            max.pages(),
+                            memory.minimum.pages()
                         ),
                     });
                 }
@@ -390,7 +397,7 @@ impl VMOwnedMemory {
                     })))
                 },
                 alloc,
-                size: Bytes::from(mem_length).try_into().unwrap(),
+                size: WasmMmap::pages_rounded_down(mem_length),
             };
 
             Ok(Self {
@@ -820,7 +827,7 @@ impl VMMemory {
 
     /// Returns the number of pages in the allocated memory block
     pub fn get_runtime_size(&self) -> u32 {
-        self.0.size().0
+        self.0.size().pages()
     }
 
     /// Create a new linear memory instance with specified minimum and maximum number of wasm pages.
@@ -999,17 +1006,20 @@ mod tests {
     // maximum and grows in place, whatever its style.
     #[test]
     fn shared_memory_grows_in_place_up_to_its_maximum() {
-        let ty = MemoryType::new(Pages(1), Some(Pages(4)), true);
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), true);
         let mut memory = VMSharedMemory::new(&ty, &dynamic()).unwrap();
         let before = base(&memory);
-        assert_eq!(memory.grow(Pages(3)).unwrap(), Pages(1));
+        assert_eq!(
+            memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),
+            Pages::ONE
+        );
         assert_eq!(base(&memory), before);
-        assert_eq!(memory.size(), Pages(4));
+        assert_eq!(memory.size(), Pages::try_from_pages(4).unwrap());
         assert_eq!(
             unsafe { memory.vmmemory().as_ref().current_length },
             4 * WASM_PAGE_SIZE
         );
-        assert!(memory.grow(Pages(1)).is_err());
+        assert!(memory.grow(Pages::ONE).is_err());
         assert_eq!(base(&memory), before);
     }
 
@@ -1017,20 +1027,23 @@ mod tests {
     // grow beyond it, rather than move.
     #[test]
     fn shared_memory_never_moves_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages(1), Some(Pages(4)), false);
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap().to_shared();
         let before = base(&memory);
-        assert!(memory.grow(Pages(1)).is_err());
+        assert!(memory.grow(Pages::ONE).is_err());
         assert_eq!(base(&memory), before);
-        assert_eq!(memory.size(), Pages(1));
+        assert_eq!(memory.size(), Pages::ONE);
     }
 
     // An unshared memory may still move to grow.
     #[test]
     fn owned_memory_moves_to_grow_beyond_its_reservation() {
-        let ty = MemoryType::new(Pages(1), Some(Pages(4)), false);
+        let ty = MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(4).unwrap()), false);
         let mut memory = VMOwnedMemory::new(&ty, &dynamic()).unwrap();
-        assert_eq!(memory.grow(Pages(3)).unwrap(), Pages(1));
-        assert_eq!(memory.size(), Pages(4));
+        assert_eq!(
+            memory.grow(Pages::try_from_pages(3).unwrap()).unwrap(),
+            Pages::ONE
+        );
+        assert_eq!(memory.size(), Pages::try_from_pages(4).unwrap());
     }
 }
