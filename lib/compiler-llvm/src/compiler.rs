@@ -224,8 +224,7 @@ impl Compiler for LLVMCompiler {
                 .map_init(
                     || {
                         let target_machine = self.config().target_machine(target);
-                        FuncTrampoline::new(target_machine, target.triple().clone(), binary_format)
-                            .unwrap()
+                        FuncTrampoline::new(target_machine, target.triple().clone()).unwrap()
                     },
                     |func_trampoline, (sig_index, sig)| {
                         let kind = wasmer_compiler::misc::CompiledKind::FunctionCallTrampoline(
@@ -251,8 +250,7 @@ impl Compiler for LLVMCompiler {
             let progress = progress.clone();
             let target_machine = self.config().target_machine(target);
             let func_trampoline =
-                FuncTrampoline::new(target_machine, target.triple().clone(), binary_format)
-                    .unwrap();
+                FuncTrampoline::new(target_machine, target.triple().clone()).unwrap();
             module
                 .imported_function_types()
                 .collect::<Vec<_>>()
@@ -267,7 +265,6 @@ impl Compiler for LLVMCompiler {
                         &func_type,
                         self.config(),
                         &kind,
-                        index as u32,
                         &module_hash,
                     )?;
                     if let Some(progress) = progress.as_ref() {

@@ -1,6 +1,4 @@
 //! Support for compiling with Singlepass.
-// Allow unused imports while developing.
-#![allow(unused_imports, dead_code)]
 
 use crate::codegen::FuncGen;
 use crate::config::{self, Singlepass};

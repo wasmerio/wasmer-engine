@@ -46,7 +46,7 @@ pub(crate) struct StoreContext {
     borrow_count: Cell<u32>,
     ptr: *mut StoreInner,
     /// The entry beneath this one while it is installed.
-    prev: Cell<*const StoreContext>,
+    prev: Cell<*const Self>,
 }
 
 pub(crate) struct StorePtrWrapper {
