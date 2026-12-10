@@ -3,7 +3,6 @@
 from itertools import takewhile
 from pathlib import Path
 import argparse
-import os
 import time
 import subprocess
 import tempfile
@@ -21,8 +20,6 @@ args = parser.parse_args()
 UPDATE_VERSION_SCRIPT = Path(__file__).resolve().with_name("update-version.py")
 DATE = datetime.date.today().strftime("%d/%m/%Y")
 SIGNOFF_REVIEWER = "Arshia001"
-RELEASE_SUBMODULES = ("lib/napi",)
-SUBMODULE_BRANCH = "wasmer-release"
 
 args.old_version = args.old_version.removeprefix("v")
 
@@ -53,26 +50,6 @@ def replace(file, pattern, subst):
     file_string = get_file_string(file)
     file_string = file_string.replace(pattern, subst, 1)
     write_file_string(file, file_string)
-
-
-def sync_submodule(repo_dir, path):
-    submodule_dir = os.path.join(repo_dir, path)
-    subprocess.run(
-        ["git", "-C", submodule_dir, "fetch", "origin", SUBMODULE_BRANCH], check=True
-    )
-    subprocess.run(
-        ["git", "-C", submodule_dir, "checkout", "--detach", "FETCH_HEAD"], check=True
-    )
-    subprocess.run(["git", "-C", submodule_dir, "rev-parse", "HEAD"], check=True)
-
-
-def verify_submodule(repo_dir, path):
-    submodule_dir = os.path.join(repo_dir, path)
-    status = subprocess.check_output(
-        ["git", "-C", submodule_dir, "status", "--short"], encoding="utf-8"
-    ).strip()
-    if status:
-        raise Exception(f"submodule {path} has unexpected local changes:\n{status}")
 
 
 def make_release():
@@ -271,11 +248,6 @@ def make_release():
                 print(line.rstrip())
             raise Exception("could not commit CHANGELOG " + RELEASE_VERSION_WITH_V)
 
-        # Sync submodules to SUBMODULE_BRANCH branch (must contain version bump)
-        for path in RELEASE_SUBMODULES:
-            sync_submodule(temp_dir.name, path)
-            print(f"synchronized submodule {path}")
-
         # Update version numbers
         subprocess.check_output(
             [
@@ -286,9 +258,6 @@ def make_release():
             ],
             cwd=temp_dir.name,
         )
-        for path in RELEASE_SUBMODULES:
-            verify_submodule(temp_dir.name, path)
-            print(f"verified submodule {path}")
 
         proc = subprocess.Popen(
             ["git", "commit", "-am", "Release " + args.release_version],
