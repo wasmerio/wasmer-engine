@@ -2,7 +2,7 @@ use wasm_bindgen::JsValue;
 use wasmer_types::{GlobalType, Mutability, RawValue, Type};
 
 use crate::{
-    AsStoreMut, AsStoreRef, BackendGlobal, RuntimeError, Value,
+    AsStoreMut, AsStoreRef, BackendGlobal, GlobalError, RuntimeError, Value,
     js::vm::VMGlobal,
     vm::{VMExtern, VMExternGlobal},
 };
@@ -18,6 +18,11 @@ pub struct Global {
 // https://developer.mozilla.org/en-US/docs/Web/API/structuredClone
 // unsafe impl Send for Global {}
 
+/// The error of an exception that JavaScript threw.
+fn js_error(exception: JsValue) -> GlobalError {
+    GlobalError::Generic(RuntimeError::from(exception).message())
+}
+
 impl Global {
     pub(crate) fn to_vm_extern(&self) -> VMExtern {
         VMExtern::Js(crate::js::vm::VMExtern::Global(self.handle.clone()))
@@ -28,9 +33,9 @@ impl Global {
         store: &mut impl AsStoreMut,
         val: Value,
         mutability: Mutability,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, GlobalError> {
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(GlobalError::DifferentStores);
         }
         let global_ty = GlobalType {
             mutability,
@@ -43,21 +48,22 @@ impl Global {
             Value::F32(f) => ("f32", JsValue::from_f64(f as _)),
             Value::F64(f) => ("f64", JsValue::from_f64(f)),
             _ => {
-                return Err(RuntimeError::new(
-                    "The type is not yet supported in the JS Global API",
+                return Err(GlobalError::Unsupported(
+                    "The type is not yet supported in the JS Global API".to_owned(),
                 ));
             }
         };
         // This is the value type as string, even though is incorrectly called "value"
         // in the JS API.
-        js_sys::Reflect::set(&descriptor, &"value".into(), &type_str.into())?;
+        js_sys::Reflect::set(&descriptor, &"value".into(), &type_str.into()).map_err(js_error)?;
         js_sys::Reflect::set(
             &descriptor,
             &"mutable".into(),
             &mutability.is_mutable().into(),
-        )?;
+        )
+        .map_err(js_error)?;
 
-        let js_global = WebAssembly::Global::new(&descriptor, &value)?;
+        let js_global = WebAssembly::Global::new(&descriptor, &value).map_err(js_error)?;
         let vm_global = VMGlobal::new(js_global, global_ty);
 
         Ok(Self::from_vm_extern(store, VMExternGlobal::Js(vm_global)))
@@ -108,18 +114,19 @@ impl Global {
         }
     }
 
-    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), RuntimeError> {
+    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), GlobalError> {
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new(
-                "cross-`WasmerEnv` values are not supported",
-            ));
+            return Err(GlobalError::DifferentStores);
         }
         let global_ty = self.ty(&store);
         if global_ty.mutability == Mutability::Const {
-            return Err(RuntimeError::new("The global is immutable".to_owned()));
+            return Err(GlobalError::Immutable);
         }
         if val.ty() != global_ty.ty {
-            return Err(RuntimeError::new("The types don't match".to_owned()));
+            return Err(GlobalError::TypeMismatch {
+                expected: global_ty.ty,
+                found: val.ty(),
+            });
         }
         let new_value = match val {
             Value::I32(i) => JsValue::from_f64(i as _),
@@ -127,7 +134,7 @@ impl Global {
             Value::F32(f) => JsValue::from_f64(f as _),
             Value::F64(f) => JsValue::from_f64(f),
             _ => {
-                return Err(RuntimeError::new(
+                return Err(GlobalError::Unsupported(
                     "The type is not yet supported in the JS Global API".to_owned(),
                 ));
             }

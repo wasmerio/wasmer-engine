@@ -2,8 +2,9 @@
 use wasmer_types::{TableType, StoreId};
 
 use crate::{
-    AsStoreMut, AsStoreRef, BackendTable, RuntimeError, TypedFunction, Value, WasmTypeList,
-    entities::table::typed_element,
+    AsStoreMut, AsStoreRef, BackendTable, RuntimeError, TableError, TypedFunction, Value,
+    WasmTypeList,
+    entities::table::{range_end, typed_element},
     v8::{
         bindings::{self, *},
         utils::convert::{IntoCApiType, IntoCApiValue, IntoWasmerType, IntoWasmerValue},
@@ -42,10 +43,10 @@ impl Table {
         store: &mut impl AsStoreMut,
         ty: TableType,
         init: Value,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TableError> {
         check_isolate(store);
         if !init.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(TableError::DifferentStores);
         }
         let store_mut = store.as_store_mut();
         let v8_store = store_mut.inner.store.as_v8();
@@ -140,11 +141,12 @@ impl Table {
         store: &mut impl AsStoreMut,
         index: u32,
         val: Value,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         check_owner(store, self.store_id);
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(TableError::DifferentStores);
         }
+        range_end(index, 1, self.size(store))?;
         let store_mut = store.as_store_mut();
 
         unsafe {
@@ -152,14 +154,14 @@ impl Table {
                 Value::ExternRef(None) | Value::FuncRef(None) => std::ptr::null_mut(),
                 Value::FuncRef(Some(ref r)) => wasm_func_as_ref(r.as_v8().handle),
                 _ => {
-                    return Err(RuntimeError::new(format!(
-                        "Could not grow table due to unsupported init value type: {val:?} "
+                    return Err(TableError::Unsupported(format!(
+                        "Could not set table element due to unsupported value type: {val:?} "
                     )));
                 }
             };
 
             if !wasm_table_set(self.handle, index, init) {
-                return Err(RuntimeError::new(format!(
+                return Err(TableError::Generic(format!(
                     "Could not set value {val:?} table at index {index}"
                 )));
             }
@@ -179,10 +181,10 @@ impl Table {
         store: &mut impl AsStoreMut,
         delta: u32,
         init: Value,
-    ) -> Result<u32, RuntimeError> {
+    ) -> Result<u32, TableError> {
         check_owner(store, self.store_id);
         if !init.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(TableError::DifferentStores);
         }
         let store_mut = store.as_store_mut();
 
@@ -192,17 +194,34 @@ impl Table {
                 Value::ExternRef(None) | Value::FuncRef(None) => std::ptr::null_mut(),
                 Value::FuncRef(Some(r)) => wasm_func_as_ref(r.as_v8().handle),
                 _ => {
-                    return Err(RuntimeError::new(format!(
+                    return Err(TableError::Unsupported(format!(
                         "Could not grow table due to unsupported init value type: {init:?} "
                     )));
                 }
             };
             if !wasm_table_grow(self.handle, delta, init) {
-                return Err(RuntimeError::new("Could not grow table"));
+                return Err(TableError::CouldNotGrow {
+                    current: size,
+                    delta,
+                });
             }
 
             Ok(size)
         }
+    }
+
+    pub fn fill(
+        &self,
+        store: &mut impl AsStoreMut,
+        dst_index: u32,
+        val: Value,
+        len: u32,
+    ) -> Result<(), TableError> {
+        let end = range_end(dst_index, len, self.size(store))?;
+        for index in dst_index..end {
+            self.set(store, index, val.clone())?;
+        }
+        Ok(())
     }
 
     pub fn copy(
@@ -212,9 +231,9 @@ impl Table {
         _src_table: &Self,
         _src_index: u32,
         _len: u32,
-    ) -> Result<(), RuntimeError> {
-        Err(RuntimeError::new(
-            "Could Copying tables is currently not implemented",
+    ) -> Result<(), TableError> {
+        Err(TableError::Unsupported(
+            "Copying tables is currently not implemented".to_owned(),
         ))
     }
 

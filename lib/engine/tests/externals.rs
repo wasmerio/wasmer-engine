@@ -62,12 +62,28 @@ fn global_set() -> Result<(), String> {
     let mut store = Store::default();
     let global_i32 = Global::new(&mut store, Value::I32(10)).map_err(|e| format!("{e:?}"))?;
     // Set on a constant should error
-    assert!(global_i32.set(&mut store, Value::I32(20)).is_err());
+    assert_eq!(
+        global_i32.set(&mut store, Value::I32(20)),
+        Err(GlobalError::Immutable)
+    );
 
     let global_i32_mut =
         Global::new_mut(&mut store, Value::I32(10)).map_err(|e| format!("{e:?}"))?;
     // Set on different type should error
-    assert!(global_i32_mut.set(&mut store, Value::I64(20)).is_err());
+    let mismatch = GlobalError::TypeMismatch {
+        expected: Type::I32,
+        found: Type::I64,
+    };
+    assert_eq!(
+        global_i32_mut.set(&mut store, Value::I64(20)),
+        Err(mismatch.clone())
+    );
+
+    // A host function can return the error as a `RuntimeError`, which still
+    // tells what it is.
+    let error = RuntimeError::from(mismatch.clone());
+    assert_eq!(error.downcast_ref::<GlobalError>(), Some(&mismatch));
+    assert_eq!(error.message(), mismatch.to_string());
 
     // Set on same type should succeed
     global_i32_mut
@@ -80,11 +96,8 @@ fn global_set() -> Result<(), String> {
 
 /// Asserts that `result` is the error a value of another store is refused
 /// with.
-fn assert_cross_store(result: Result<Global, RuntimeError>) {
-    let message = result.unwrap_err().message();
-    // `js` prefixes the message of an error with its kind.
-    let expected = "cross-`Store` values are not supported";
-    assert!(message.ends_with(expected), "{message}");
+fn assert_cross_store(result: Result<Global, GlobalError>) {
+    assert_eq!(result.unwrap_err(), GlobalError::DifferentStores);
 }
 
 #[engine_test]
@@ -277,6 +290,15 @@ fn error_message<T>(result: Result<T, RuntimeError>) -> String {
     result.err().expect("an error").message()
 }
 
+/// The signature mismatch `result` is refused for.
+fn type_mismatch<T>(result: Result<T, RuntimeError>) -> FunctionTypeError {
+    let error = result.err().expect("an error");
+    error
+        .downcast_ref::<FunctionTypeError>()
+        .unwrap_or_else(|| panic!("not a signature mismatch: {error}"))
+        .clone()
+}
+
 #[engine_test]
 fn table_get_typed_function() -> Result<(), String> {
     let mut store = Store::default();
@@ -305,16 +327,24 @@ fn table_get_typed_function() -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(double.call(&mut store, 21).unwrap(), 42);
 
-    // Neither is given with a signature that is not its own.
-    let mismatch = "don't match the actual types";
-    let arguments = error_message(table.get_typed_function::<i32, i32>(&mut store, 0));
-    assert!(arguments.contains(mismatch), "{arguments}");
-    let arguments = error_message(table.get_typed_function::<(), i32>(&mut store, 1));
-    assert!(arguments.contains(mismatch), "{arguments}");
-    let results = error_message(table.get_typed_function::<i32, ()>(&mut store, 1));
-    assert!(results.contains(mismatch), "{results}");
-    let both = error_message(table.get_typed_function::<(), ()>(&mut store, 1));
-    assert!(both.contains(mismatch), "{both}");
+    // Neither is given with a signature that is not its own: the error tells
+    // the signature of the function, and the one it was asked as.
+    let nullary_ty = FunctionType::new(vec![], vec![]);
+    let double_ty = FunctionType::new(vec![Type::I32], vec![Type::I32]);
+    let arguments = type_mismatch(table.get_typed_function::<i32, i32>(&mut store, 0));
+    assert_eq!(arguments.expected, nullary_ty);
+    assert_eq!(arguments.found, double_ty);
+    let arguments = type_mismatch(table.get_typed_function::<(), i32>(&mut store, 1));
+    assert_eq!(arguments.expected, double_ty);
+    assert_eq!(arguments.found, FunctionType::new(vec![], vec![Type::I32]));
+    let results = type_mismatch(table.get_typed_function::<i32, ()>(&mut store, 1));
+    assert_eq!(results.expected, double_ty);
+    assert_eq!(results.found, FunctionType::new(vec![Type::I32], vec![]));
+    let both = type_mismatch(table.get_typed_function::<(), ()>(&mut store, 1));
+    assert_eq!(both.expected, double_ty);
+    assert_eq!(both.found, nullary_ty);
+    let message = both.to_string();
+    assert!(message.contains("[I32] -> [I32]"), "{message}");
 
     // A null element, and indices past the end of the table.
     let null = error_message(table.get_typed_function::<(), ()>(&mut store, 2));
@@ -584,6 +614,176 @@ fn table_copy() -> Result<(), String> {
         copy(&mut store, 2, 1)?;
         assert_eq!(read(&mut store), [3, 1, 1]);
     }
+
+    Ok(())
+}
+
+#[engine_test]
+fn table_fill() -> Result<(), String> {
+    // The default v8 backend has no extern refs, and a js table only takes
+    // the functions that Wasm exports: this needs the default store to be a
+    // `sys` one.
+    #[cfg(all(feature = "sys", not(feature = "v8-default")))]
+    {
+        let mut store = Store::default();
+        let table_type = TableType {
+            ty: Type::ExternRef,
+            minimum: 4,
+            maximum: Some(4),
+            readonly: false,
+        };
+        let number = |store: &mut Store, n: u32| Value::ExternRef(Some(ExternRef::new(store, n)));
+        let zero = number(&mut store, 0);
+        let table = Table::new(&mut store, table_type, zero).map_err(|e| format!("{e:?}"))?;
+        let read = |store: &mut Store| -> Vec<u32> {
+            (0..4)
+                .map(|index| match table.get(store, index) {
+                    Some(Value::ExternRef(Some(ext))) => *ext.downcast::<u32>(store).unwrap(),
+                    other => panic!("unexpected table element: {other:?}"),
+                })
+                .collect()
+        };
+
+        let seven = number(&mut store, 7);
+        table
+            .fill(&mut store, 1, seven.clone(), 2)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+
+        // Nothing to fill at the end of the table is in bounds.
+        table
+            .fill(&mut store, 4, seven.clone(), 0)
+            .map_err(|e| format!("{e:?}"))?;
+
+        // A range that ends after the table sets none of its elements.
+        let nine = number(&mut store, 9);
+        assert!(table.fill(&mut store, 3, nine.clone(), 2).is_err());
+        assert!(table.fill(&mut store, 5, nine.clone(), 0).is_err());
+        assert!(table.fill(&mut store, u32::MAX, nine, 2).is_err());
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+
+        // A value the table cannot hold, and one of another store.
+        assert!(table.fill(&mut store, 0, Value::FuncRef(None), 1).is_err());
+        let mut other_store = Store::default();
+        let foreign = number(&mut other_store, 1);
+        assert!(table.fill(&mut store, 0, foreign, 1).is_err());
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+    }
+
+    Ok(())
+}
+
+#[engine_test]
+fn table_errors_tell_their_cause() -> Result<(), String> {
+    // As `table_fill`: this needs the default store to be a `sys` one.
+    #[cfg(all(feature = "sys", not(feature = "v8-default")))]
+    {
+        let mut store = Store::default();
+        let table_type = TableType {
+            ty: Type::ExternRef,
+            minimum: 2,
+            maximum: Some(3),
+            readonly: false,
+        };
+        let null = || Value::ExternRef(None);
+        let table = Table::new(&mut store, table_type, null()).map_err(|e| format!("{e:?}"))?;
+
+        // A value that is not of the type of the elements.
+        let mismatch = |found| TableError::TypeMismatch {
+            expected: Type::ExternRef,
+            found,
+        };
+        assert_eq!(
+            Table::new(&mut store, table_type, Value::FuncRef(None)).err(),
+            Some(mismatch(Type::FuncRef))
+        );
+        assert_eq!(
+            table.set(&mut store, 0, Value::I32(1)),
+            Err(mismatch(Type::I32))
+        );
+        assert_eq!(
+            table.grow(&mut store, 1, Value::FuncRef(None)),
+            Err(mismatch(Type::FuncRef))
+        );
+
+        // An index after the table.
+        assert_eq!(
+            table.set(&mut store, 2, null()),
+            Err(TableError::OutOfBounds {
+                index: 2,
+                len: 1,
+                size: 2
+            })
+        );
+        assert_eq!(
+            Table::copy(&mut store, &table, 1, &table, 0, 2),
+            Err(TableError::OutOfBounds {
+                index: 1,
+                len: 2,
+                size: 2
+            })
+        );
+
+        // More elements than the maximum of the table.
+        assert_eq!(
+            table.grow(&mut store, 2, null()),
+            Err(TableError::CouldNotGrow {
+                current: 2,
+                delta: 2
+            })
+        );
+        assert_eq!(table.grow(&mut store, 1, null()), Ok(2));
+
+        // A value, and a table, of another store.
+        let mut other_store = Store::default();
+        let foreign = Value::ExternRef(Some(ExternRef::new(&mut other_store, 1u32)));
+        assert_eq!(
+            table.set(&mut store, 0, foreign),
+            Err(TableError::DifferentStores)
+        );
+        let foreign_table =
+            Table::new(&mut other_store, table_type, null()).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            Table::copy(&mut store, &table, 0, &foreign_table, 0, 1),
+            Err(TableError::DifferentStores)
+        );
+
+        // A host function can return the error as a `RuntimeError`, which
+        // still tells what it is.
+        let error = RuntimeError::from(TableError::DifferentStores);
+        assert_eq!(
+            error.downcast_ref::<TableError>(),
+            Some(&TableError::DifferentStores)
+        );
+    }
+
+    Ok(())
+}
+
+#[engine_test]
+fn exports_give_tags() -> Result<(), String> {
+    let mut store = Store::default();
+    let tag = Tag::new(&mut store, [Type::I32]).map_err(|e| format!("{e:?}"))?;
+    let global = Global::new(&mut store, Value::I32(1)).map_err(|e| format!("{e:?}"))?;
+
+    let mut exports = Exports::new();
+    exports.insert("tag", tag.clone());
+    exports.insert("global", global);
+
+    assert_eq!(exports.get_tag("tag").map_err(|e| format!("{e:?}"))?, &tag);
+    assert!(matches!(
+        exports.get_tag("global"),
+        Err(ExportError::IncompatibleType)
+    ));
+    assert!(matches!(
+        exports.get_tag("missing"),
+        Err(ExportError::Missing(_))
+    ));
+
+    let tags: Vec<_> = exports.iter().tags().collect();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0].0, "tag");
+    assert_eq!(tags[0].1, &tag);
 
     Ok(())
 }

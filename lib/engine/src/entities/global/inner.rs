@@ -1,5 +1,5 @@
 use crate::{
-    error::RuntimeError,
+    error::GlobalError,
     macros::backend::{gen_rt_ty, match_rt},
     store::{AsStoreMut, AsStoreRef},
     value::Value,
@@ -26,7 +26,7 @@ impl BackendGlobal {
         store: &mut impl AsStoreMut,
         val: Value,
         mutability: Mutability,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, GlobalError> {
         match &store.as_store_mut().inner.store {
             #[cfg(feature = "sys")]
             crate::BackendStore::Sys(_) => Ok(Self::Sys(
@@ -121,11 +121,11 @@ impl BackendGlobal {
     /// #
     /// let g = Global::new(&mut store, Value::I32(1)).unwrap();
     ///
-    /// // This results in an error: `RuntimeError`.
+    /// // This results in an error: `GlobalError`.
     /// g.set(&mut store, Value::I64(2)).unwrap();
     /// ```
     #[inline]
-    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), RuntimeError> {
+    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), GlobalError> {
         match_rt!(on self => s {
             s.set(store, val)
         })

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 use thiserror::Error;
-use wasmer_types::{FrameInfo, ImportError, TrapCode};
+use wasmer_types::{FrameInfo, FunctionType, ImportError, TrapCode, Type};
 
 use crate::{AsStoreMut, AsStoreRef, BackendTrap as Trap, Exception, Value};
 
@@ -192,9 +192,33 @@ impl RuntimeError {
         &self.inner.wasm_trace
     }
 
+    /// Returns the trap code, if the error is a trap, without consuming it.
+    ///
+    /// The V8 and JavaScript backends do not tell which trap a guest hit: on
+    /// them a trap of the guest has no code.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{imports, Instance, Module, Store, TrapCode};
+    /// # let mut store = Store::default();
+    /// let module = Module::new(&store, r#"(module (func (export "fail") unreachable))"#).unwrap();
+    /// let instance = Instance::new(&mut store, &module, &imports! {}).unwrap();
+    /// let fail = instance.exports.get_function("fail").unwrap();
+    ///
+    /// let error = fail.call(&mut store, &[]).unwrap_err();
+    /// # #[cfg(feature = "sys")]
+    /// assert_eq!(error.trap_code(), Some(TrapCode::UnreachableCodeReached));
+    /// // The error is still there to report.
+    /// assert!(error.message().contains("unreachable"));
+    /// ```
+    pub fn trap_code(&self) -> Option<TrapCode> {
+        self.inner.trap_code
+    }
+
     /// Returns trap code, if it's a Trap
     pub fn to_trap(self) -> Option<TrapCode> {
-        self.inner.trap_code
+        self.trap_code()
     }
 
     // /// Returns trap code, if it's a Trap
@@ -333,5 +357,115 @@ impl From<Box<dyn std::error::Error + Send + Sync>> for RuntimeError {
             Ok(runtime_error) => *runtime_error,
             Err(error) => Trap::user(error),
         }
+    }
+}
+
+/// An error creating a [`Global`](crate::Global) or setting its value.
+///
+/// It converts into a [`RuntimeError`], which a host function can return it
+/// as, and which gives it back with [`RuntimeError::downcast_ref`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum GlobalError {
+    /// The value is a reference of another [`Store`](crate::Store).
+    #[error("cross-`Store` values are not supported")]
+    DifferentStores,
+    /// The global is immutable.
+    #[error("Attempted to set an immutable global")]
+    Immutable,
+    /// The value is not of the type of the global.
+    #[error("Attempted to operate on a global of type {expected} as a global of type {found}")]
+    TypeMismatch {
+        /// The type of the global.
+        expected: Type,
+        /// The type of the value.
+        found: Type,
+    },
+    /// The backend of the store has no global of this value: an `externref`
+    /// on `v8`, a `v128` on `js`.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Another error of the backend of the store.
+    #[error("{0}")]
+    Generic(String),
+}
+
+impl From<GlobalError> for RuntimeError {
+    fn from(error: GlobalError) -> Self {
+        Self::user(Box::new(error))
+    }
+}
+
+/// An error creating a [`Table`](crate::Table) or changing its elements.
+///
+/// It converts into a [`RuntimeError`], which a host function can return it
+/// as, and which gives it back with [`RuntimeError::downcast_ref`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[non_exhaustive]
+pub enum TableError {
+    /// The value or the other table is of another [`Store`](crate::Store).
+    #[error("cross-`Store` values are not supported")]
+    DifferentStores,
+    /// The value is not of the type of the elements of the table.
+    #[error("a table of {expected} cannot hold a value of type {found}")]
+    TypeMismatch {
+        /// The type of the elements of the table.
+        expected: Type,
+        /// The type of the value.
+        found: Type,
+    },
+    /// The `len` elements at `index` are not all in a table of `size`
+    /// elements.
+    #[error("{len} elements at index {index} are out of bounds of a table of {size} elements")]
+    OutOfBounds {
+        /// The index of the first element.
+        index: u32,
+        /// The number of elements.
+        len: u32,
+        /// The number of elements in the table.
+        size: u32,
+    },
+    /// The table cannot grow by `delta` elements: it would exceed its
+    /// maximum.
+    #[error("failed to grow table by `{delta}`: its current size is {current} elements")]
+    CouldNotGrow {
+        /// The number of elements in the table.
+        current: u32,
+        /// The number of elements to grow it by.
+        delta: u32,
+    },
+    /// The backend of the store does not have this operation, or no table of
+    /// this value.
+    #[error("{0}")]
+    Unsupported(String),
+    /// Another error of the backend of the store.
+    #[error("{0}")]
+    Generic(String),
+}
+
+impl From<TableError> for RuntimeError {
+    fn from(error: TableError) -> Self {
+        Self::user(Box::new(error))
+    }
+}
+
+/// The error of [`Function::typed`](crate::Function::typed): the function
+/// does not have the type it was asked as.
+///
+/// It converts into a [`RuntimeError`], which a host function can return it
+/// as, and which gives it back with [`RuntimeError::downcast_ref`].
+#[derive(Debug, Clone, PartialEq, Eq, Error)]
+#[error("the function has type `{expected}`, not the type `{found}` it was asked as")]
+pub struct FunctionTypeError {
+    /// The type of the function.
+    pub expected: FunctionType,
+    /// The type the function was asked as: the `Args` and `Rets` of the
+    /// [`TypedFunction`](crate::TypedFunction).
+    pub found: FunctionType,
+}
+
+impl From<FunctionTypeError> for RuntimeError {
+    fn from(error: FunctionTypeError) -> Self {
+        Self::user(Box::new(error))
     }
 }

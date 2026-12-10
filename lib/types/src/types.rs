@@ -1,3 +1,4 @@
+use crate::error::MemoryError;
 use crate::indexes::{FunctionIndex, GlobalIndex};
 use crate::units::Pages;
 use std::borrow::ToOwned;
@@ -240,6 +241,7 @@ impl ExternType {
         (Global(GlobalType) global unwrap_global)
         (Table(TableType) table unwrap_table)
         (Memory(MemoryType) memory unwrap_memory)
+        (Tag(TagType) tag unwrap_tag)
     }
     /// Check if two externs are compatible
     pub fn is_compatible_with(&self, other: &Self, runtime_size: Option<u32>) -> bool {
@@ -690,6 +692,135 @@ impl MemoryType {
             shared,
         }
     }
+
+    /// Creates a [`MemoryTypeBuilder`], which names each property of the
+    /// memory type and checks them together.
+    pub fn builder() -> MemoryTypeBuilder {
+        MemoryTypeBuilder::new()
+    }
+}
+
+/// A builder for [`MemoryType`]s.
+///
+/// The sizes are plain page counts. When you're done configuring, get the
+/// [`MemoryType`] by calling the [`build`](Self::build) method, which checks
+/// that a memory can have it.
+///
+/// # Example
+///
+/// ```
+/// use wasmer_types::{MemoryType, MemoryTypeBuilder};
+///
+/// # fn main() -> Result<(), wasmer_types::MemoryError> {
+/// let memory_type = MemoryTypeBuilder::new()
+///     // Set the minimum size, in pages.
+///     .min(1)
+///     // Set the maximum size, in pages.
+///     .max(Some(16))
+///     // Let threads share the memory.
+///     .shared(true)
+///     // Get the memory type.
+///     .build()?;
+///
+/// assert_eq!(memory_type.minimum.pages(), 1);
+/// assert_eq!(memory_type.maximum.map(|max| max.pages()), Some(16));
+/// assert!(memory_type.shared);
+///
+/// // A shared memory needs a maximum size.
+/// assert!(MemoryType::builder().shared(true).build().is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct MemoryTypeBuilder {
+    minimum: u32,
+    maximum: Option<u32>,
+    shared: bool,
+}
+
+impl MemoryTypeBuilder {
+    /// Creates a new builder for a [`MemoryType`] with the default settings.
+    ///
+    /// By default memory types have the following properties:
+    ///
+    /// * The minimum memory size is 0 pages.
+    /// * The maximum memory size is unspecified.
+    /// * The memory is not shared.
+    ///
+    /// Each option can be configured through the methods on the returned
+    /// builder.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the minimum size, in units of pages, for the memory type being
+    /// built.
+    ///
+    /// The default minimum is `0`.
+    pub fn min(&mut self, minimum: u32) -> &mut Self {
+        self.minimum = minimum;
+        self
+    }
+
+    /// Sets the maximum size, in units of pages, for the memory type being
+    /// built.
+    ///
+    /// The default maximum is `None`.
+    pub fn max(&mut self, maximum: Option<u32>) -> &mut Self {
+        self.maximum = maximum;
+        self
+    }
+
+    /// Sets whether the memory type being built may be shared between
+    /// threads.
+    ///
+    /// The default is `false`, aka unshared. A shared memory must have a
+    /// maximum size.
+    pub fn shared(&mut self, shared: bool) -> &mut Self {
+        self.shared = shared;
+        self
+    }
+
+    /// Returns the memory type that this builder has been building.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidMemory`] if no memory can have the
+    /// configured type: if the minimum or the maximum size is more than
+    /// [`Pages::max_value`], if the maximum size is less than the minimum
+    /// size, or if the memory is shared and has no maximum size.
+    pub fn build(&self) -> Result<MemoryType, MemoryError> {
+        let invalid = |reason: String| MemoryError::InvalidMemory { reason };
+        let pages = |limit: &str, count: u32| {
+            Pages::try_from_pages(count).map_err(|_| {
+                invalid(format!(
+                    "the {limit} ({count} pages) is more than a memory can have ({} pages)",
+                    Pages::max_value().pages()
+                ))
+            })
+        };
+
+        let minimum = pages("minimum", self.minimum)?;
+        let maximum = self
+            .maximum
+            .map(|maximum| pages("maximum", maximum))
+            .transpose()?;
+        match maximum {
+            Some(maximum) if maximum < minimum => Err(invalid(format!(
+                "the maximum ({} pages) is less than the minimum ({} pages)",
+                maximum.pages(),
+                minimum.pages()
+            ))),
+            None if self.shared => Err(invalid(
+                "a shared memory must have a maximum size".to_string(),
+            )),
+            _ => Ok(MemoryType {
+                minimum,
+                maximum,
+                shared: self.shared,
+            }),
+        }
+    }
 }
 
 impl fmt::Display for MemoryType {
@@ -817,6 +948,77 @@ mod tests {
         let ty: FunctionType = NINE_V128_TO_NINE_I32.into();
         assert_eq!(ty.params().len(), 9);
         assert_eq!(ty.results().len(), 9);
+    }
+
+    #[test]
+    fn memory_type_builder_checks_what_it_builds() {
+        let pages = |count| Pages::try_from_pages(count).unwrap();
+        let reason = |builder: &MemoryTypeBuilder| match builder.build() {
+            Err(MemoryError::InvalidMemory { reason }) => reason,
+            other => panic!("expected an invalid memory, got {other:?}"),
+        };
+
+        // The defaults: no page, no maximum, not shared.
+        assert_eq!(
+            MemoryTypeBuilder::new().build(),
+            Ok(MemoryType::new(Pages::ZERO, None, false))
+        );
+        assert_eq!(
+            MemoryType::builder()
+                .min(1)
+                .max(Some(16))
+                .shared(true)
+                .build(),
+            Ok(MemoryType::new(Pages::ONE, Some(pages(16)), true))
+        );
+        // A setting can be set again, and the builder used more than once.
+        let mut builder = MemoryType::builder();
+        builder.min(2).max(Some(4)).max(None);
+        assert_eq!(builder.build(), Ok(MemoryType::new(pages(2), None, false)));
+        assert_eq!(
+            builder.min(3).build(),
+            Ok(MemoryType::new(pages(3), None, false))
+        );
+
+        // As large as a memory gets, and one page more.
+        let max = Pages::max_value();
+        assert_eq!(
+            MemoryType::builder()
+                .min(max.pages())
+                .max(Some(max.pages()))
+                .build(),
+            Ok(MemoryType::new(max, Some(max), false))
+        );
+        assert_eq!(
+            reason(MemoryType::builder().min(max.pages() + 1)),
+            "the minimum (65537 pages) is more than a memory can have (65536 pages)"
+        );
+        assert_eq!(
+            reason(MemoryType::builder().max(Some(u32::MAX))),
+            "the maximum (4294967295 pages) is more than a memory can have (65536 pages)"
+        );
+
+        // A maximum under the minimum, and a shared memory without one.
+        assert_eq!(
+            reason(MemoryType::builder().min(2).max(Some(1))),
+            "the maximum (1 pages) is less than the minimum (2 pages)"
+        );
+        assert_eq!(
+            reason(MemoryType::builder().min(1).shared(true)),
+            "a shared memory must have a maximum size"
+        );
+    }
+
+    #[test]
+    fn extern_type_gives_its_tag() {
+        let tag = TagType::new(TagKind::Exception, [Type::I32]);
+        let ty = ExternType::Tag(tag.clone());
+        assert_eq!(ty.tag(), Some(&tag));
+        assert_eq!(ty.unwrap_tag(), &tag);
+        assert_eq!(ty.func(), None);
+
+        let ty = ExternType::Global(GlobalType::new(Type::I32, Mutability::Const));
+        assert_eq!(ty.tag(), None);
     }
 
     #[test]

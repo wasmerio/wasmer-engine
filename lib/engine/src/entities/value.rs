@@ -70,8 +70,55 @@ macro_rules! accessors {
 
 impl Value {
     /// Returns a null `externref` value.
+    #[deprecated(
+        since = "8.0.0",
+        note = "The name does not say which reference type is null. \
+                Use `null_extern_ref`, `null_func_ref` or `null_exception_ref` instead."
+    )]
     pub fn null() -> Self {
+        Self::null_extern_ref()
+    }
+
+    /// Returns a null `externref` value.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{Type, Value};
+    /// let null = Value::null_extern_ref();
+    /// assert_eq!(null.ty(), Type::ExternRef);
+    /// assert!(matches!(null, Value::ExternRef(None)));
+    /// ```
+    pub const fn null_extern_ref() -> Self {
         Self::ExternRef(None)
+    }
+
+    /// Returns a null `funcref` value.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{Type, Value};
+    /// let null = Value::null_func_ref();
+    /// assert_eq!(null.ty(), Type::FuncRef);
+    /// assert!(matches!(null, Value::FuncRef(None)));
+    /// ```
+    pub const fn null_func_ref() -> Self {
+        Self::FuncRef(None)
+    }
+
+    /// Returns a null exception reference value.
+    ///
+    /// # Example
+    ///
+    /// ```
+    /// # use wasmer_engine::{Type, Value};
+    /// let null = Value::null_exception_ref();
+    /// assert_eq!(null.ty(), Type::ExceptionRef);
+    /// assert!(matches!(null, Value::ExceptionRef(None)));
+    /// ```
+    pub const fn null_exception_ref() -> Self {
+        Self::ExceptionRef(None)
     }
 
     /// Returns the corresponding [`Type`] for this [`Value`].

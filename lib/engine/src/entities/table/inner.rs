@@ -2,7 +2,7 @@ use wasmer_types::TableType;
 
 use crate::{
     AsStoreMut, AsStoreRef, TypedFunction, Value, WasmTypeList,
-    error::RuntimeError,
+    error::{RuntimeError, TableError},
     macros::backend::{gen_rt_ty, match_rt},
     store::BackendStore,
     vm::{VMExtern, VMExternTable},
@@ -35,7 +35,7 @@ where
     Rets: WasmTypeList,
 {
     match element {
-        Some(Value::FuncRef(Some(function))) => function.typed(store),
+        Some(Value::FuncRef(Some(function))) => function.typed(store).map_err(Into::into),
         Some(Value::FuncRef(None)) => Err(RuntimeError::new(format!(
             "the table element at index {index} is null"
         ))),
@@ -44,6 +44,17 @@ where
             "the table index {index} is out of bounds"
         ))),
     }
+}
+
+/// The index after the last of the `len` elements at `index` of a table of
+/// `size` elements: what the backends check before they write a range of
+/// elements, so that none is written if they are not all in the table, as
+/// `table.fill` and `table.copy` do in Wasm.
+pub(crate) fn range_end(index: u32, len: u32, size: u32) -> Result<u32, TableError> {
+    index
+        .checked_add(len)
+        .filter(|end| *end <= size)
+        .ok_or(TableError::OutOfBounds { index, len, size })
 }
 
 impl BackendTable {
@@ -57,7 +68,7 @@ impl BackendTable {
         store: &mut impl AsStoreMut,
         ty: TableType,
         init: Value,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TableError> {
         match &store.as_store_mut().inner.store {
             #[cfg(feature = "sys")]
             BackendStore::Sys(_) => Ok(Self::Sys(
@@ -113,7 +124,7 @@ impl BackendTable {
         store: &mut impl AsStoreMut,
         index: u32,
         val: Value,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         match_rt!(on self => s {
             s.set(store, index, val)
         })
@@ -142,9 +153,27 @@ impl BackendTable {
         store: &mut impl AsStoreMut,
         delta: u32,
         init: Value,
-    ) -> Result<u32, RuntimeError> {
+    ) -> Result<u32, TableError> {
         match_rt!(on self => s {
             s.grow(store, delta, init)
+        })
+    }
+
+    /// Sets the `len` elements of the table starting at `dst_index` to `val`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the range is out of bounds of the table.
+    #[inline]
+    pub fn fill(
+        &self,
+        store: &mut impl AsStoreMut,
+        dst_index: u32,
+        val: Value,
+        len: u32,
+    ) -> Result<(), TableError> {
+        match_rt!(on self => s {
+            s.fill(store, dst_index, val, len)
         })
     }
 
@@ -163,7 +192,7 @@ impl BackendTable {
         src_table: &Self,
         src_index: u32,
         len: u32,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         match &store.as_store_mut().inner.store {
             #[cfg(feature = "sys")]
             BackendStore::Sys(_) => crate::backend::sys::entities::table::Table::copy(

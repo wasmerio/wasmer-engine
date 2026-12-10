@@ -40,8 +40,12 @@ fn panic_of<R>(f: impl FnOnce() -> R) -> String {
     }
 }
 
-fn assert_cross_store<T: std::fmt::Debug>(what: &str, result: Result<T, RuntimeError>) {
-    let message = result.unwrap_err().message();
+fn assert_cross_store<T, E>(what: &str, result: Result<T, E>)
+where
+    T: std::fmt::Debug,
+    E: Into<RuntimeError>,
+{
+    let message = result.map_err(Into::into).unwrap_err().message();
     assert!(message.contains("cross-`Store`"), "{what}: {message}");
 }
 
@@ -212,7 +216,7 @@ fn a_global_v8_cannot_hold_is_refused() {
             Global::new_mut(&mut store, value.clone()),
         ];
         for result in results {
-            let message = result.unwrap_err().message();
+            let message = result.unwrap_err().to_string();
             assert!(message.contains("not supported in V8"), "{message}");
         }
     }
