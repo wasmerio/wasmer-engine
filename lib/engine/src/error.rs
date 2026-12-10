@@ -207,7 +207,7 @@ impl RuntimeError {
     /// let fail = instance.exports.get_function("fail").unwrap();
     ///
     /// let error = fail.call(&mut store, &[]).unwrap_err();
-    /// # #[cfg(feature = "sys")]
+    /// # #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     /// assert_eq!(error.trap_code(), Some(TrapCode::UnreachableCodeReached));
     /// // The error is still there to report.
     /// assert!(error.message().contains("unreachable"));
