@@ -1872,7 +1872,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                             ));
 
                             let current_length = err!(builder.build_load(
-                                self.intrinsics.i32_ty,
+                                self.intrinsics.isize_ty,
                                 ptr_to_current_length,
                                 "current_length"
                             ))
@@ -1883,7 +1883,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                                 format!("memory {} length", memory_index.as_u32()),
                                 current_length.as_instruction_value().unwrap(),
                             );
-                            let current_length = err!(builder.build_int_z_extend(
+                            let current_length = err!(builder.build_int_z_extend_or_bit_cast(
                                 current_length,
                                 intrinsics.i64_ty,
                                 "current_length_zextd"
