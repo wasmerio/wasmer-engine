@@ -179,14 +179,8 @@ impl StoreObjects {
         self.table_elements.max = max;
     }
 
-    /// Returns how many table elements all the tables of the store may hold
-    /// together.
-    pub fn max_table_elements(&self) -> u32 {
-        self.table_elements.max
-    }
-
     /// Returns how many more table elements the tables of the store may hold.
-    pub fn table_elements_room(&self) -> u32 {
+    pub(crate) fn table_elements_room(&self) -> u32 {
         self.table_elements
             .max
             .saturating_sub(self.table_elements.used)
@@ -199,7 +193,7 @@ impl StoreObjects {
         let room = self.table_elements_room();
         if count > room {
             return Err(format!(
-                "Total table ({count}) is larger than the room left in the store ({room})!"
+                "Table elements ({count}) exceed the room left in the store ({room})"
             ));
         }
         self.table_elements.used += count;

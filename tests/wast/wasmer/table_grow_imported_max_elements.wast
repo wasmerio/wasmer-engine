@@ -33,6 +33,6 @@
 ;; As has a module instantiated later.
 (assert_unlinkable
   (module (table 1 funcref))
-  "Insufficient resources: Total table (1) is larger than the room left in the store (0)!"
+  "Insufficient resources: Table elements (1) exceed the room left in the store (0)"
 )
 (module (table 0 funcref))

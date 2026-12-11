@@ -1875,7 +1875,7 @@ fn table_huge(config: crate::Config) -> Result<()> {
         let err = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap_err();
         assert!(
             err.to_string()
-                .contains("larger than the room left in the store")
+                .contains("exceed the room left in the store")
         );
     }
 
