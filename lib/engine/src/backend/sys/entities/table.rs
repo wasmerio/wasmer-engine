@@ -110,6 +110,13 @@ impl Table {
     ) -> Result<Self, TableError> {
         let item = value_to_table_element(store, ty.ty(), init)?;
         let mut store = store.as_store_mut();
+        // Reserved before the table is created, as creating it allocates its
+        // elements.
+        store
+            .objects_mut()
+            .as_sys_mut()
+            .reserve_table_elements(ty.minimum())
+            .map_err(TableError::Generic)?;
         let tunables = store.engine().tunables();
         let style = tunables.table_style(&ty);
         let mut table = tunables
@@ -181,11 +188,11 @@ impl Table {
         init: Value,
     ) -> Result<u32, TableError> {
         let item = value_to_table_element(store, self.ty(store).ty(), init)?;
-        let table = self.handle.get_mut(store.objects_mut().as_sys_mut());
-        let current = table.size();
+        let objects = store.objects_mut().as_sys_mut();
+        let current = self.handle.get(objects).size();
 
-        table
-            .grow(delta, item)
+        objects
+            .grow_table(self.handle.internal_handle(), delta, item)
             .ok_or(TableError::CouldNotGrow { current, delta })
     }
 

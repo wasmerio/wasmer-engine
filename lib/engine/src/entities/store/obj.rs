@@ -46,7 +46,14 @@ impl StoreObjects {
     pub(crate) fn from_store_ref(store: &BackendStore) -> Self {
         match store {
             #[cfg(feature = "sys")]
-            BackendStore::Sys(_) => Self::Sys(Default::default()),
+            BackendStore::Sys(store) => {
+                use crate::backend::sys::entities::engine::NativeEngineExt;
+                let mut objects = crate::backend::sys::store::StoreObjects::default();
+                // All the tables of the store, local, imported or of the host,
+                // share one limit on how many elements they hold.
+                objects.set_max_table_elements(store.engine().tunables().max_table_elements());
+                Self::Sys(objects)
+            }
             #[cfg(feature = "v8")]
             BackendStore::V8(_) => Self::V8(Default::default()),
             #[cfg(feature = "js")]

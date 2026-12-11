@@ -1,6 +1,6 @@
 use crate::{
-    VMExceptionObj, VMExternObj, VMFunction, VMFunctionEnvironment, VMGlobal, VMInstance, VMMemory,
-    VMTable, VMTag,
+    TableElement, VMExceptionObj, VMExternObj, VMFunction, VMFunctionEnvironment, VMGlobal,
+    VMInstance, VMMemory, VMTable, VMTag,
 };
 use core::slice::Iter;
 use std::{
@@ -46,10 +46,28 @@ impl_context_object! {
     function_environments => VMFunctionEnvironment,
 }
 
+/// How many table elements the tables of a store may hold together, and how
+/// many they hold.
+#[derive(Debug, Clone, Copy)]
+struct TableElementBudget {
+    max: u32,
+    used: u32,
+}
+
+impl Default for TableElementBudget {
+    fn default() -> Self {
+        Self {
+            max: u32::MAX,
+            used: 0,
+        }
+    }
+}
+
 /// Set of objects managed by a context.
 #[derive(Debug, Default)]
 pub struct StoreObjects {
     id: StoreId,
+    table_elements: TableElementBudget,
     memories: Vec<VMMemory>,
     tables: Vec<VMTable>,
     globals: Vec<VMGlobal>,
@@ -84,6 +102,7 @@ impl StoreObjects {
     ) -> Self {
         Self {
             id,
+            table_elements: Default::default(),
             memories,
             tables,
             globals,
@@ -152,6 +171,53 @@ impl StoreObjects {
     /// Sets the ID of this store
     pub fn set_id(&mut self, id: StoreId) {
         self.id = id;
+    }
+
+    /// Sets how many table elements all the tables of the store may hold
+    /// together. Without a limit set, they may hold any number.
+    pub fn set_max_table_elements(&mut self, max: u32) {
+        self.table_elements.max = max;
+    }
+
+    /// Returns how many more table elements the tables of the store may hold.
+    pub(crate) fn table_elements_room(&self) -> u32 {
+        self.table_elements
+            .max
+            .saturating_sub(self.table_elements.used)
+    }
+
+    /// Charges `count` table elements to the store, for a table that is
+    /// created or grown. Returns an error, charging nothing, if the store has
+    /// no room for them.
+    pub fn reserve_table_elements(&mut self, count: u32) -> Result<(), String> {
+        let room = self.table_elements_room();
+        if count > room {
+            return Err(format!(
+                "Table elements ({count}) exceed the room left in the store ({room})"
+            ));
+        }
+        self.table_elements.used += count;
+        Ok(())
+    }
+
+    /// Grows `table` by `delta` elements, within the room the store has for
+    /// table elements.
+    ///
+    /// Returns the previous size of the table, or `None` if the table or the
+    /// store has no room for `delta` more elements.
+    pub fn grow_table(
+        &mut self,
+        table: InternalStoreHandle<VMTable>,
+        delta: u32,
+        init_value: TableElement,
+    ) -> Option<u32> {
+        self.reserve_table_elements(delta).ok()?;
+        let result = table.get_mut(self).grow(delta, init_value);
+        if result.is_none() {
+            // The table could not grow: give back what was reserved for it.
+            self.table_elements.used -= delta;
+        }
+        result
     }
 
     /// Returns a pair of mutable references from two handles.
