@@ -4,6 +4,7 @@ proc-macro = true
 [package]
 name = "compiler-test-derive"
 version = "0.0.1"
+publish = false
 authors.workspace = true
 edition.workspace = true
 license.workspace = true

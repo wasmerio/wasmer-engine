@@ -12,17 +12,17 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer-engine = { version = "=8.0.0-alpha.1", path = "lib/engine", default-features = false }
-wasmer-cache = { version = "=8.0.0-alpha.1", path = "lib/cache", optional = true }
-wasmer-compiler = { version = "=8.0.0-alpha.1", path = "lib/compiler", features = [
+wasmer-engine.workspace = true
+wasmer-cache = { workspace = true, optional = true }
+wasmer-compiler = { workspace = true, default-features = true, features = [
   "compiler",
 ], optional = true }
-wasmer-compiler-cranelift = { version = "=8.0.0-alpha.1", path = "lib/compiler-cranelift", optional = true }
-wasmer-compiler-llvm = { version = "=8.0.0-alpha.1", path = "lib/compiler-llvm", optional = true }
-wasmer-compiler-singlepass = { version = "=8.0.0-alpha.1", path = "lib/compiler-singlepass", optional = true }
-wasmer-middlewares = { version = "=8.0.0-alpha.1", path = "lib/middlewares", optional = true }
-wasmer-types = { version = "=8.0.0-alpha.1", path = "lib/types" }
-wasmer-wast = { version = "=8.0.0-alpha.1", path = "tests/lib/wast", optional = true }
+wasmer-compiler-cranelift = { workspace = true, optional = true }
+wasmer-compiler-llvm = { workspace = true, optional = true }
+wasmer-compiler-singlepass = { workspace = true, optional = true }
+wasmer-middlewares = { workspace = true, optional = true }
+wasmer-types = { workspace = true, default-features = true }
+wasmer-wast = { workspace = true, optional = true }
 
 # Third party dependencies
 crossbeam-queue.workspace = true
@@ -57,9 +57,32 @@ homepage = "https://wasmer.io/"
 license = "MIT"
 repository = "https://github.com/wasmerio/wasmer-runtime"
 rust-version = "1.99"
+# x-release-please-start-version
 version = "8.0.0-alpha.1"
+# x-release-please-end
 
 [workspace.dependencies]
+# Workspace crates. Their versions are bumped by release-please (see
+# `release-please-config.json`); keep them between the markers.
+
+# x-release-please-start-version
+wasmer-engine = { path = "lib/engine", version = "=8.0.0-alpha.1", default-features = false }
+# Alias of `wasmer-engine` from when that crate was named `wasmer`.
+wasmer-api = { path = "lib/engine", version = "=8.0.0-alpha.1", default-features = false, package = "wasmer-engine" }
+wasmer-cache = { path = "lib/cache", version = "=8.0.0-alpha.1" }
+wasmer-c-api-imports = { path = "lib/c-api-imports", version = "=8.0.0-alpha.1", default-features = false }
+wasmer-compiler = { path = "lib/compiler", version = "=8.0.0-alpha.1", default-features = false }
+wasmer-compiler-cranelift = { path = "lib/compiler-cranelift", version = "=8.0.0-alpha.1" }
+wasmer-compiler-llvm = { path = "lib/compiler-llvm", version = "=8.0.0-alpha.1" }
+wasmer-compiler-singlepass = { path = "lib/compiler-singlepass", version = "=8.0.0-alpha.1" }
+wasmer-derive = { path = "lib/derive", version = "=8.0.0-alpha.1" }
+wasmer-middlewares = { path = "lib/middlewares", version = "=8.0.0-alpha.1" }
+wasmer-types = { path = "lib/types", version = "=8.0.0-alpha.1", default-features = false }
+wasmer-vm = { path = "lib/vm", version = "=8.0.0-alpha.1" }
+wasmer-wast = { path = "tests/lib/wast", version = "=8.0.0-alpha.1" }
+macro-wasmer-engine-test = { path = "lib/engine/macro-wasmer-engine-test", version = "8.0.0-alpha.1" }
+# x-release-please-end
+
 # Wasmer-owned crates
 shared-buffer = "0.1.4"
 loupe = "0.2.0"
@@ -207,18 +230,14 @@ itertools.workspace = true
 wasmtime.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
-wasmer-engine = { version = "=8.0.0-alpha.1", path = "lib/engine", default-features = false, features = [
+wasmer-engine = { workspace = true, features = [
   "compiler",
   "singlepass",
   "sys",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-wasmer-engine = { version = "=8.0.0-alpha.1", path = "lib/engine", default-features = false, features = [
-  "compiler",
-  "sys",
-  "v8",
-] }
+wasmer-engine = { workspace = true, features = ["compiler", "sys", "v8"] }
 
 [features]
 # Select compiler features explicitly for examples and integration tests.

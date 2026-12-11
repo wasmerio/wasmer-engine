@@ -14,11 +14,11 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer-compiler = { path = "../compiler", version = "=8.0.0-alpha.1", features = [
+wasmer-compiler = { workspace = true, default-features = true, features = [
   "translator",
   "compiler",
 ] }
-wasmer-types = { path = "../types", version = "=8.0.0-alpha.1", features = [
+wasmer-types = { workspace = true, features = [
   "std",
 ], default-features = false }
 hashbrown = { workspace = true, optional = true }
