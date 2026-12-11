@@ -1,0 +1,71 @@
+name: release-please
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+permissions:
+  contents: write
+  pull-requests: write
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+jobs:
+  release-please:
+    name: Release PR
+    runs-on: ubuntu-latest
+    outputs:
+      release_created: ${{ steps.release.outputs.release_created }}
+      tag_name: ${{ steps.release.outputs.tag_name }}
+    steps:
+      - uses: googleapis/release-please-action@v4
+        id: release
+        with:
+          config-file: release-please-config.json
+          manifest-file: .release-please-manifest.json
+  publish:
+    name: Publish crates
+    needs: release-please
+    if: ${{ needs.release-please.outputs.release_created == 'true' }}
+    runs-on: ubuntu-latest
+    environment: crates-io
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release-please.outputs.tag_name }}
+          submodules: true
+      - uses: ./.github/actions/load_toolchain
+        id: load_toolchain
+      - name: Install Rust
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          toolchain: ${{ steps.load_toolchain.outputs.rust_toolchain }}
+      - name: Install zlib
+        run: sudo apt-get update -y && sudo apt-get install -y zlib1g-dev
+      - name: Install LLVM
+        shell: bash
+        run: |
+          mkdir -p "$LLVM_DIR"
+          curl --retry 3 --proto '=https' --tlsv1.2 -fsSL "$LLVM_URL" |
+            tar -I 'zstd --long=30' -xf - --strip-components=1 -C "$LLVM_DIR"
+          echo "$LLVM_DIR/bin" >> "$GITHUB_PATH"
+          echo "LLVM_SYS_231_PREFIX=$LLVM_DIR" >> "$GITHUB_ENV"
+        env:
+          LLVM_DIR: ${{ github.workspace }}/llvm-23
+          LLVM_URL: "https://github.com/llvm/llvm-project/releases/download/llvmorg-23.1.5/LLVM-23.1.5-Linux-X64.tar.zst"
+      - uses: rust-lang/crates-io-auth-action@v1
+        id: auth
+      # Cargo publishes the workspace crates in dependency order. Verifying a
+      # packaged crate builds `wasmer-engine`, which needs a backend.
+      - name: Publish
+        run: >-
+          cargo publish --workspace --locked
+          --features wasmer-engine/sys-default,wasmer-compiler/compiler
+        env:
+          CARGO_REGISTRY_TOKEN: ${{ steps.auth.outputs.token }}
+          # Keeps the `wasmer-c-api` build script from running cbindgen on the
+          # packaged sources while Cargo verifies them.
+          WASMER_PUBLISH_SCRIPT_IS_RUNNING: "1"
