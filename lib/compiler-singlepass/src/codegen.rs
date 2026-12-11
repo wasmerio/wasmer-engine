@@ -6,7 +6,7 @@ use crate::{
     config::Singlepass,
     elf::{self, CompileOutput},
     location::{Location, Reg},
-    machine::{Label, Machine, NATIVE_PAGE_SIZE, UnsignedCondition},
+    machine::{Label, Machine, NATIVE_PAGE_SIZE, REG_BYTES, UnsignedCondition},
     output_reporter::ChunkedOutputReporter,
 };
 #[cfg(feature = "unwind")]
@@ -308,7 +308,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
     /// Acquire location that will live on the stack.
     fn acquire_location_on_stack(&mut self) -> Result<Location<M::GPR, M::SIMD>, CompileError> {
         let old_adjust = self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT);
-        self.stack_offset += 8;
+        self.stack_offset += REG_BYTES;
         let stack_diff = self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT) - old_adjust;
 
         let loc = self.machine.local_on_stack(self.stack_offset.get() as i32);
@@ -354,7 +354,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         for (loc, _) in locs.iter().rev() {
             if let Location::Memory(..) = *loc {
                 self.check_location_on_stack(loc, self.stack_offset.get())?;
-                self.stack_offset -= 8;
+                self.stack_offset -= REG_BYTES;
             }
         }
         let stack_diff = old_adjust - self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT);
@@ -378,7 +378,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         for (loc, _) in locs.iter().rev() {
             if let Location::Memory(..) = *loc {
                 self.check_location_on_stack(loc, stack_offset)?;
-                stack_offset -= 8;
+                stack_offset -= REG_BYTES;
             }
         }
         let stack_diff = old_adjust - stack_offset.next_multiple_of(M::STACK_ALIGNMENT);
@@ -441,7 +441,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             .collect_vec();
 
         let stack_offset = self.stack_offset.get();
-        emit_stack_probe(self, stack_offset, stack_offset + return_slots * 8)?;
+        emit_stack_probe(self, stack_offset, stack_offset + return_slots * REG_BYTES)?;
         let extra_slots = (0..return_slots)
             .map(|_| self.acquire_location_on_stack())
             .collect::<Result<Vec<_>, _>>()?;
@@ -504,12 +504,12 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         for i in 0..n {
             // If a local is not stored on stack, then it is allocated to a callee-saved register.
             if i < M::LOCAL_GPRS.len() {
-                static_area_size += 8;
+                static_area_size += REG_BYTES;
             }
         }
 
         // Callee-saved vmctx.
-        static_area_size += 8;
+        static_area_size += REG_BYTES;
 
         // Total size of callee saved registers.
         let callee_saved_regs_size = static_area_size;
@@ -520,7 +520,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             .collect();
 
         // Add size of locals on stack.
-        static_area_size += num_mem_slots * 8;
+        static_area_size += num_mem_slots * REG_BYTES;
 
         // Allocate save area, without actually writing to it.
         static_area_size = static_area_size.next_multiple_of(M::STACK_ALIGNMENT);
@@ -533,14 +533,14 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         // Save callee-saved registers.
         for loc in locations.iter() {
             if let Location::GPR(_) = *loc {
-                self.stack_offset += 8;
+                self.stack_offset += REG_BYTES;
                 self.machine
                     .move_local(self.stack_offset.get() as i32, *loc)?;
             }
         }
 
         // Save the Reg use for vmctx.
-        self.stack_offset += 8;
+        self.stack_offset += REG_BYTES;
         self.machine.move_local(
             self.stack_offset.get() as i32,
             Location::GPR(self.machine.get_vmctx_reg()),
@@ -781,7 +781,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         emit_stack_probe(
             self,
             stack_offset,
-            stack_offset + extra_return_value_count * 8,
+            stack_offset + extra_return_value_count * REG_BYTES,
         )?;
         let extra_return_values = (0..extra_return_value_count)
             .map(|_| -> Result<_, CompileError> {
@@ -1237,7 +1237,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 Location::Memory(reg, _) => {
                     debug_assert_eq!(reg, &self.machine.local_pointer());
                     // These slots are already allocated, do not probe.
-                    self.stack_offset += 8;
+                    self.stack_offset += REG_BYTES;
                 }
                 _ => {}
             }

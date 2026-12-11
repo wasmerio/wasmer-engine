@@ -58,6 +58,10 @@ pub struct TrapTable {
 // all machine seems to have a page this size, so not per arch for now
 pub const NATIVE_PAGE_SIZE: usize = 4096;
 
+/// Size of a general-purpose register (and of a stack slot) in bytes;
+/// all supported targets are 64-bit.
+pub const REG_BYTES: usize = 8;
+
 #[allow(dead_code)]
 pub enum UnsignedCondition {
     Equal,
