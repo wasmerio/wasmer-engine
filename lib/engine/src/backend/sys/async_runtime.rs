@@ -101,6 +101,99 @@ struct Waiting {
 thread_local! {
     /// The [`Waiting`] of the call being resumed on this thread, if one is.
     static WAITING: Cell<*mut Waiting> = const { Cell::new(ptr::null_mut()) };
+    /// The host future [`wait_for_host_future`] polls is of a guest that
+    /// cannot suspend: see [`guest_cannot_suspend`].
+    static CANNOT_SUSPEND: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Whether the guest whose async host function is being polled on this
+/// thread cannot suspend: it was not entered by `Function::call_async`, or a
+/// host function called it synchronously since. Its host function must then
+/// be ready at its first poll, or the guest fails with
+/// [`TrapCode::YieldOutsideAsyncContext`]. A host that can wait for what it
+/// needs without this thread's executor, as a futex wait for another thread,
+/// blocks the thread instead of returning `Pending`. False anywhere else.
+///
+/// [`TrapCode::YieldOutsideAsyncContext`]: crate::sys::vm::TrapCode::YieldOutsideAsyncContext
+pub fn guest_cannot_suspend() -> bool {
+    CANNOT_SUSPEND.get()
+}
+
+/// Whether [`block_guests_that_cannot_suspend`] was called.
+static BLOCK_GUESTS_THAT_CANNOT_SUSPEND: std::sync::atomic::AtomicBool =
+    std::sync::atomic::AtomicBool::new(false);
+
+/// From now on, in this process, the host future of an async import of a guest
+/// that cannot suspend (see [`guest_cannot_suspend`]) blocks its thread until
+/// it is ready, rather than failing the guest with
+/// [`TrapCode::YieldOutsideAsyncContext`] when its first poll is not.
+///
+/// Whatever wakes such a future must then do so from another thread: the
+/// blocked thread runs nothing else meanwhile, including tasks of an executor
+/// it drives. An embedder that runs its I/O, timers and blocking work on other
+/// threads, and each guest thread on a host thread of its own, can call this.
+///
+/// [`TrapCode::YieldOutsideAsyncContext`]: crate::sys::vm::TrapCode::YieldOutsideAsyncContext
+pub fn block_guests_that_cannot_suspend() {
+    BLOCK_GUESTS_THAT_CANNOT_SUSPEND.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// Polls `future` on this thread until it is ready, parking the thread while it
+/// is pending ([`block_guests_that_cannot_suspend`]).
+fn block_on<F: Future + ?Sized>(mut future: Pin<&mut F>) -> F::Output {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    };
+    use std::task::Wake;
+
+    /// Wakes the blocked thread from whichever thread wakes the future.
+    struct Unpark {
+        thread: std::thread::Thread,
+        woken: AtomicBool,
+    }
+
+    impl Wake for Unpark {
+        fn wake(self: Arc<Self>) {
+            self.wake_by_ref();
+        }
+
+        fn wake_by_ref(self: &Arc<Self>) {
+            self.woken.store(true, Ordering::Release);
+            self.thread.unpark();
+        }
+    }
+
+    let unpark = Arc::new(Unpark {
+        thread: std::thread::current(),
+        woken: AtomicBool::new(false),
+    });
+    let waker = Waker::from(Arc::clone(&unpark));
+    let mut cx = Context::from_waker(&waker);
+    loop {
+        if let Poll::Ready(output) = future.as_mut().poll(&mut cx) {
+            return output;
+        }
+        while !unpark.woken.swap(false, Ordering::Acquire) {
+            std::thread::park();
+        }
+    }
+}
+
+/// Says whether the host future polled on this thread is of a guest that
+/// cannot suspend, until dropped.
+struct CannotSuspend(bool);
+
+impl CannotSuspend {
+    fn enter(cannot_suspend: bool) -> Self {
+        Self(CANNOT_SUSPEND.replace(cannot_suspend))
+    }
+}
+
+impl Drop for CannotSuspend {
+    fn drop(&mut self) {
+        CANNOT_SUSPEND.set(self.0);
+    }
 }
 
 /// What differs from one kind of call to another: how its guest is made, and
@@ -621,6 +714,7 @@ pub(crate) fn wait_for_host_future<B: HostFutureBox>(
             // poll is beneath on this stack.
             let waiting = unsafe { &mut *waiting };
             let cx = unsafe { &mut *waiting.cx.cast::<Context<'_>>() };
+            let _cannot_suspend = CannotSuspend::enter(false);
             match future.as_pin_mut().poll(cx) {
                 Poll::Ready(result) => HostWait::Ready(result),
                 Poll::Pending => {
@@ -629,12 +723,18 @@ pub(crate) fn wait_for_host_future<B: HostFutureBox>(
                 }
             }
         } else {
-            match future
-                .as_pin_mut()
-                .poll(&mut Context::from_waker(Waker::noop()))
-            {
-                Poll::Ready(result) => HostWait::Ready(result),
-                Poll::Pending => HostWait::CannotSuspend,
+            let _cannot_suspend = CannotSuspend::enter(true);
+            if BLOCK_GUESTS_THAT_CANNOT_SUSPEND.load(std::sync::atomic::Ordering::Relaxed) {
+                // The store stays borrowed, and reachable, for every poll.
+                HostWait::Ready(block_on(future.as_pin_mut()))
+            } else {
+                match future
+                    .as_pin_mut()
+                    .poll(&mut Context::from_waker(Waker::noop()))
+                {
+                    Poll::Ready(result) => HostWait::Ready(result),
+                    Poll::Pending => HostWait::CannotSuspend,
+                }
             }
         }
     };
