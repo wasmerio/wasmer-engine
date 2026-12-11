@@ -20,7 +20,7 @@ dependencies = [
  "cpp_demangle 0.5.1",
  "fallible-iterator",
  "gimli 0.34.0",
- "memmap2 0.9.12",
+ "memmap2",
  "object 0.40.0",
  "rustc-demangle",
  "smallvec",
@@ -1234,7 +1234,7 @@ dependencies = [
  "byteorder",
  "dynasm",
  "fnv",
- "memmap2 0.9.12",
+ "memmap2",
 ]
 
 [[package]]
@@ -2149,7 +2149,7 @@ dependencies = [
  "linker-trace",
  "linker-utils",
  "memchr",
- "memmap2 0.9.12",
+ "memmap2",
  "nix",
  "object 0.40.0",
  "perf-event",
@@ -2357,15 +2357,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "57804b2c9b69967f1536a56f86297e367a33b19e98852ed624b84551cdbc0d90"
 dependencies = [
  "rustix",
-]
-
-[[package]]
-name = "memmap2"
-version = "0.6.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6d28bba84adfe6646737845bc5ebbfa2c08424eb1c37e94a1fd2a82adb56a872"
-dependencies = [
- "libc",
 ]
 
 [[package]]
@@ -3678,12 +3669,12 @@ checksum = "b990b2e423f971a9afaea1fdf46ab3e42197d2577e8ef89f2266c1c26a0731a6"
 
 [[package]]
 name = "shared-buffer"
-version = "0.1.4"
+version = "0.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f6c99835bad52957e7aa241d3975ed17c1e5f8c92026377d117a606f36b84b16"
+checksum = "57057125d52c2b1b685802a2cdb3ceaa44fa8fcb0d6f74b154b7a05b84091be1"
 dependencies = [
  "bytes",
- "memmap2 0.6.2",
+ "memmap2",
 ]
 
 [[package]]
@@ -3807,7 +3798,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ddfa0014ff4e423a1bb8881453c7a29181eb14fe1dbc8e0197ebfa081903f3ed"
 dependencies = [
  "debugid",
- "memmap2 0.9.12",
+ "memmap2",
  "stable_deref_trait",
  "uuid",
 ]
@@ -4734,7 +4725,7 @@ dependencies = [
  "libwild",
  "loupe",
  "macho-unwind-info",
- "memmap2 0.9.12",
+ "memmap2",
  "more-asserts",
  "object 0.41.1",
  "phf",
@@ -4938,7 +4929,7 @@ dependencies = [
  "libunwind",
  "loupe",
  "mach2 0.7.0",
- "memmap2 0.9.12",
+ "memmap2",
  "more-asserts",
  "parking_lot 0.13.0",
  "region",
