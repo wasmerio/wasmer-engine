@@ -62,6 +62,10 @@ pub const NATIVE_PAGE_SIZE: usize = 4096;
 /// all supported targets are 64-bit.
 pub const REG_BYTES: usize = 8;
 
+/// Size in bytes of a single slot in the WebAssembly values array (`args_rets`)
+/// that is passed to/from trampolines; each value occupies 128 bits.
+pub const WASM_PARAM_BYTES: usize = 16;
+
 #[allow(dead_code)]
 pub enum UnsignedCondition {
     Equal,

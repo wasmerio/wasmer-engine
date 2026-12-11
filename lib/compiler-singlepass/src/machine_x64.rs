@@ -7638,7 +7638,7 @@ impl Machine for MachineX86_64 {
         // Move arguments to their locations.
         // `callee_vmctx` is already in the first argument register, so no need to move.
         for (i, dst_loc) in param_locations.iter().copied().skip(1).enumerate() {
-            let src_loc = Location::Memory(GPR::R14, (i * 16) as _); // args_rets[i]
+            let src_loc = Location::Memory(GPR::R14, (i * WASM_PARAM_BYTES) as _); // args_rets[i]
             if matches!(dst_loc, Location::Memory(_, _)) {
                 a.emit_mov(Size::S64, src_loc, Location::GPR(GPR::RAX))?;
                 a.emit_mov(Size::S64, Location::GPR(GPR::RAX), dst_loc)?;
@@ -7668,7 +7668,11 @@ impl Machine for MachineX86_64 {
                 n_stack_return_slots += 1;
                 loc
             };
-            a.emit_mov(Size::S64, src, Location::Memory(GPR::R14, (i * 16) as _))?;
+            a.emit_mov(
+                Size::S64,
+                src,
+                Location::Memory(GPR::R14, (i * WASM_PARAM_BYTES) as _),
+            )?;
             output_reporter.check(a.get_offset().0)?;
         }
 
@@ -7704,9 +7708,10 @@ impl Machine for MachineX86_64 {
         let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
 
         // 16 bytes per value plus 8 bytes of SysV call padding.
-        let stack_offset =
-            u32::try_from(16 * std::cmp::max(sig.params().len(), sig.results().len()) + REG_BYTES)
-                .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
+        let stack_offset = u32::try_from(
+            WASM_PARAM_BYTES * std::cmp::max(sig.params().len(), sig.results().len()) + REG_BYTES,
+        )
+        .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
         allocate_stack_with_probe(&mut a, &mut output_reporter, stack_offset)?;
 
         // Copy arguments.
@@ -7736,14 +7741,14 @@ impl Machine for MachineX86_64 {
                 a.emit_mov(
                     Size::S64,
                     source_loc,
-                    Location::Memory(GPR::RSP, (i * 16) as _),
+                    Location::Memory(GPR::RSP, (i * WASM_PARAM_BYTES) as _),
                 )?;
 
                 // Zero upper 64 bits.
                 a.emit_mov(
                     Size::S64,
                     Location::Imm32(0),
-                    Location::Memory(GPR::RSP, (i * 16 + 8) as _),
+                    Location::Memory(GPR::RSP, (i * WASM_PARAM_BYTES + 8) as _),
                 )?;
                 output_reporter.check(a.get_offset().0)?;
             }

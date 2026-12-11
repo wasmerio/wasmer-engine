@@ -4,7 +4,7 @@ use crate::{
     codegen_error,
     common_decl::Size,
     location::Location as AbstractLocation,
-    machine::{Machine, MaybeImmediate, NATIVE_PAGE_SIZE},
+    machine::{Machine, MaybeImmediate, NATIVE_PAGE_SIZE, WASM_PARAM_BYTES},
     machine_riscv::{ImmType, MachineRiscv, RISCV_RETURN_VALUE_REGISTERS},
     output_reporter::ChunkedOutputReporter,
     riscv_decl::{ArgumentRegisterAllocator, RiscvRegister},
@@ -1842,7 +1842,8 @@ pub fn gen_std_trampoline_riscv(
                 *param
             ),
         };
-        let src = mem_addr_with_immediate(&mut a, args, (i * 16) as i32, SCRATCH_REG)?;
+        let src =
+            mem_addr_with_immediate(&mut a, args, (i * WASM_PARAM_BYTES) as i32, SCRATCH_REG)?;
         if let Location::Memory(base, offset) = *dst {
             a.emit_ld(sz, true, Location::GPR(SCRATCH_REG), src)?;
             let dst = mem_addr_with_immediate(&mut a, base, offset, SCRATCH2_REG)?;
@@ -1874,7 +1875,7 @@ pub fn gen_std_trampoline_riscv(
             n_stack_return_slots += 1;
             Location::GPR(SCRATCH_REG)
         };
-        let offset = 16 * i as i32;
+        let offset = (i * WASM_PARAM_BYTES) as i32;
         let addr = mem_addr_with_immediate(&mut a, args, offset, SCRATCH2_REG)?;
         a.emit_sd(Size::S64, src, addr)?;
         output_reporter.check(a.offset().0)?;
@@ -1913,7 +1914,7 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
     let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
     // Allocate argument array.
     let stack_offset =
-        u32::try_from(16 * std::cmp::max(sig.params().len(), sig.results().len()))
+        u32::try_from(WASM_PARAM_BYTES * std::cmp::max(sig.params().len(), sig.results().len()))
             .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
 
     // Save RA (second push needed for 16B stack alignment)
@@ -1953,11 +1954,20 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
                     Location::GPR(SCRATCH_REG)
                 }
             };
-            let dest_loc = mem_addr_with_immediate(&mut a, GPR::Sp, (i * 16) as _, SCRATCH2_REG)?;
+            let dest_loc = mem_addr_with_immediate(
+                &mut a,
+                GPR::Sp,
+                (i * WASM_PARAM_BYTES) as _,
+                SCRATCH2_REG,
+            )?;
             a.emit_sd(Size::S64, source_loc, dest_loc)?;
             // Zero upper 64 bits.
-            let dest_loc =
-                mem_addr_with_immediate(&mut a, GPR::Sp, (i * 16 + 8) as _, SCRATCH2_REG)?;
+            let dest_loc = mem_addr_with_immediate(
+                &mut a,
+                GPR::Sp,
+                (i * WASM_PARAM_BYTES + 8) as _,
+                SCRATCH2_REG,
+            )?;
             a.emit_sd(Size::S64, Location::GPR(GPR::XZero), dest_loc)?;
             output_reporter.check(a.offset().0)?;
         }
