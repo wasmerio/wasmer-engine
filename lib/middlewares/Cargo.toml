@@ -13,23 +13,23 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-wasmer-engine = { path = "../engine", version = "=8.0.0-alpha.1", default-features = false, features = [
+wasmer-engine = { workspace = true, default-features = false, features = [
   "compiler",
   "wasmparser",
   "headless",
 ] }
-wasmer-types = { path = "../types", version = "=8.0.0-alpha.1" }
-wasmer-vm = { path = "../vm", version = "=8.0.0-alpha.1" }
+wasmer-types = { workspace = true, default-features = true }
+wasmer-vm.workspace = true
 
 [target.'cfg(not(target_os = "windows"))'.dev-dependencies]
-wasmer-engine = { path = "../engine", version = "=8.0.0-alpha.1", default-features = false, features = [
+wasmer-engine = { workspace = true, default-features = false, features = [
   "compiler",
   "cranelift",
   "wat",
 ] }
 
 [target.'cfg(target_os = "windows")'.dev-dependencies]
-wasmer-engine = { path = "../engine", version = "=8.0.0-alpha.1", default-features = false, features = [
+wasmer-engine = { workspace = true, default-features = false, features = [
   "compiler",
   "v8",
   "wasmparser",
