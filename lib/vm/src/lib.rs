@@ -69,7 +69,7 @@ pub use wasmer_types::MemoryError;
 pub use wasmer_types::MemoryStyle;
 use wasmer_types::RawValue;
 pub use wasmer_types::TableStyle;
-pub use wasmer_types::{StoreId, VMBuiltinFunctionIndex, VMOffsets};
+pub use wasmer_types::{StoreId, VMBuiltinFunctionIndex, VMOffset, VMOffsets};
 
 /// Version number of this crate.
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");

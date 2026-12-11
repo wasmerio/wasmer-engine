@@ -8,7 +8,7 @@
 
 use crate::{
     FunctionIndex, GlobalIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, MemoryIndex,
-    ModuleInfo, TableIndex, TableType, WasmError, WasmResult, entity::EntityRef,
+    ModuleInfo, TableIndex, TableType, WasmError, entity::EntityRef,
 };
 use more_asserts::assert_lt;
 use std::convert::TryFrom;
@@ -453,6 +453,12 @@ impl VMOffsets {
         self.size_of_vmctx =
             offset_by(self.vmctx_stack_limit_begin, 1, pointer_size + pointer_size)?;
 
+        // The layout size bounds every VMContext offset. Reject oversized modules
+        // here rather than panicking or failing later during code generation.
+        let _: i32 = VMOffset(self.size_of_vmctx)
+            .try_into()
+            .map_err(|_| "VMContext size exceeds i32::MAX")?;
+
         Ok(())
     }
 }
@@ -709,66 +715,85 @@ impl VMOffsets {
     }
 }
 
-/// Convert a `VMContext` offset to the signed displacement used by compilers.
-pub fn vmctx_offset(offset: u32) -> WasmResult<i32> {
-    i32::try_from(offset)
-        .map_err(|_| WasmError::Generic(format!("VMContext offset {offset} exceeds i32::MAX")))
+/// A byte offset from the start of a `VMContext`.
+#[derive(Copy, Clone, Debug, PartialEq, Eq)]
+pub struct VMOffset(u32);
+
+impl VMOffset {
+    /// Return the unsigned byte offset.
+    pub const fn as_u32(self) -> u32 {
+        self.0
+    }
 }
 
-// TODO: make a breaking change where the return type will be `i32` instead!
+impl From<VMOffset> for u64 {
+    fn from(offset: VMOffset) -> Self {
+        offset.0.into()
+    }
+}
+
+impl TryFrom<VMOffset> for i32 {
+    type Error = WasmError;
+
+    fn try_from(offset: VMOffset) -> Result<Self, Self::Error> {
+        Self::try_from(offset.0).map_err(|_| {
+            WasmError::Generic(format!("VMContext offset {} exceeds i32::MAX", offset.0))
+        })
+    }
+}
 
 /// Offsets for `VMContext`.
 impl VMOffsets {
     /// The offset of the `tables` array.
     #[allow(clippy::erasing_op)]
-    pub fn vmctx_imported_functions_begin(&self) -> u32 {
-        self.vmctx_imported_functions_begin
+    pub fn vmctx_imported_functions_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_imported_functions_begin)
     }
 
     /// The offset of the `tables` array.
     #[allow(clippy::identity_op)]
-    pub fn vmctx_imported_tables_begin(&self) -> u32 {
-        self.vmctx_imported_tables_begin
+    pub fn vmctx_imported_tables_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_imported_tables_begin)
     }
 
     /// The offset of the `memories` array.
-    pub fn vmctx_imported_memories_begin(&self) -> u32 {
-        self.vmctx_imported_memories_begin
+    pub fn vmctx_imported_memories_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_imported_memories_begin)
     }
 
     /// The offset of the `globals` array.
-    pub fn vmctx_imported_globals_begin(&self) -> u32 {
-        self.vmctx_imported_globals_begin
+    pub fn vmctx_imported_globals_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_imported_globals_begin)
     }
 
     /// The offset of the `tags` array.
-    pub fn vmctx_tag_ids_begin(&self) -> u32 {
-        self.vmctx_tag_ids_begin
+    pub fn vmctx_tag_ids_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_tag_ids_begin)
     }
 
     /// The offset of the `tables` array.
-    pub fn vmctx_tables_begin(&self) -> u32 {
-        self.vmctx_tables_begin
+    pub fn vmctx_tables_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_tables_begin)
     }
 
     /// The offset of the inline fixed `funcref` table storage.
-    pub fn vmctx_fixed_funcref_tables_begin(&self) -> u32 {
-        self.vmctx_fixed_funcref_tables_begin
+    pub fn vmctx_fixed_funcref_tables_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_fixed_funcref_tables_begin)
     }
 
     /// The offset of the `memories` array.
-    pub fn vmctx_memories_begin(&self) -> u32 {
-        self.vmctx_memories_begin
+    pub fn vmctx_memories_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_memories_begin)
     }
 
     /// The offset of the `globals` array.
-    pub fn vmctx_globals_begin(&self) -> u32 {
-        self.vmctx_globals_begin
+    pub fn vmctx_globals_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_globals_begin)
     }
 
     /// The offset of the builtin functions array.
-    pub fn vmctx_builtin_functions_begin(&self) -> u32 {
-        self.vmctx_builtin_functions_begin
+    pub fn vmctx_builtin_functions_begin(&self) -> VMOffset {
+        VMOffset(self.vmctx_builtin_functions_begin)
     }
 
     /// Return the size of the `VMContext` allocation.
@@ -777,139 +802,165 @@ impl VMOffsets {
     }
 
     /// Offset of the pointer to the store's interrupt poll byte.
-    pub fn vmctx_interrupt_slot(&self) -> u32 {
-        self.vmctx_stack_limit_begin + self.pointer_size as u32
+    pub fn vmctx_interrupt_slot(&self) -> VMOffset {
+        VMOffset(self.vmctx_stack_limit_begin + self.pointer_size as u32)
     }
 
     /// Return the offset to `VMFunctionImport` index `index`.
-    pub fn vmctx_vmfunction_import(&self, index: FunctionIndex) -> u32 {
+    pub fn vmctx_vmfunction_import(&self, index: FunctionIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_imported_functions);
-        self.vmctx_imported_functions_begin
-            + index.as_u32() * u32::from(self.size_of_vmfunction_import())
+        VMOffset(
+            self.vmctx_imported_functions_begin
+                + index.as_u32() * u32::from(self.size_of_vmfunction_import()),
+        )
     }
 
     /// Return the offset to `VMTableImport` index `index`.
-    pub fn vmctx_vmtable_import(&self, index: TableIndex) -> u32 {
+    pub fn vmctx_vmtable_import(&self, index: TableIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_imported_tables);
-        self.vmctx_imported_tables_begin + index.as_u32() * u32::from(self.size_of_vmtable_import())
+        VMOffset(
+            self.vmctx_imported_tables_begin
+                + index.as_u32() * u32::from(self.size_of_vmtable_import()),
+        )
     }
 
     /// Return the offset to `VMMemoryImport` index `index`.
-    pub fn vmctx_vmmemory_import(&self, index: MemoryIndex) -> u32 {
+    pub fn vmctx_vmmemory_import(&self, index: MemoryIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_imported_memories);
-        self.vmctx_imported_memories_begin
-            + index.as_u32() * u32::from(self.size_of_vmmemory_import())
+        VMOffset(
+            self.vmctx_imported_memories_begin
+                + index.as_u32() * u32::from(self.size_of_vmmemory_import()),
+        )
     }
 
     /// Return the offset to `VMGlobalImport` index `index`.
-    pub fn vmctx_vmglobal_import(&self, index: GlobalIndex) -> u32 {
+    pub fn vmctx_vmglobal_import(&self, index: GlobalIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_imported_globals);
-        self.vmctx_imported_globals_begin
-            + index.as_u32() * u32::from(self.size_of_vmglobal_import())
+        VMOffset(
+            self.vmctx_imported_globals_begin
+                + index.as_u32() * u32::from(self.size_of_vmglobal_import()),
+        )
     }
 
     /// Return the offset to `VMTableDefinition` index `index`.
-    pub fn vmctx_vmtable_definition(&self, index: LocalTableIndex) -> u32 {
+    pub fn vmctx_vmtable_definition(&self, index: LocalTableIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_local_tables);
-        self.vmctx_tables_begin + index.as_u32() * u32::from(self.size_of_vmtable_definition())
+        VMOffset(
+            self.vmctx_tables_begin + index.as_u32() * u32::from(self.size_of_vmtable_definition()),
+        )
     }
 
     /// Return the offset to `VMMemoryDefinition` index `index`.
-    pub fn vmctx_vmmemory_definition(&self, index: LocalMemoryIndex) -> u32 {
+    pub fn vmctx_vmmemory_definition(&self, index: LocalMemoryIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_local_memories);
-        self.vmctx_memories_begin + index.as_u32() * u32::from(self.size_of_vmmemory_definition())
+        VMOffset(
+            self.vmctx_memories_begin
+                + index.as_u32() * u32::from(self.size_of_vmmemory_definition()),
+        )
     }
 
     /// Return the offset to the `VMGlobalDefinition` index `index`.
-    pub fn vmctx_vmglobal_definition(&self, index: LocalGlobalIndex) -> u32 {
+    pub fn vmctx_vmglobal_definition(&self, index: LocalGlobalIndex) -> VMOffset {
         assert_lt!(index.as_u32(), self.num_local_globals);
-        self.vmctx_globals_begin + index.as_u32() * u32::from(self.size_of_vmglobal_local())
+        VMOffset(
+            self.vmctx_globals_begin + index.as_u32() * u32::from(self.size_of_vmglobal_local()),
+        )
     }
 
     /// Return the offset to the `body` field in `*const VMFunctionBody` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmfunction_import_body(&self, index: FunctionIndex) -> u32 {
-        self.vmctx_vmfunction_import(index) + u32::from(self.vmfunction_import_body())
+    pub fn vmctx_vmfunction_import_body(&self, index: FunctionIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmfunction_import(index).0 + u32::from(self.vmfunction_import_body()))
     }
 
     /// Return the offset of an imported function's tail calling convention flag.
-    pub fn vmctx_vmfunction_import_uses_tail_call_conv(&self, index: FunctionIndex) -> u32 {
-        self.vmctx_vmfunction_import(index)
-            + u32::from(self.vmfunction_import_uses_tail_call_conv())
+    pub fn vmctx_vmfunction_import_uses_tail_call_conv(&self, index: FunctionIndex) -> VMOffset {
+        VMOffset(
+            self.vmctx_vmfunction_import(index).0
+                + u32::from(self.vmfunction_import_uses_tail_call_conv()),
+        )
     }
 
     /// Return the offset to the `vmctx` field in `*const VMFunctionBody` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmfunction_import_vmctx(&self, index: FunctionIndex) -> u32 {
-        self.vmctx_vmfunction_import(index) + u32::from(self.vmfunction_import_vmctx())
+    pub fn vmctx_vmfunction_import_vmctx(&self, index: FunctionIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmfunction_import(index).0 + u32::from(self.vmfunction_import_vmctx()))
     }
 
     /// Return the offset to the `definition` field in `VMTableImport` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmtable_import_definition(&self, index: TableIndex) -> u32 {
-        self.vmctx_vmtable_import(index) + u32::from(self.vmtable_import_definition())
+    pub fn vmctx_vmtable_import_definition(&self, index: TableIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmtable_import(index).0 + u32::from(self.vmtable_import_definition()))
     }
 
     /// Return the offset to the `base` field in `VMTableDefinition` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmtable_definition_base(&self, index: LocalTableIndex) -> u32 {
-        self.vmctx_vmtable_definition(index) + u32::from(self.vmtable_definition_base())
+    pub fn vmctx_vmtable_definition_base(&self, index: LocalTableIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmtable_definition(index).0 + u32::from(self.vmtable_definition_base()))
     }
 
     /// Return the offset to the `current_elements` field in `VMTableDefinition` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmtable_definition_current_elements(&self, index: LocalTableIndex) -> u32 {
-        self.vmctx_vmtable_definition(index) + u32::from(self.vmtable_definition_current_elements())
+    pub fn vmctx_vmtable_definition_current_elements(&self, index: LocalTableIndex) -> VMOffset {
+        VMOffset(
+            self.vmctx_vmtable_definition(index).0
+                + u32::from(self.vmtable_definition_current_elements()),
+        )
     }
 
     /// Return the offset to the inline `VMCallerCheckedAnyfunc` array for a local fixed
     /// `funcref` table.
-    pub fn vmctx_fixed_funcref_table_anyfuncs(&self, index: LocalTableIndex) -> Option<u32> {
+    pub fn vmctx_fixed_funcref_table_anyfuncs(&self, index: LocalTableIndex) -> Option<VMOffset> {
         assert_lt!(index.as_u32(), self.num_local_tables);
         self.local_fixed_funcref_table_offsets[index.index()]
-            .map(|offset| self.vmctx_fixed_funcref_tables_begin + offset)
+            .map(|offset| VMOffset(self.vmctx_fixed_funcref_tables_begin + offset))
     }
 
     /// Return the offset to the `from` field in `VMMemoryImport` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmmemory_import_definition(&self, index: MemoryIndex) -> u32 {
-        self.vmctx_vmmemory_import(index) + u32::from(self.vmmemory_import_definition())
+    pub fn vmctx_vmmemory_import_definition(&self, index: MemoryIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmmemory_import(index).0 + u32::from(self.vmmemory_import_definition()))
     }
 
     /// Return the offset to the `vmctx` field in `VMMemoryImport` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmmemory_import_handle(&self, index: MemoryIndex) -> u32 {
-        self.vmctx_vmmemory_import(index) + u32::from(self.vmmemory_import_handle())
+    pub fn vmctx_vmmemory_import_handle(&self, index: MemoryIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmmemory_import(index).0 + u32::from(self.vmmemory_import_handle()))
     }
 
     /// Return the offset to the `base` field in `VMMemoryDefinition` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmmemory_definition_base(&self, index: LocalMemoryIndex) -> u32 {
-        self.vmctx_vmmemory_definition(index) + u32::from(self.vmmemory_definition_base())
+    pub fn vmctx_vmmemory_definition_base(&self, index: LocalMemoryIndex) -> VMOffset {
+        VMOffset(
+            self.vmctx_vmmemory_definition(index).0 + u32::from(self.vmmemory_definition_base()),
+        )
     }
 
     /// Return the offset to the `current_length` field in `VMMemoryDefinition` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmmemory_definition_current_length(&self, index: LocalMemoryIndex) -> u32 {
-        self.vmctx_vmmemory_definition(index) + u32::from(self.vmmemory_definition_current_length())
+    pub fn vmctx_vmmemory_definition_current_length(&self, index: LocalMemoryIndex) -> VMOffset {
+        VMOffset(
+            self.vmctx_vmmemory_definition(index).0
+                + u32::from(self.vmmemory_definition_current_length()),
+        )
     }
 
     /// Return the offset to the `from` field in `VMGlobalImport` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_vmglobal_import_definition(&self, index: GlobalIndex) -> u32 {
-        self.vmctx_vmglobal_import(index) + u32::from(self.vmglobal_import_definition())
+    pub fn vmctx_vmglobal_import_definition(&self, index: GlobalIndex) -> VMOffset {
+        VMOffset(self.vmctx_vmglobal_import(index).0 + u32::from(self.vmglobal_import_definition()))
     }
 
     /// Return the offset to builtin function in `VMBuiltinFunctionsArray` index `index`.
     /// Remember updating precompute upon changes
-    pub fn vmctx_builtin_function(&self, index: VMBuiltinFunctionIndex) -> u32 {
-        self.vmctx_builtin_functions_begin + index.index() * u32::from(self.pointer_size)
+    pub fn vmctx_builtin_function(&self, index: VMBuiltinFunctionIndex) -> VMOffset {
+        VMOffset(self.vmctx_builtin_functions_begin + index.index() * u32::from(self.pointer_size))
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use crate::vmoffsets::align;
+    use super::align;
 
     #[test]
     fn alignment() {

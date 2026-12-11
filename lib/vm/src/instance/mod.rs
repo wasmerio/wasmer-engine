@@ -41,7 +41,7 @@ use wasmer_types::{
     DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
     InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
     MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex,
-    VMOffsets,
+    VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -122,10 +122,10 @@ impl fmt::Debug for Instance {
 impl Instance {
     /// Helper function to access various locations offset from our `*mut
     /// VMContext` object.
-    unsafe fn vmctx_plus_offset<T>(&self, offset: u32) -> *mut T {
+    unsafe fn vmctx_plus_offset<T>(&self, offset: VMOffset) -> *mut T {
         unsafe {
             (self.vmctx_ptr() as *mut u8)
-                .add(usize::try_from(offset).unwrap())
+                .add(usize::try_from(offset.as_u32()).unwrap())
                 .cast()
         }
     }
