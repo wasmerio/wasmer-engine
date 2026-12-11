@@ -135,7 +135,16 @@ impl Store {
             }
         };
 
-        let objects = StoreObjects::from_store_ref(&store);
+        #[allow(unused_mut)]
+        let mut objects = StoreObjects::from_store_ref(&store);
+        // All the tables of the store, local, imported or of the host, share
+        // one limit on how many elements they hold.
+        #[cfg(feature = "sys")]
+        #[allow(irrefutable_let_patterns)]
+        if let (StoreObjects::Sys(objects), BackendStore::Sys(store)) = (&mut objects, &store) {
+            use crate::backend::sys::entities::engine::NativeEngineExt;
+            objects.set_max_table_elements(store.engine().tunables().max_table_elements());
+        }
         #[cfg(all(unix, feature = "sys", feature = "async", not(feature = "baremetal")))]
         let _teardown = crate::backend::sys::async_runtime::StoreTeardown(objects.id());
         let inner = Box::new(StoreInner {

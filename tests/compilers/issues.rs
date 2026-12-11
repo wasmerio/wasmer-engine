@@ -1857,28 +1857,38 @@ fn table_huge(config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    // It's fine to create all these table per se, the failure will occur during instantiation.
+    // It's fine to compile a module with a huge table, the failure will occur during instantiation.
     let mut store = config.store();
     Module::new(&store, "(module (table 10000000 funcref))")?;
 
+    // Host tables share the limit of the store with the tables of its instances.
     Table::new(
         &mut store,
         TableType::new(Type::FuncRef, 1, Some(10_000_000)),
         Value::FuncRef(None),
     )
     .unwrap();
-    Table::new(
-        &mut store,
+    for ty in [
         TableType::new(Type::FuncRef, 10_000_000, None),
-        Value::FuncRef(None),
-    )
-    .unwrap();
-    Table::new(
-        &mut store,
         TableType::new(Type::FuncRef, 10_000_000, Some(10_000_000)),
+    ] {
+        let err = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("larger than the room left in the store")
+        );
+    }
+
+    // So does growing them.
+    let table = Table::new(
+        &mut store,
+        TableType::new(Type::FuncRef, 999_998, None),
         Value::FuncRef(None),
     )
     .unwrap();
+    assert!(table.grow(&mut store, 2, Value::FuncRef(None)).is_err());
+    assert_eq!(table.grow(&mut store, 1, Value::FuncRef(None))?, 999_998);
+    assert_eq!(table.size(&store), 999_999);
 
     Ok(())
 }
