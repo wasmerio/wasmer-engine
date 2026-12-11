@@ -84,7 +84,7 @@ macro-wasmer-engine-test = { path = "lib/engine/macro-wasmer-engine-test", versi
 # x-release-please-end
 
 # Wasmer-owned crates
-shared-buffer = "0.1.4"
+shared-buffer = "0.2.0"
 loupe = "0.2.0"
 
 # Third-party crates
