@@ -2552,20 +2552,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "object"
-version = "0.41.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "61d294bc254b94d6535104c15fed6c315463ff2fd097f2c8ee4786c70431001b"
-dependencies = [
- "crc32fast",
- "flate2",
- "hashbrown 0.17.2",
- "indexmap",
- "memchr",
- "ruzstd",
-]
-
-[[package]]
 name = "once_cell"
 version = "1.21.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4696,7 +4682,7 @@ dependencies = [
  "macho-unwind-info",
  "memmap2 0.9.12",
  "more-asserts",
- "object 0.41.1",
+ "object 0.40.0",
  "phf",
  "rangemap",
  "rayon",
@@ -4729,7 +4715,7 @@ dependencies = [
  "itertools 0.15.0",
  "leb128",
  "more-asserts",
- "object 0.41.1",
+ "object 0.40.0",
  "rayon",
  "serde",
  "serde_derive",
@@ -4751,7 +4737,7 @@ dependencies = [
  "inkwell",
  "itertools 0.15.0",
  "libc",
- "object 0.41.1",
+ "object 0.40.0",
  "phf",
  "rayon",
  "smallvec",
@@ -4775,7 +4761,7 @@ dependencies = [
  "hashbrown 0.17.2",
  "itertools 0.15.0",
  "more-asserts",
- "object 0.41.1",
+ "object 0.40.0",
  "rayon",
  "serde",
  "serde_derive",
