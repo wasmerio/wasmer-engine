@@ -4,7 +4,7 @@ use crate::{
     codegen_error,
     common_decl::Size,
     location::Location as AbstractLocation,
-    machine::{Machine, MaybeImmediate, NATIVE_PAGE_SIZE, WASM_PARAM_BYTES},
+    machine::{Machine, MaybeImmediate, NATIVE_PAGE_SIZE, REG_BYTES, WASM_PARAM_BYTES},
     machine_riscv::{ImmType, MachineRiscv, RISCV_RETURN_VALUE_REGISTERS},
     output_reporter::ChunkedOutputReporter,
     riscv_decl::{ArgumentRegisterAllocator, RiscvRegister},
@@ -1808,10 +1808,11 @@ pub fn gen_std_trampoline_riscv(
         ; mv X(args), a2
     );
 
-    let mut stack_offset = 8 * sig
+    let stack_return_slots = sig
         .results()
         .len()
         .saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len());
+    let mut stack_offset = REG_BYTES * stack_return_slots;
     let param_types = std::iter::once(Type::I64)
         .chain(sig.params().iter().copied())
         .collect_vec();
@@ -1868,7 +1869,7 @@ pub fn gen_std_trampoline_riscv(
             let addr = mem_addr_with_immediate(
                 &mut a,
                 GPR::Sp,
-                (n_stack_return_slots as u32 * 8) as i32,
+                (n_stack_return_slots * REG_BYTES) as i32,
                 SCRATCH2_REG,
             )?;
             a.emit_ld(Size::S64, false, Location::GPR(SCRATCH_REG), addr)?;
@@ -1942,15 +1943,16 @@ pub fn gen_std_dynamic_import_trampoline_riscv(
                         (stack_offset
                             + stack_param_count
                             + 16
-                            + 8 * sig
-                                .results()
-                                .len()
-                                .saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len())
-                                as u32) as _,
+                            + REG_BYTES as u32
+                                * sig
+                                    .results()
+                                    .len()
+                                    .saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len())
+                                    as u32) as _,
                         SCRATCH_REG,
                     )?;
                     a.emit_ld(Size::S64, false, Location::GPR(SCRATCH_REG), arg_location)?;
-                    stack_param_count += 8;
+                    stack_param_count += REG_BYTES as u32;
                     Location::GPR(SCRATCH_REG)
                 }
             };

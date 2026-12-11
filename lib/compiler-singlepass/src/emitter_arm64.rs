@@ -7,7 +7,7 @@ use crate::{
     codegen_error,
     common_decl::Size,
     location::Location as AbstractLocation,
-    machine::{Machine, NATIVE_PAGE_SIZE, WASM_PARAM_BYTES},
+    machine::{Machine, NATIVE_PAGE_SIZE, REG_BYTES, WASM_PARAM_BYTES},
     machine_arm64::{ARM64_RETURN_VALUE_REGISTERS, MachineARM64},
     output_reporter::ChunkedOutputReporter,
 };
@@ -2840,10 +2840,11 @@ pub fn gen_std_trampoline_arm64(
         ; mov X(args), x2
     );
 
-    let mut stack_offset = 8 * sig
+    let stack_return_slots = sig
         .results()
         .len()
         .saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+    let mut stack_offset = REG_BYTES * stack_return_slots;
     let param_types = std::iter::once(Type::I64)
         .chain(sig.params().iter().copied())
         .collect_vec();
@@ -2904,7 +2905,7 @@ pub fn gen_std_trampoline_arm64(
             a.emit_ldr(
                 Size::S64,
                 Location::GPR(SCRATCH_REG),
-                Location::Memory(GPR::XzrSp, (n_stack_return_slots as u32 * 8) as _),
+                Location::Memory(GPR::XzrSp, (n_stack_return_slots * REG_BYTES) as _),
             )?;
             n_stack_return_slots += 1;
             Location::GPR(SCRATCH_REG)
