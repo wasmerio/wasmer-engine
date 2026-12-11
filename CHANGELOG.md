@@ -1,5 +1,16 @@
 # Changelog
 
+## [8.0.0-alpha.2](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.1...v8.0.0-alpha.2) (2026-12-11)
+
+
+### ⚠ BREAKING CHANGES
+
+* drop deprecated API points ([#166](https://github.com/wasmerio/wasmer-engine/issues/166))
+
+### Features
+
+* drop deprecated API points ([#166](https://github.com/wasmerio/wasmer-engine/issues/166)) ([9b6b870](https://github.com/wasmerio/wasmer-engine/commit/9b6b8702a63b534101c4fa416a3c2e29c9f91b6b))
+
 ## 8.0.0-alpha.1 - 10/12/2026
 
 ## Added
@@ -94,4 +105,3 @@
   - [#113](https://github.com/wasmerio/wasmer-engine/pull/113) backport: security fixes applied in Wasmer repository
   - [#119](https://github.com/wasmerio/wasmer-engine/pull/119) fix(LLVM): relaxed SIMD and include forgotten SPEC test
   - [#115](https://github.com/wasmerio/wasmer-engine/pull/115) fix: missing rename of type
-
