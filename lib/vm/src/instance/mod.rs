@@ -948,18 +948,16 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check32(&memory, dst, val) };
+        let shared = self.is_local_memory_shared(memory_index);
+        let ret = unsafe { memory32_atomic_check32(&memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
                 let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check32
+                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check32
                 ret = unsafe {
                     Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
                 };
@@ -980,18 +978,16 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check32(memory, dst, val) };
+        let shared = self.module.memories[memory_index].is_shared();
+        let ret = unsafe { memory32_atomic_check32(memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
                 let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check32
+                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check32
                 ret = unsafe {
                     Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
                 };
@@ -1011,18 +1007,16 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check64(&memory, dst, val) };
+        let shared = self.is_local_memory_shared(memory_index);
+        let ret = unsafe { memory32_atomic_check64(&memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
                 let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check64
+                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check64
                 ret = unsafe {
                     Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
                 };
@@ -1043,18 +1037,16 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
         // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check64(memory, dst, val) };
+        let shared = self.module.memories[memory_index].is_shared();
+        let ret = unsafe { memory32_atomic_check64(memory, shared, dst, val) };
 
         if let Ok(mut ret) = ret {
             if ret == 0 {
                 let (waiter, _registration) = self.register_waiter();
                 let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check64
+                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check64
                 ret = unsafe {
                     Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
                 };

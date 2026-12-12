@@ -418,12 +418,14 @@ pub(crate) fn memory32_atomic_check_notify(mem: &VMMemoryDefinition, dst: u32) -
 ///
 /// # Errors
 ///
-/// Returns a `Trap` error if the memory range is out of bounds or 32bits unligned.
+/// Returns a `Trap` error if the memory range is out of bounds or 32bits unaligned,
+/// or if the memory is not shared.
 ///
 /// # Safety
 /// memory access is unsafe
 pub(crate) unsafe fn memory32_atomic_check32(
     mem: &VMMemoryDefinition,
+    shared: bool,
     dst: u32,
     val: u32,
 ) -> Result<u32, Trap> {
@@ -439,6 +441,9 @@ pub(crate) unsafe fn memory32_atomic_check32(
 
         if !dst.is_multiple_of(TYPE_SIZE) {
             return Err(Trap::lib(TrapCode::UnalignedAtomic));
+        }
+        if !shared {
+            return Err(Trap::lib(TrapCode::UnsharedMemoryWait));
         }
         let Ok(dst) = isize::try_from(dst) else {
             return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
@@ -457,12 +462,14 @@ pub(crate) unsafe fn memory32_atomic_check32(
 ///
 /// # Errors
 ///
-/// Returns a `Trap` error if the memory range is out of bounds or 64bits unaligned.
+/// Returns a `Trap` error if the memory range is out of bounds or 64bits unaligned,
+/// or if the memory is not shared.
 ///
 /// # Safety
 /// memory access is unsafe
 pub(crate) unsafe fn memory32_atomic_check64(
     mem: &VMMemoryDefinition,
+    shared: bool,
     dst: u32,
     val: u64,
 ) -> Result<u32, Trap> {
@@ -478,6 +485,9 @@ pub(crate) unsafe fn memory32_atomic_check64(
 
         if !dst.is_multiple_of(TYPE_SIZE) {
             return Err(Trap::lib(TrapCode::UnalignedAtomic));
+        }
+        if !shared {
+            return Err(Trap::lib(TrapCode::UnsharedMemoryWait));
         }
         let Ok(dst) = isize::try_from(dst) else {
             return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
