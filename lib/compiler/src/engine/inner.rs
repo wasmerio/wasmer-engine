@@ -11,7 +11,9 @@ use crate::{Compiler, CompilerConfig, Debugger};
 use wasmer_types::CompilationProgressCallback;
 #[cfg(feature = "compiler")]
 use wasmer_types::Features;
-use wasmer_types::{CompileError, target::Target};
+#[cfg(any(feature = "compiler", not(target_arch = "wasm32")))]
+use wasmer_types::CompileError;
+use wasmer_types::target::Target;
 
 #[cfg(not(target_arch = "wasm32"))]
 use shared_buffer::OwnedBuffer;
