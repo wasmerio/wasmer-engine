@@ -127,6 +127,65 @@ fn dropped_modules_release_their_code() -> Result<(), String> {
     })
 }
 
+/// A plain RW-to-RX mapping can pass all the tests above until the host
+/// enables the hardened runtime. Run all three load paths in a signed copy.
+#[cfg(target_os = "macos")]
+#[test]
+fn hardened_runtime_with_allow_jit() -> anyhow::Result<()> {
+    use std::{fs, process::Command};
+
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let dir = tempfile::tempdir()?;
+    let exe = dir.path().join("artifact_lifetime");
+    let entitlements = dir.path().join("entitlements.plist");
+    fs::copy(std::env::current_exe()?, &exe)?;
+    // Homebrew LLVM links third-party dylibs (Z3 and zstd) that an ad hoc
+    // signed test cannot load with library validation enabled.
+    let llvm_dylibs = if cfg!(feature = "llvm") {
+        "<key>com.apple.security.cs.disable-library-validation</key><true/>"
+    } else {
+        ""
+    };
+    fs::write(
+        &entitlements,
+        format!(
+            r#"<plist version="1.0"><dict>
+            <key>com.apple.security.cs.allow-jit</key><true/>
+            {llvm_dylibs}
+        </dict></plist>"#
+        ),
+    )?;
+    let status = Command::new("/usr/bin/codesign")
+        .args([
+            "--force",
+            "--sign",
+            "-",
+            "--options",
+            "runtime",
+            "--entitlements",
+        ])
+        .arg(entitlements)
+        .arg(&exe)
+        .status()?;
+    anyhow::ensure!(status.success(), "codesign failed with {status}");
+
+    let output = Command::new(exe)
+        .args([
+            "--exact",
+            "dropped_modules_release_their_code",
+            "--nocapture",
+        ])
+        .output()?;
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    anyhow::ensure!(
+        output.status.success() && stdout.contains("1 passed"),
+        "signed test exited with {}\n{stdout}\n{}",
+        output.status,
+        String::from_utf8_lossy(&output.stderr),
+    );
+    Ok(())
+}
+
 #[test]
 fn instance_runs_after_module_is_dropped() -> Result<(), String> {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
