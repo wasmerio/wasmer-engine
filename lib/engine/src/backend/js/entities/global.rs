@@ -78,21 +78,11 @@ impl Global {
             let value = self.handle.global.value();
             let ty = self.handle.ty;
             let raw = match ty.ty {
-                Type::I32 => RawValue {
-                    i32: value.as_f64().unwrap_or_default() as _,
-                },
-                Type::I64 => RawValue {
-                    i64: value.as_f64().unwrap_or_default() as _,
-                },
-                Type::F32 => RawValue {
-                    f32: value.as_f64().unwrap_or_default() as _,
-                },
-                Type::F64 => RawValue {
-                    f64: value.as_f64().unwrap_or_default(),
-                },
-                Type::V128 => RawValue {
-                    u128: value.as_f64().unwrap_or_default() as _,
-                },
+                Type::I32 => RawValue::from(value.as_f64().unwrap_or_default() as i32),
+                Type::I64 => RawValue::from(value.as_f64().unwrap_or_default() as i64),
+                Type::F32 => RawValue::from(value.as_f64().unwrap_or_default() as f32),
+                Type::F64 => RawValue::from(value.as_f64().unwrap_or_default()),
+                Type::V128 => RawValue::from(value.as_f64().unwrap_or_default() as u128),
                 Type::FuncRef => {
                     unimplemented!();
                     // Self::FuncRef(VMFuncRef::from_raw(raw).map(|f| Function::from_vm_funcref(store, f)))

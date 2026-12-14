@@ -89,6 +89,9 @@ impl Compiler for LLVMCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()
@@ -154,8 +157,14 @@ impl Compiler for LLVMCompiler {
             .map_err(|e| CompileError::Resource(e.to_string()))?;
 
         let source_map = Arc::new(
-            WasmSourceMap::new(&pool, module, module_translation, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                &pool,
+                module,
+                module_translation,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
         let buckets =
             build_function_buckets(&function_body_inputs, WASM_LARGE_FUNCTION_THRESHOLD / 3);

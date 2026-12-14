@@ -95,7 +95,8 @@ impl CraneliftCompiler {
             .build()
             .unwrap();
         let source_map = Arc::new(
-            WasmSourceMap::new(
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
                 &pool,
                 module,
                 module_translation_state,
@@ -407,6 +408,9 @@ impl Compiler for CraneliftCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()

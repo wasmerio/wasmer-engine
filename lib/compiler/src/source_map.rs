@@ -10,8 +10,8 @@ use std::{
 use wasmer_types::{LocalFunctionIndex, ModuleInfo, entity::PrimaryMap};
 
 use crate::{
-    FunctionBodyData, FunctionBucket, ModuleTranslationState, WASM_LARGE_FUNCTION_THRESHOLD,
-    build_function_buckets,
+    DebugInfoLevel, FunctionBodyData, FunctionBucket, ModuleTranslationState,
+    WASM_LARGE_FUNCTION_THRESHOLD, build_function_buckets,
     wasmparser::{BinaryReader, FunctionBody},
 };
 
@@ -143,8 +143,23 @@ impl WasmSourceMapChunk {
 }
 
 impl WasmSourceMap {
+    /// Build a source map if the debug info level requires one; otherwise
+    /// return an empty map.
+    pub fn for_debug_info_level(
+        level: DebugInfoLevel,
+        pool: &rayon::ThreadPool,
+        module: &ModuleInfo,
+        translation: &ModuleTranslationState,
+        functions: &PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
+    ) -> Result<Self, String> {
+        match level {
+            DebugInfoLevel::Source => Self::new(pool, module, translation, functions),
+            DebugInfoLevel::Wasm => Ok(Self::default()),
+        }
+    }
+
     /// Build a source map for all local function operators in a module.
-    pub fn new(
+    fn new(
         pool: &rayon::ThreadPool,
         module: &ModuleInfo,
         translation: &ModuleTranslationState,
