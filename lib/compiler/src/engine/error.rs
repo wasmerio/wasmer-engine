@@ -1,6 +1,6 @@
 //! The WebAssembly possible errors
 use thiserror::Error;
-pub use wasmer_types::ImportError;
+pub use wasmer_types::{CompilerKind, ImportError};
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_vm::Trap;
 
@@ -44,6 +44,16 @@ pub enum InstantiationError {
     /// the current host.
     #[error("module compiled with CPU feature that is missing from host")]
     CpuFeature(String),
+
+    /// The module was built by another compiler than the modules already
+    /// instantiated in the store.
+    #[error("cannot instantiate a module built by {module} in a store that runs {store} modules")]
+    DifferentCompilers {
+        /// The compiler of the modules in the store.
+        store: CompilerKind,
+        /// The compiler of the module.
+        module: CompilerKind,
+    },
 
     /// A runtime error occurred while invoking the start function
     #[cfg(not(target_arch = "wasm32"))]

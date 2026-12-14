@@ -52,6 +52,16 @@ pub enum InstantiationError {
     #[error("missing required CPU features: {0:?}")]
     CpuFeature(String),
 
+    /// The module was built by another compiler than the modules already
+    /// instantiated in the [`Store`][super::Store].
+    #[error("cannot instantiate a module built by {module} in a store that runs {store} modules")]
+    DifferentCompilers {
+        /// The compiler of the modules in the store.
+        store: wasmer_types::CompilerKind,
+        /// The compiler of the module.
+        module: wasmer_types::CompilerKind,
+    },
+
     /// Import from a different [`Store`][super::Store].
     /// This error occurs when an import from a different store is used.
     #[error("cannot mix imports from different stores")]

@@ -126,6 +126,12 @@ pub unsafe extern "C" fn wasm_instance_new(
             return None;
         }
 
+        Err(e @ InstantiationError::DifferentCompilers { .. }) => {
+            crate::error::update_last_error(e);
+
+            return None;
+        }
+
         Err(e @ InstantiationError::DifferentStores) => {
             crate::error::update_last_error(e);
 

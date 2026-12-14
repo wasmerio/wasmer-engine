@@ -361,8 +361,8 @@ impl CraneliftCompiler {
 }
 
 impl Compiler for CraneliftCompiler {
-    fn name(&self) -> &str {
-        "cranelift"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Cranelift
     }
 
     fn uses_tail_call_conv(&self) -> bool {

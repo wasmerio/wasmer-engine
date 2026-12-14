@@ -35,7 +35,7 @@ use wasmer_types::{
     error::CompileError,
     target::{CpuFeature, Target},
 };
-use wasmer_types::{FunctionType, MemoryIndex, SignatureIndex};
+use wasmer_types::{CompilerKind, FunctionType, MemoryIndex, SignatureIndex};
 use wasmer_vm::MemoryStyle;
 #[cfg(feature = "translator")]
 use wasmparser::{Validator, WasmFeatures};
@@ -194,7 +194,13 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// Returns a descriptive name for this compiler.
     ///
     /// Note that this is an API breaking change since 3.0
-    fn name(&self) -> &str;
+    fn name(&self) -> &str {
+        self.kind().into()
+    }
+
+    /// Returns which compiler this is. A store only runs modules built by
+    /// one kind of compiler.
+    fn kind(&self) -> CompilerKind;
 
     /// Returns the deterministic id of this compiler. Same compilers with different
     /// optimizations map to different deterministic IDs.

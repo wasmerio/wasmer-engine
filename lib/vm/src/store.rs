@@ -7,7 +7,7 @@ use std::{
     any::Any, cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull,
     sync::Arc,
 };
-use wasmer_types::StoreId;
+use wasmer_types::{CompilerKind, StoreId};
 
 /// Trait to represent an object managed by a context. This is implemented on
 /// the VM types managed by the context.
@@ -61,6 +61,8 @@ pub struct StoreObjects {
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
     function_environments: Vec<VMFunctionEnvironment>,
+    /// The compiler of the modules instantiated in the store.
+    compiler: Option<CompilerKind>,
     /// What the objects above point into without owning it, such as the code
     /// of the modules instantiated in the store. Declared last, so that it is
     /// dropped after them.
@@ -95,6 +97,7 @@ impl StoreObjects {
             function_environments,
             exceptions,
             tags,
+            compiler: None,
             keep_alive: Vec::new(),
         }
     }
@@ -112,6 +115,22 @@ impl StoreObjects {
         {
             self.keep_alive.push(owner);
         }
+    }
+
+    /// Records that the store runs code built by `compiler`.
+    ///
+    /// The first module instantiated in the store decides its compiler.
+    /// Returns the compiler of the store if it is another one.
+    pub fn use_compiler(&mut self, compiler: CompilerKind) -> Result<(), CompilerKind> {
+        match *self.compiler.get_or_insert(compiler) {
+            current if current == compiler => Ok(()),
+            current => Err(current),
+        }
+    }
+
+    /// The compiler of the modules instantiated in the store, if any.
+    pub fn compiler(&self) -> Option<CompilerKind> {
+        self.compiler
     }
 
     /// Returns the stable address read by compiled interrupt polls, allocating

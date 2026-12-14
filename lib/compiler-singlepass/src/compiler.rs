@@ -293,8 +293,8 @@ impl SinglepassCompiler {
 }
 
 impl Compiler for SinglepassCompiler {
-    fn name(&self) -> &str {
-        "singlepass"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Singlepass
     }
 
     fn get_debugger(&self) -> Option<wasmer_compiler::Debugger> {

@@ -27,6 +27,14 @@ use std::iter::ExactSizeIterator;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
+/// Current ABI version. Increment this any time breaking changes are made
+/// to the format of the serialized data, or to the ABI between compiled code
+/// and the runtime (such as the `VMContext` layout).
+///
+/// It is stored in every native artifact, and an artifact with another
+/// version, or none, fails to load.
+pub const ARTIFACT_VERSION: u32 = 32;
+
 #[derive(Debug, Clone, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug))]
@@ -47,6 +55,38 @@ impl Default for ModuleId {
             id: NEXT_ID.fetch_add(1, SeqCst),
         }
     }
+}
+
+/// The compiler that built a module.
+///
+/// Code built by different compilers does not follow the same conventions
+/// (calling conventions, hidden parameters, trampolines), so a store only
+/// runs modules built by one compiler.
+#[derive(
+    Debug,
+    Copy,
+    Clone,
+    Eq,
+    PartialEq,
+    Hash,
+    RkyvSerialize,
+    RkyvDeserialize,
+    Archive,
+    strum::Display,
+    strum::IntoStaticStr,
+)]
+#[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
+#[rkyv(derive(Debug), compare(PartialEq))]
+#[strum(serialize_all = "lowercase")]
+#[repr(u8)]
+pub enum CompilerKind {
+    /// The Singlepass compiler.
+    Singlepass,
+    /// The Cranelift compiler.
+    Cranelift,
+    /// The LLVM compiler.
+    LLVM,
 }
 
 /// Hash key of an import
@@ -104,7 +144,7 @@ mod serde_imports {
 /// memory initializers.
 ///
 /// IMPORTANT: since this struct will be serialized as part of the compiled module artifact,
-/// if you change this struct, do not forget to update [`ARTIFACT_VERSION`](crate::ARTIFACT_VERSION)
+/// if you change this struct, do not forget to update [`ARTIFACT_VERSION`]
 /// to make sure we don't break compatibility between versions.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
@@ -174,6 +214,9 @@ pub struct ModuleInfo {
     /// Whether local functions use Cranelift's tail calling convention.
     pub uses_tail_call_conv: bool,
 
+    /// The compiler that built the module, or `None` if it is not compiled.
+    pub compiler: Option<CompilerKind>,
+
     /// WebAssembly functions (imported and local).
     pub functions: PrimaryMap<FunctionIndex, SignatureIndex>,
 
@@ -235,6 +278,7 @@ pub struct ArchivableModuleInfo {
     signature_hashes: PrimaryMap<SignatureIndex, SignatureHash>,
     m0_pass_param_enabled: bool,
     uses_tail_call_conv: bool,
+    compiler: Option<CompilerKind>,
     functions: PrimaryMap<FunctionIndex, SignatureIndex>,
     tables: PrimaryMap<TableIndex, TableType>,
     memories: PrimaryMap<MemoryIndex, MemoryType>,
@@ -254,6 +298,7 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
         Self {
             m0_pass_param_enabled: it.m0_pass_param_enabled,
             uses_tail_call_conv: it.uses_tail_call_conv,
+            compiler: it.compiler,
             name: it.name,
             hash: it.hash,
             imports: it.imports,
@@ -287,6 +332,7 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
         Self {
             m0_pass_param_enabled: it.m0_pass_param_enabled,
             uses_tail_call_conv: it.uses_tail_call_conv,
+            compiler: it.compiler,
             id: Default::default(),
             name: it.name,
             hash: it.hash,
@@ -360,6 +406,7 @@ impl PartialEq for ModuleInfo {
         self.name == other.name
             && self.m0_pass_param_enabled == other.m0_pass_param_enabled
             && self.uses_tail_call_conv == other.uses_tail_call_conv
+            && self.compiler == other.compiler
             && self.imports == other.imports
             && self.exports == other.exports
             && self.start_function == other.start_function

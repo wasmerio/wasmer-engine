@@ -720,6 +720,10 @@ mod tests {
                 "paused-validation"
             }
 
+            fn kind(&self) -> wasmer_types::CompilerKind {
+                wasmer_types::CompilerKind::Cranelift
+            }
+
             fn deterministic_id(&self) -> String {
                 self.name().to_string()
             }

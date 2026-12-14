@@ -2939,3 +2939,42 @@ fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Resu
     );
     Ok(())
 }
+
+/// A store only runs modules built by one compiler: code built by different
+/// compilers does not follow the same conventions, so a module built by
+/// another compiler than the first one instantiated in the store is rejected.
+#[cfg(all(feature = "llvm", feature = "cranelift"))]
+#[test]
+fn mixed_compilers_in_one_store_are_rejected() -> Result<()> {
+    use wasmer_compiler::EngineBuilder;
+
+    let llvm_engine: Engine = EngineBuilder::new(wasmer_compiler_llvm::LLVM::default())
+        .engine()
+        .into();
+    let cranelift_engine: Engine =
+        EngineBuilder::new(wasmer_compiler_cranelift::Cranelift::default())
+            .engine()
+            .into();
+
+    let wat = r#"(module (func (export "f") (result i32) i32.const 1))"#;
+    let llvm_module = Module::new(&llvm_engine, wat)?;
+    let cranelift_module = Module::new(&cranelift_engine, wat)?;
+
+    let mut store = Store::new(cranelift_engine);
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
+    let err = Instance::new(&mut store, &cranelift_module, &imports! {}).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            InstantiationError::DifferentCompilers {
+                store: CompilerKind::LLVM,
+                module: CompilerKind::Cranelift,
+            }
+        ),
+        "unexpected error: {err}"
+    );
+
+    // Another module built by the compiler of the store is still accepted.
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
+    Ok(())
+}

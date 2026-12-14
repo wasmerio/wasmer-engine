@@ -27,7 +27,6 @@ mod memory;
 mod module;
 mod module_hash;
 mod progress;
-mod serialize;
 mod stack;
 mod store_id;
 mod table;
@@ -58,7 +57,9 @@ pub use crate::initializers::{
     OwnedDataInitializer, TableInitializer,
 };
 pub use crate::memory::{Memory32, Memory64, MemorySize};
-pub use crate::module::{ExportsIterator, ImportKey, ImportsIterator, ModuleInfo};
+pub use crate::module::{
+    ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,
+};
 pub use crate::module_hash::ModuleHash;
 pub use crate::progress::{CompilationProgress, CompilationProgressCallback, UserAbort};
 pub use crate::types::{
@@ -77,7 +78,6 @@ pub use crate::table::TableStyle;
 pub use crate::trapcode::TrapCode;
 pub use crate::utils::is_wasm;
 pub use crate::vmoffsets::{VMBuiltinFunctionIndex, VMOffset, VMOffsets};
-pub use serialize::ARTIFACT_VERSION;
 
 /// Offset in bytes from the beginning of the function.
 pub type CodeOffset = u32;
