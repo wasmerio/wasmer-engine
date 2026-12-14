@@ -51,7 +51,9 @@ rangemap.workspace = true
 phf = { workspace = true, features = ["macros"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-libwild.workspace = true
+# The in-memory linker that the `compiler` module uses to link compiled
+# objects into a loadable image. Loading artifacts does not need it.
+libwild = { workspace = true, optional = true }
 wasmer-vm.workspace = true
 region.workspace = true
 which.workspace = true
@@ -67,7 +69,7 @@ default = ["std"]
 # `CompilerConfig`, as well as the included wasmparser.
 # Disable this feature if you just want a headless engine.
 translator = ["wasmparser"]
-compiler = ["translator", "dep:strum"]
+compiler = ["translator", "dep:strum", "dep:libwild"]
 wasmer-artifact-load = []
 wasmer-artifact-create = []
 static-artifact-load = []
