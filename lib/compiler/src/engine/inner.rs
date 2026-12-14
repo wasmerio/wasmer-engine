@@ -9,10 +9,10 @@ use crate::{Compiler, CompilerConfig, Debugger};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_types::CompilationProgressCallback;
-#[cfg(feature = "compiler")]
-use wasmer_types::Features;
 #[cfg(any(feature = "compiler", not(target_arch = "wasm32")))]
 use wasmer_types::CompileError;
+#[cfg(feature = "compiler")]
+use wasmer_types::Features;
 use wasmer_types::target::Target;
 
 #[cfg(not(target_arch = "wasm32"))]
