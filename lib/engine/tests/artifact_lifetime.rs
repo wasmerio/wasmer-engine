@@ -127,18 +127,23 @@ fn dropped_modules_release_their_code() -> Result<(), String> {
     })
 }
 
-/// A plain RW-to-RX mapping can pass all the tests above until the host
-/// enables the hardened runtime. Run all three load paths in a signed copy.
+/// The hardened runtime can kill the process on the first call into Wasm.
+/// Exercise every artifact test in a signed copy, including cross-module calls.
 #[cfg(target_os = "macos")]
 #[test]
 fn hardened_runtime_with_allow_jit() -> anyhow::Result<()> {
-    use std::{fs, process::Command};
+    use std::{env, fs, process::Command};
+
+    const SIGNED_CHILD: &str = "WASMER_ARTIFACT_SIGNED_CHILD";
+    if env::var_os(SIGNED_CHILD).is_some() {
+        return Ok(());
+    }
 
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let dir = tempfile::tempdir()?;
     let exe = dir.path().join("artifact_lifetime");
     let entitlements = dir.path().join("entitlements.plist");
-    fs::copy(std::env::current_exe()?, &exe)?;
+    fs::copy(env::current_exe()?, &exe)?;
     // Homebrew LLVM links third-party dylibs (Z3 and zstd) that an ad hoc
     // signed test cannot load with library validation enabled.
     let llvm_dylibs = if cfg!(feature = "llvm") {
@@ -155,35 +160,22 @@ fn hardened_runtime_with_allow_jit() -> anyhow::Result<()> {
         </dict></plist>"#
         ),
     )?;
-    let status = Command::new("/usr/bin/codesign")
-        .args([
-            "--force",
-            "--sign",
-            "-",
-            "--options",
-            "runtime",
-            "--entitlements",
-        ])
+    let run = |command: &mut Command| -> anyhow::Result<()> {
+        let output = command.output()?;
+        anyhow::ensure!(
+            output.status.success(),
+            "{command:?} exited with {}\n{}\n{}",
+            output.status,
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr),
+        );
+        Ok(())
+    };
+    run(Command::new("/usr/bin/codesign")
+        .args(["-f", "-s", "-", "-o", "runtime", "--entitlements"])
         .arg(entitlements)
-        .arg(&exe)
-        .status()?;
-    anyhow::ensure!(status.success(), "codesign failed with {status}");
-
-    let output = Command::new(exe)
-        .args([
-            "--exact",
-            "dropped_modules_release_their_code",
-            "--nocapture",
-        ])
-        .output()?;
-    let stdout = String::from_utf8_lossy(&output.stdout);
-    anyhow::ensure!(
-        output.status.success() && stdout.contains("1 passed"),
-        "signed test exited with {}\n{stdout}\n{}",
-        output.status,
-        String::from_utf8_lossy(&output.stderr),
-    );
-    Ok(())
+        .arg(&exe))?;
+    run(Command::new(exe).env(SIGNED_CHILD, "1"))
 }
 
 #[test]

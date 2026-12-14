@@ -339,7 +339,8 @@ impl MemoryMappedBinary {
         Self::try_from_source(object_file, Some(data), None)
     }
 
-    /// Maps an ELF image's load segments directly from an open file.
+    /// Load an image from an open file. macOS copies Mach-O segments into
+    /// anonymous JIT memory instead of mapping the file directly.
     pub(crate) fn try_from_file<'a, R: ReadRef<'a>>(
         object_file: &object::File<'a, R>,
         file: RawFd,
@@ -357,6 +358,11 @@ impl MemoryMappedBinary {
             return Err("Cannot get page size".to_string());
         }
         let page_size = page_size as usize;
+
+        #[cfg(target_os = "macos")]
+        if let object::File::MachO64(image) = object_file {
+            return Self::map_jit(image, page_size);
+        }
 
         let segments = object_file
             .segments()
@@ -382,6 +388,12 @@ impl MemoryMappedBinary {
         let total_memory_size =
             last_segment.mem_address_page_aligned() + last_segment.mem_size_page_aligned();
 
+        // Reserve a contiguous range, then map each segment with its own protection.
+        let map = Self::new_mmap(total_memory_size, libc::PROT_NONE, 0)
+            .map_err(|_| "Cannot create a memory map for built Artifact".to_string())?;
+        let base = map.base();
+        let is_macho = object_file.format() == object::BinaryFormat::MachO;
+
         for load_segment in &segments {
             #[cfg(target_os = "macos")]
             if !load_segment.mem_address.is_multiple_of(page_size) {
@@ -396,20 +408,7 @@ impl MemoryMappedBinary {
                     load_segment.file_address, load_segment.mem_address
                 ));
             }
-        }
 
-        #[cfg(target_os = "macos")]
-        if let object::File::MachO64(macho) = object_file {
-            return Self::map_jit(macho, total_memory_size);
-        }
-
-        // Reserve a contiguous range, then map each segment with its own protection.
-        let map = Self::new_mmap(total_memory_size, libc::PROT_NONE, 0)
-            .map_err(|_| "Cannot create a memory map for built Artifact".to_string())?;
-        let base = map.base();
-        let is_macho = object_file.format() == object::BinaryFormat::MachO;
-
-        for load_segment in &segments {
             let protection = load_segment.protection()?;
             // Chained fixups can live in read-only segments. Keep the image
             // writable (and non-executable) until all fixups have been applied.
@@ -570,10 +569,39 @@ impl MemoryMappedBinary {
     #[cfg(target_os = "macos")]
     fn map_jit<'a, R: ReadRef<'a>>(
         image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
-        size: usize,
+        page_size: usize,
     ) -> Result<Self, String> {
-        // MAP_FIXED would replace the JIT mapping. Copy both file and byte
-        // sources into one anonymous image, leaving zero-fill tails untouched.
+        // MAP_FIXED would replace the JIT mapping. Read and validate the
+        // segments before making JIT memory writable on this thread.
+        let mut copies = Vec::new();
+        let mut size = 0;
+        let mut code_end = 0;
+        for segment in image.segments() {
+            let start = segment.address() as usize;
+            let (offset, file_len) = segment.file_range();
+            if !start.is_multiple_of(page_size) || !offset.is_multiple_of(page_size as u64) {
+                return Err(format!(
+                    "Unaligned Mach-O segment at address {start:#x}, file offset {offset:#x}"
+                ));
+            }
+            if file_len > segment.size() {
+                return Err("Mach-O segment file data exceeds memory size".into());
+            }
+            let end = start
+                .checked_add(segment.size() as usize)
+                .ok_or("Mach-O segment address overflow")?;
+            size = size.max(end);
+            if segment.permissions().executable() {
+                code_end = code_end.max(end);
+            }
+            let data = segment.data().map_err(|e| e.to_string())?;
+            copies.push((start..start + data.len(), data));
+        }
+        let size = size
+            .checked_next_multiple_of(page_size)
+            .filter(|&size| size != 0 && size <= isize::MAX as usize)
+            .ok_or("Invalid Mach-O image size")?;
+
         let mut map = Self::new_mmap(
             size,
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
@@ -585,46 +613,30 @@ impl MemoryMappedBinary {
                  com.apple.security.cs.allow-jit entitlement"
             )
         })?;
-        {
-            let _guard = JitWriteGuard::enter();
-            // SAFETY: the new mapping is exclusively owned and writable on this thread.
+        let text_base = with_jit_write_access(|| {
+            // SAFETY: the fresh mapping is exclusively owned, writable and
+            // zero-filled, including any tails beyond the file data.
             let dest = unsafe { slice::from_raw_parts_mut(map.base.cast::<u8>(), size) };
-            for segment in image.segments() {
-                let start = segment.address() as usize;
-                let end = start
-                    .checked_add(segment.size() as usize)
-                    .ok_or("Segment address overflow")?;
-                let target = dest
-                    .get_mut(start..end)
-                    .ok_or("Segment exceeds allocated range")?;
-                let data = segment.data().map_err(|e| e.to_string())?;
-                target
-                    .get_mut(..data.len())
-                    .ok_or("Segment file data exceeds memory size")?
-                    .copy_from_slice(data);
+            for (range, data) in copies {
+                dest[range].copy_from_slice(data);
             }
-            map.apply_chained_fixups(image)?;
-        }
+            map.apply_chained_fixups(image)
+        })?;
 
-        // MAP_JIT uses per-thread protection instead of per-segment mprotect.
-        unsafe { sys_icache_invalidate(map.base, size) };
+        // Publish the code after restoring execution, skipping trailing data.
+        unsafe { sys_icache_invalidate(map.base, code_end) };
         if let Some(section) = image.section_by_name("__unwind_info") {
-            let text_base = image
-                .segments()
-                .find(|segment| segment.name().ok().flatten() == Some("__TEXT"))
-                .ok_or("Mach-O image has no __TEXT segment")?
-                .address();
             map.publish_unwind_info_section(text_base, section.address(), section.size())?;
         }
         Ok(map)
     }
 
-    // Mach-O images use position-independent code (PIC), so relocations must be
-    // applied once the final mapping address is known.
+    /// Apply relocations at the final mapping address and return the preferred
+    /// load address of `__TEXT`, also used by compact unwind info.
     fn apply_chained_fixups<'a, Mach, R>(
         &self,
         image: &object::read::macho::MachOFile<'a, Mach, R>,
-    ) -> Result<(), String>
+    ) -> Result<u64, String>
     where
         Mach: object::read::macho::MachHeader,
         R: ReadRef<'a>,
@@ -686,7 +698,7 @@ impl MemoryMappedBinary {
                 }
             }
         }
-        Ok(())
+        Ok(preferred_load_address)
     }
 
     fn write_relocation(&self, offset: u64, value: usize) -> Result<(), String> {
@@ -843,11 +855,6 @@ impl MemoryMappedBinary {
 
     /// Maps an anonymous region at `offset` and copies `size` bytes from
     /// `data[file_offset..]` into it, then applies the final protection.
-    ///
-    /// Copying (rather than mapping the backing file directly) keeps this
-    /// portable: on macOS/Mach-O a file-backed `MAP_FIXED` mapping cannot be
-    /// created with executable protection, and here we don't need a real
-    /// file descriptor for the image at all.
     fn map_copy(
         &self,
         offset: usize,
@@ -893,26 +900,20 @@ unsafe extern "C" {
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
 }
 
-/// Restore execution on the writing thread even if loading or linking fails.
+/// Keep the thread-local permission change inside a synchronous scope.
+/// On Macs without per-thread JIT protection the pthread calls are no-ops.
 #[cfg(target_os = "macos")]
-struct JitWriteGuard(std::marker::PhantomData<*mut ()>);
-
-#[cfg(target_os = "macos")]
-impl JitWriteGuard {
-    fn enter() -> Option<Self> {
-        if unsafe { libc::pthread_jit_write_protect_supported_np() } == 0 {
-            return None;
+fn with_jit_write_access<T>(write: impl FnOnce() -> T) -> T {
+    struct RestoreProtection;
+    impl Drop for RestoreProtection {
+        fn drop(&mut self) {
+            unsafe { libc::pthread_jit_write_protect_np(1) };
         }
-        unsafe { libc::pthread_jit_write_protect_np(0) };
-        Some(Self(std::marker::PhantomData))
     }
-}
 
-#[cfg(target_os = "macos")]
-impl Drop for JitWriteGuard {
-    fn drop(&mut self) {
-        unsafe { libc::pthread_jit_write_protect_np(1) };
-    }
+    unsafe { libc::pthread_jit_write_protect_np(0) };
+    let _restore = RestoreProtection;
+    write()
 }
 
 #[cfg(not(unix))]
