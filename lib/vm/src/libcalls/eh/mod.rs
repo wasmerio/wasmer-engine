@@ -65,7 +65,13 @@ cfg_select! {
     }
 }
 
-pub(crate) fn exn_obj_from_exnref(vmctx: *mut VMContext, exnref: u32) -> *mut VMExceptionObj {
+/// # Safety
+///
+/// The vmctx pointer must be dereferenceable.
+pub(crate) unsafe fn exn_obj_from_exnref(
+    vmctx: *mut VMContext,
+    exnref: u32,
+) -> *mut VMExceptionObj {
     let instance = unsafe { (*vmctx).instance_mut() };
     let exnref = InternalStoreHandle::<VMExceptionObj>::from_index(exnref as usize).unwrap();
     let exn = exnref.get_mut(instance.context_mut());

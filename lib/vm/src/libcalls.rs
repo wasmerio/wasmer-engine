@@ -665,8 +665,13 @@ pub extern "C-unwind" fn wasmer_vm_dbg_usize(value: usize) {
 }
 
 /// (debug) Print a string.
+///
+/// # Safety
+///
+/// `ptr` must be non-null, properly aligned, and valid for reads of `len`
+/// bytes for the duration of the call.
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn wasmer_vm_dbg_str(ptr: usize, len: u32) {
+pub unsafe extern "C-unwind" fn wasmer_vm_dbg_str(ptr: usize, len: u32) {
     #[allow(clippy::print_stdout)]
     unsafe {
         let str = std::str::from_utf8(std::slice::from_raw_parts(ptr as _, len as _))
@@ -706,13 +711,19 @@ pub unsafe extern "C-unwind" fn wasmer_vm_alloc_exception(vmctx: *mut VMContext,
 
 /// Given a VMContext and an exnref (handle to an exception within the store),
 /// returns a pointer to the payload buffer of the underlying VMExceptionObj.
+///
+/// # Safety
+///
+/// The vmctx pointer must be dereferenceable.
 #[unsafe(no_mangle)]
-pub extern "C-unwind" fn wasmer_vm_read_exnref(
+pub unsafe extern "C-unwind" fn wasmer_vm_read_exnref(
     vmctx: *mut VMContext,
     exnref: u32,
 ) -> *mut RawValue {
-    let exn = eh::exn_obj_from_exnref(vmctx, exnref);
-    unsafe { (*exn).payload().as_ptr() as *mut RawValue }
+    unsafe {
+        let exn = eh::exn_obj_from_exnref(vmctx, exnref);
+        (*exn).payload().as_ptr() as *mut RawValue
+    }
 }
 
 /// Given a pointer to a caught exception, return the exnref contained within.
