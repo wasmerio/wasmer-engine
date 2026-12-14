@@ -80,7 +80,7 @@ impl SinglepassCompiler {
 
         let module = &compile_info.module;
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation, &function_body_inputs)
+            WasmSourceMap::new(pool, module, module_translation, &function_body_inputs)
                 .map_err(CompileError::Codegen)?,
         );
         let total_function_call_trampolines = module.signatures.len() as u64;

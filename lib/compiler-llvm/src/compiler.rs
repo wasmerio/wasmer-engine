@@ -154,7 +154,7 @@ impl Compiler for LLVMCompiler {
             .map_err(|e| CompileError::Resource(e.to_string()))?;
 
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation, &function_body_inputs)
+            WasmSourceMap::new(&pool, module, module_translation, &function_body_inputs)
                 .map_err(CompileError::Codegen)?,
         );
         let buckets =

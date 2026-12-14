@@ -89,9 +89,19 @@ impl CraneliftCompiler {
         let memory_styles = &compile_info.memory_styles;
         let table_styles = &compile_info.table_styles;
         let module = &compile_info.module;
+        let num_threads = self.config.num_threads.get();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .unwrap();
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation_state, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::new(
+                &pool,
+                module,
+                module_translation_state,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
 
         let signatures = module
@@ -250,11 +260,6 @@ impl CraneliftCompiler {
             })
         };
 
-        let num_threads = self.config.num_threads.get();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(num_threads)
-            .build()
-            .unwrap();
         let object_files = {
             use wasmer_compiler::WASM_LARGE_FUNCTION_THRESHOLD;
 
