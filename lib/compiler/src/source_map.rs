@@ -3,7 +3,7 @@ use std::{collections::BTreeMap, path::PathBuf, rc::Rc};
 use wasmer_types::{LocalFunctionIndex, ModuleInfo, entity::PrimaryMap};
 
 use crate::{
-    FunctionBodyData, ModuleTranslationState,
+    DebugInfoLevel, FunctionBodyData, ModuleTranslationState,
     wasmparser::{BinaryReader, FunctionBody},
 };
 
@@ -31,8 +31,22 @@ pub struct WasmSourceMap {
 }
 
 impl WasmSourceMap {
+    /// Build a source map if the debug info level requires one; otherwise
+    /// return an empty map.
+    pub fn for_debug_info_level(
+        level: DebugInfoLevel,
+        module: &ModuleInfo,
+        translation: &ModuleTranslationState,
+        functions: &PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
+    ) -> Result<Self, String> {
+        match level {
+            DebugInfoLevel::Source => Self::new(module, translation, functions),
+            DebugInfoLevel::Wasm => Ok(Self::default()),
+        }
+    }
+
     /// Build a source map for all local function operators in a module.
-    pub fn new(
+    fn new(
         module: &ModuleInfo,
         translation: &ModuleTranslationState,
         functions: &PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,

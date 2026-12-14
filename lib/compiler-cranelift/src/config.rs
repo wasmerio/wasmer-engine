@@ -12,8 +12,8 @@ use std::{
 use std::{num::NonZero, path::PathBuf};
 use target_lexicon::OperatingSystem;
 use wasmer_compiler::{
-    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, Debugger, Engine, EngineBuilder,
-    ModuleMiddleware,
+    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, DebugInfoLevel, Debugger, Engine,
+    EngineBuilder, ModuleMiddleware,
     misc::{CompiledKind, function_kind_to_filename, save_assembly_to_file},
 };
 use wasmer_types::{
@@ -115,6 +115,7 @@ pub struct Cranelift {
     enable_verifier: bool,
     pub(crate) enable_perfmap: bool,
     pub(crate) debugger: Option<Debugger>,
+    pub(crate) debug_info_level: DebugInfoLevel,
     pub(crate) enable_pic: bool,
     pub(crate) max_table_elements: u32,
     pub(crate) opt_level: CraneliftOptLevel,
@@ -142,6 +143,7 @@ impl Cranelift {
             middlewares: vec![],
             enable_perfmap: false,
             debugger: None,
+            debug_info_level: DebugInfoLevel::default(),
             callbacks: None,
         }
     }
@@ -326,6 +328,10 @@ impl CompilerConfig for Cranelift {
 
     fn enable_debugger(&mut self, debugger: Debugger) {
         self.debugger = Some(debugger);
+    }
+
+    fn debug_info_level(&mut self, level: DebugInfoLevel) {
+        self.debug_info_level = level;
     }
 
     fn enable_experimental_unaligned_memory_accesses(&mut self) {
