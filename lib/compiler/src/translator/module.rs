@@ -19,7 +19,8 @@ use itertools::Itertools;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
-    InitExpr, InitExprOp, LocalFunctionIndex, ModuleInfo, TableIndex, WasmError, WasmResult,
+    ExportIndex, InitExpr, InitExprOp, LocalFunctionIndex, ModuleInfo, TableIndex, WasmError,
+    WasmResult,
 };
 use wasmparser::{BinaryReader, NameSectionReader, Parser, Payload};
 
@@ -70,7 +71,14 @@ pub(crate) fn analyze_readonly_funcref_table(
         .tables
         .iter()
         .filter_map(|(index, table)| {
-            if module.local_table_index(index).is_some() && table.is_fixed_funcref_table() {
+            if module.local_table_index(index).is_some()
+                && table.is_fixed_funcref_table()
+                // Exported tables can be mutated by the host or other modules.
+                && module
+                .exports
+                .values()
+                .all(|export| *export != ExportIndex::Table(index))
+            {
                 Some(index)
             } else {
                 None
