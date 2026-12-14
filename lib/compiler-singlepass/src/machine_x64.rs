@@ -1972,7 +1972,7 @@ impl Machine for MachineX86_64 {
         for r in used_gprs.iter() {
             self.assembler.emit_push(Size::S64, Location::GPR(*r))?;
         }
-        Ok(used_gprs.len() * 8)
+        Ok(used_gprs.len() * REG_BYTES)
     }
 
     fn pop_used_gpr(&mut self, used_gprs: &[GPR]) -> Result<(), CompileError> {
@@ -2012,30 +2012,30 @@ impl Machine for MachineX86_64 {
     }
 
     fn push_used_simd(&mut self, used_xmms: &[XMM]) -> Result<usize, CompileError> {
-        self.extend_stack((used_xmms.len() * 8) as u32)?;
+        self.extend_stack((used_xmms.len() * REG_BYTES) as u32)?;
 
         for (i, r) in used_xmms.iter().enumerate() {
             self.move_location(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::RSP, (i * 8) as i32),
+                Location::Memory(GPR::RSP, (i * REG_BYTES) as i32),
             )?;
         }
 
-        Ok(used_xmms.len() * 8)
+        Ok(used_xmms.len() * REG_BYTES)
     }
 
     fn pop_used_simd(&mut self, used_xmms: &[XMM]) -> Result<(), CompileError> {
         for (i, r) in used_xmms.iter().enumerate() {
             self.move_location(
                 Size::S64,
-                Location::Memory(GPR::RSP, (i * 8) as i32),
+                Location::Memory(GPR::RSP, (i * REG_BYTES) as i32),
                 Location::SIMD(*r),
             )?;
         }
         self.assembler.emit_add(
             Size::S64,
-            Location::Imm32((used_xmms.len() * 8) as u32),
+            Location::Imm32((used_xmms.len() * REG_BYTES) as u32),
             Location::GPR(GPR::RSP),
         )
     }
@@ -2167,7 +2167,8 @@ impl Machine for MachineX86_64 {
             || {
                 Location::Memory(
                     GPR::RBP,
-                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * REG_BYTES + callee_saved_regs_size)
+                        as i32),
                 )
             },
             |&reg| Location::GPR(reg),
@@ -2203,7 +2204,7 @@ impl Machine for MachineX86_64 {
         Self::PARAM_GPRS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::RSP, *stack_location as i32);
-                *stack_location += 8;
+                *stack_location += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -2220,12 +2221,13 @@ impl Machine for MachineX86_64 {
     ) -> Location {
         let register_params = Self::PARAM_GPRS;
         let return_values_memory_size =
-            8 * return_slots.saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
+            REG_BYTES * return_slots.saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
         register_params.get(idx).map_or_else(
             || {
                 Location::Memory(
                     GPR::RBP,
-                    (16 + return_values_memory_size + (idx - register_params.len()) * 8) as i32,
+                    (16 + return_values_memory_size + (idx - register_params.len()) * REG_BYTES)
+                        as i32,
                 )
             },
             |reg| Location::GPR(*reg),
@@ -2249,10 +2251,10 @@ impl Machine for MachineX86_64 {
                     Some(X64Register::XMM(reg)) => Location::SIMD(reg),
                     None => {
                         let offset = *stack_offset;
-                        *stack_offset += 8;
+                        *stack_offset += REG_BYTES;
                         if incoming {
-                            let return_area = 8 * return_slots
-                                .saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
+                            let return_area = REG_BYTES
+                                * return_slots.saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
                             Location::Memory(GPR::RBP, (16 + return_area + offset) as i32)
                         } else {
                             Location::Memory(GPR::RSP, offset as i32)
@@ -2282,7 +2284,7 @@ impl Machine for MachineX86_64 {
         X86_64_RETURN_VALUE_REGISTERS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::RSP, *stack_location as i32);
-                *stack_location += 8;
+                *stack_location += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -2294,7 +2296,7 @@ impl Machine for MachineX86_64 {
             || {
                 Location::Memory(
                     GPR::RBP,
-                    (16 + (idx - X86_64_RETURN_VALUE_REGISTERS.len()) * 8) as i32,
+                    (16 + (idx - X86_64_RETURN_VALUE_REGISTERS.len()) * REG_BYTES) as i32,
                 )
             },
             |reg| Location::GPR(*reg),
@@ -7595,7 +7597,7 @@ impl Machine for MachineX86_64 {
             .results()
             .len()
             .saturating_sub(X86_64_RETURN_VALUE_REGISTERS.len());
-        let mut stack_offset = 8 * stack_return_slots;
+        let mut stack_offset = REG_BYTES * stack_return_slots;
         let param_types: Vec<_> = std::iter::once(Type::I64)
             .chain(sig.params().iter().copied())
             .collect();
@@ -7610,8 +7612,8 @@ impl Machine for MachineX86_64 {
             .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
 
         // Align to 16 bytes. We push two 8-byte registers below, so here we need to ensure stack_offset % 16 == 8.
-        if stack_offset % 16 != 8 {
-            stack_offset += 8;
+        if stack_offset % 16 != REG_BYTES as u32 {
+            stack_offset += REG_BYTES as u32;
         }
 
         // Used callee-saved registers
@@ -7636,7 +7638,7 @@ impl Machine for MachineX86_64 {
         // Move arguments to their locations.
         // `callee_vmctx` is already in the first argument register, so no need to move.
         for (i, dst_loc) in param_locations.iter().copied().skip(1).enumerate() {
-            let src_loc = Location::Memory(GPR::R14, (i * 16) as _); // args_rets[i]
+            let src_loc = Location::Memory(GPR::R14, (i * WASM_PARAM_BYTES) as _); // args_rets[i]
             if matches!(dst_loc, Location::Memory(_, _)) {
                 a.emit_mov(Size::S64, src_loc, Location::GPR(GPR::RAX))?;
                 a.emit_mov(Size::S64, Location::GPR(GPR::RAX), dst_loc)?;
@@ -7660,13 +7662,17 @@ impl Machine for MachineX86_64 {
                 let loc = Location::GPR(GPR::R15);
                 a.emit_mov(
                     Size::S64,
-                    Location::Memory(GPR::RSP, (n_stack_return_slots as u32 * 8) as _),
+                    Location::Memory(GPR::RSP, (n_stack_return_slots * REG_BYTES) as _),
                     loc,
                 )?;
                 n_stack_return_slots += 1;
                 loc
             };
-            a.emit_mov(Size::S64, src, Location::Memory(GPR::R14, (i * 16) as _))?;
+            a.emit_mov(
+                Size::S64,
+                src,
+                Location::Memory(GPR::R14, (i * WASM_PARAM_BYTES) as _),
+            )?;
             output_reporter.check(a.get_offset().0)?;
         }
 
@@ -7702,9 +7708,10 @@ impl Machine for MachineX86_64 {
         let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
 
         // 16 bytes per value plus 8 bytes of SysV call padding.
-        let stack_offset =
-            u32::try_from(16 * std::cmp::max(sig.params().len(), sig.results().len()) + 8)
-                .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
+        let stack_offset = u32::try_from(
+            WASM_PARAM_BYTES * std::cmp::max(sig.params().len(), sig.results().len()) + REG_BYTES,
+        )
+        .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
         allocate_stack_with_probe(&mut a, &mut output_reporter, stack_offset)?;
 
         // Copy arguments.
@@ -7723,7 +7730,7 @@ impl Machine for MachineX86_64 {
                             Size::S64,
                             Location::Memory(
                                 GPR::RSP,
-                                (stack_offset + 8 + stack_param_count * 8) as _,
+                                (stack_offset + (1 + stack_param_count) * REG_BYTES as u32) as _,
                             ),
                             Location::GPR(GPR::RAX),
                         )?;
@@ -7734,14 +7741,14 @@ impl Machine for MachineX86_64 {
                 a.emit_mov(
                     Size::S64,
                     source_loc,
-                    Location::Memory(GPR::RSP, (i * 16) as _),
+                    Location::Memory(GPR::RSP, (i * WASM_PARAM_BYTES) as _),
                 )?;
 
                 // Zero upper 64 bits.
                 a.emit_mov(
                     Size::S64,
                     Location::Imm32(0),
-                    Location::Memory(GPR::RSP, (i * 16 + 8) as _),
+                    Location::Memory(GPR::RSP, (i * WASM_PARAM_BYTES + 8) as _),
                 )?;
                 output_reporter.check(a.get_offset().0)?;
             }

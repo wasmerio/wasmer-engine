@@ -7,7 +7,7 @@ use crate::{
     codegen_error,
     common_decl::Size,
     location::Location as AbstractLocation,
-    machine::{Machine, NATIVE_PAGE_SIZE},
+    machine::{Machine, NATIVE_PAGE_SIZE, REG_BYTES, WASM_PARAM_BYTES},
     machine_arm64::{ARM64_RETURN_VALUE_REGISTERS, MachineARM64},
     output_reporter::ChunkedOutputReporter,
 };
@@ -2840,10 +2840,11 @@ pub fn gen_std_trampoline_arm64(
         ; mov X(args), x2
     );
 
-    let mut stack_offset = 8 * sig
+    let stack_return_slots = sig
         .results()
         .len()
         .saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+    let mut stack_offset = REG_BYTES * stack_return_slots;
     let param_types = std::iter::once(Type::I64)
         .chain(sig.params().iter().copied())
         .collect_vec();
@@ -2878,11 +2879,15 @@ pub fn gen_std_trampoline_arm64(
             a.emit_ldr(
                 sz,
                 Location::GPR(SCRATCH_REG),
-                Location::Memory(args, (i * 16) as i32),
+                Location::Memory(args, (i * WASM_PARAM_BYTES) as i32),
             )?;
             a.emit_str(sz, Location::GPR(SCRATCH_REG), *dst)?;
         } else {
-            a.emit_ldr(sz, *dst, Location::Memory(args, (i * 16) as i32))?;
+            a.emit_ldr(
+                sz,
+                *dst,
+                Location::Memory(args, (i * WASM_PARAM_BYTES) as i32),
+            )?;
         }
         output_reporter.check(a.offset().0)?;
     }
@@ -2900,12 +2905,16 @@ pub fn gen_std_trampoline_arm64(
             a.emit_ldr(
                 Size::S64,
                 Location::GPR(SCRATCH_REG),
-                Location::Memory(GPR::XzrSp, (n_stack_return_slots as u32 * 8) as _),
+                Location::Memory(GPR::XzrSp, (n_stack_return_slots * REG_BYTES) as _),
             )?;
             n_stack_return_slots += 1;
             Location::GPR(SCRATCH_REG)
         };
-        a.emit_str(Size::S64, src, Location::Memory(args, (i * 16) as _))?;
+        a.emit_str(
+            Size::S64,
+            src,
+            Location::Memory(args, (i * WASM_PARAM_BYTES) as _),
+        )?;
         output_reporter.check(a.offset().0)?;
     }
 
@@ -2939,7 +2948,7 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
     let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
     // Allocate argument array.
     let stack_offset =
-        u32::try_from(16 * std::cmp::max(sig.params().len(), sig.results().len()))
+        u32::try_from(WASM_PARAM_BYTES * std::cmp::max(sig.params().len(), sig.results().len()))
             .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
     a.emit_stpdb(
         Size::S64,
@@ -2991,14 +3000,14 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
             a.emit_str(
                 Size::S64,
                 source_loc,
-                Location::Memory(GPR::XzrSp, (i * 16) as _),
+                Location::Memory(GPR::XzrSp, (i * WASM_PARAM_BYTES) as _),
             )?;
 
             // Zero upper 64 bits.
             a.emit_str(
                 Size::S64,
-                Location::GPR(GPR::XzrSp),                       // XZR here
-                Location::Memory(GPR::XzrSp, (i * 16 + 8) as _), // XSP here
+                Location::GPR(GPR::XzrSp), // XZR here
+                Location::Memory(GPR::XzrSp, (i * WASM_PARAM_BYTES + 8) as _), // XSP here
             )?;
             output_reporter.check(a.offset().0)?;
         }
