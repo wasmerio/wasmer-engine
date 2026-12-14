@@ -7,7 +7,8 @@ use std::{
 
 use super::{
     intrinsics::{
-        CtxType, FunctionCache, GlobalCache, Intrinsics, MemoryCache, tbaa_label, type_to_llvm,
+        CtxType, FunctionCache, GlobalCache, Intrinsics, MemoryCache, global_tbaa_id,
+        memory_tbaa_id, tbaa_label, type_to_llvm,
     },
     // stackmap::{StackmapEntry, StackmapEntryKind, StackmapRegistry, ValueSemantic},
     state::{ControlFrame, ExtraInfo, IfElseState, PhiLocation, State, TagCatchInfo},
@@ -1416,7 +1417,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
         tbaa_label(
             self.module,
             self.intrinsics,
-            format!("memory {}", memory_index.as_u32()),
+            format!("memory {}", memory_tbaa_id(self.wasm_module, memory_index)),
             memaccess,
         );
         Ok(())
@@ -1880,7 +1881,10 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                             tbaa_label(
                                 self.module,
                                 self.intrinsics,
-                                format!("memory {} length", memory_index.as_u32()),
+                                format!(
+                                    "memory {} length",
+                                    memory_tbaa_id(self.wasm_module, memory_index)
+                                ),
                                 current_length.as_instruction_value().unwrap(),
                             );
                             let current_length = err!(builder.build_int_z_extend(
@@ -1942,7 +1946,10 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     tbaa_label(
                         self.module,
                         self.intrinsics,
-                        format!("memory base_ptr {}", memory_index.as_u32()),
+                        format!(
+                            "memory base_ptr {}",
+                            memory_tbaa_id(self.wasm_module, memory_index)
+                        ),
                         ptr_to_base.as_instruction_value().unwrap(),
                     );
                     ptr_to_base
@@ -3382,7 +3389,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                         tbaa_label(
                             self.module,
                             self.intrinsics,
-                            format!("global {}", global_index.as_u32()),
+                            format!("global {}", global_tbaa_id(self.wasm_module, global_index)),
                             value.as_instruction_value().unwrap(),
                         );
                         self.state.push1(value);
@@ -3409,7 +3416,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                         tbaa_label(
                             self.module,
                             self.intrinsics,
-                            format!("global {}", global_index.as_u32()),
+                            format!("global {}", global_tbaa_id(self.wasm_module, global_index)),
                             store,
                         );
                     }
