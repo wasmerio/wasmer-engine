@@ -138,17 +138,17 @@ impl Value {
     /// Converts the `Value` into a `RawValue`.
     pub fn as_raw(&self, store: &impl AsStoreRef) -> RawValue {
         match *self {
-            Self::I32(i32) => RawValue { i32 },
-            Self::I64(i64) => RawValue { i64 },
-            Self::F32(f32) => RawValue { f32 },
-            Self::F64(f64) => RawValue { f64 },
-            Self::V128(u128) => RawValue { u128 },
+            Self::I32(i32) => RawValue::from(i32),
+            Self::I64(i64) => RawValue::from(i64),
+            Self::F32(f32) => RawValue::from(f32),
+            Self::F64(f64) => RawValue::from(f64),
+            Self::V128(u128) => RawValue::from(u128),
             Self::ExceptionRef(Some(ref f)) => f.vm_exceptionref().into_raw(),
-            Self::ExceptionRef(None) => RawValue { exnref: 0 },
+            Self::ExceptionRef(None) => RawValue::from_exnref(0),
             Self::FuncRef(Some(ref f)) => f.vm_funcref(store).into_raw(),
-            Self::FuncRef(None) => RawValue { funcref: 0 },
+            Self::FuncRef(None) => RawValue::from_funcref(0),
             Self::ExternRef(Some(ref e)) => e.vm_externref().into_raw(),
-            Self::ExternRef(None) => RawValue { externref: 0 },
+            Self::ExternRef(None) => RawValue::from_externref(0),
         }
     }
 
@@ -162,11 +162,11 @@ impl Value {
         raw: RawValue,
     ) -> Self {
         match ty {
-            Type::I32 => Self::I32(unsafe { raw.i32 }),
-            Type::I64 => Self::I64(unsafe { raw.i64 }),
-            Type::F32 => Self::F32(unsafe { raw.f32 }),
-            Type::F64 => Self::F64(unsafe { raw.f64 }),
-            Type::V128 => Self::V128(unsafe { raw.u128 }),
+            Type::I32 => Self::I32(raw.i32()),
+            Type::I64 => Self::I64(raw.i64()),
+            Type::F32 => Self::F32(raw.f32()),
+            Type::F64 => Self::F64(raw.f64()),
+            Type::V128 => Self::V128(raw.u128()),
             Type::FuncRef => match store.as_store_ref().inner.store {
                 #[cfg(feature = "sys")]
                 crate::BackendStore::Sys(_) => Self::FuncRef({

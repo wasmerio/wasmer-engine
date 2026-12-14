@@ -1052,7 +1052,7 @@ impl MachineARM64 {
                         Location::Imm8(16),
                         Location::GPR(GPR::XzrSp),
                     )?;
-                    8
+                    REG_BYTES as i32
                 };
                 self.assembler
                     .emit_stur(Size::S64, src, GPR::XzrSp, offset)?;
@@ -1070,7 +1070,7 @@ impl MachineARM64 {
                         Location::Imm8(16),
                         Location::GPR(GPR::XzrSp),
                     )?;
-                    8
+                    REG_BYTES as i32
                 };
                 self.assembler
                     .emit_stur(Size::S64, src, GPR::XzrSp, offset)?;
@@ -1109,7 +1109,7 @@ impl MachineARM64 {
     fn emit_pop(&mut self, sz: Size, dst: Location) -> Result<(), CompileError> {
         match (sz, dst) {
             (Size::S64, Location::GPR(_)) | (Size::S64, Location::SIMD(_)) => {
-                let offset = if self.pushed { 8 } else { 0 };
+                let offset = if self.pushed { REG_BYTES as i32 } else { 0 };
                 self.assembler
                     .emit_ldur(Size::S64, dst, GPR::XzrSp, offset)?;
                 if self.pushed {
@@ -1437,9 +1437,9 @@ impl Machine for MachineARM64 {
 
     fn push_used_simd(&mut self, used_neons: &[NEON]) -> Result<usize, CompileError> {
         let stack_adjust = if used_neons.len() % 2 == 1 {
-            (used_neons.len() * 8) as u32 + 8
+            (used_neons.len() * REG_BYTES) as u32 + REG_BYTES as u32
         } else {
-            (used_neons.len() * 8) as u32
+            (used_neons.len() * REG_BYTES) as u32
         };
         self.extend_stack(stack_adjust)?;
 
@@ -1447,7 +1447,7 @@ impl Machine for MachineARM64 {
             self.assembler.emit_str(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::XzrSp, (i * 8) as i32),
+                Location::Memory(GPR::XzrSp, (i * REG_BYTES) as i32),
             )?;
         }
         Ok(stack_adjust as usize)
@@ -1458,13 +1458,13 @@ impl Machine for MachineARM64 {
             self.assembler.emit_ldr(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::XzrSp, (i * 8) as i32),
+                Location::Memory(GPR::XzrSp, (i * REG_BYTES) as i32),
             )?;
         }
         let stack_adjust = if used_neons.len() % 2 == 1 {
-            (used_neons.len() * 8) as u32 + 8
+            (used_neons.len() * REG_BYTES) as u32 + REG_BYTES as u32
         } else {
-            (used_neons.len() * 8) as u32
+            (used_neons.len() * REG_BYTES) as u32
         };
         self.assembler.emit_add(
             Size::S64,
@@ -1599,7 +1599,8 @@ impl Machine for MachineARM64 {
             || {
                 Location::Memory(
                     GPR::X29,
-                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * REG_BYTES + callee_saved_regs_size)
+                        as i32),
                 )
             },
             |&reg| Location::GPR(reg),
@@ -1672,7 +1673,7 @@ impl Machine for MachineARM64 {
                     Location::GPR(*reg)
                 } else {
                     let loc = Location::Memory(GPR::XzrSp, *stack_args as i32);
-                    *stack_args += 8;
+                    *stack_args += REG_BYTES;
                     loc
                 }
             }
@@ -1688,8 +1689,8 @@ impl Machine for MachineARM64 {
         calling_convention: CallingConvention,
     ) -> Location {
         let register_params = Self::PARAM_GPRS;
-        let return_values_memory_size =
-            8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len()) as i32;
+        let return_values_memory_size = REG_BYTES as i32
+            * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len()) as i32;
 
         match calling_convention {
             CallingConvention::AppleAarch64 => register_params.get(idx).map_or_else(
@@ -1712,7 +1713,7 @@ impl Machine for MachineARM64 {
                         GPR::X29,
                         16 * 2 + return_values_memory_size + *stack_args as i32,
                     );
-                    *stack_args += 8;
+                    *stack_args += REG_BYTES;
                     loc
                 },
                 |reg| Location::GPR(*reg),
@@ -1738,14 +1739,14 @@ impl Machine for MachineARM64 {
                     None => {
                         let size = match (calling_convention, ty) {
                             (CallingConvention::AppleAarch64, Type::I32 | Type::F32) => 4,
-                            _ => 8,
+                            _ => REG_BYTES,
                         };
                         *stack_offset = (*stack_offset).next_multiple_of(size);
                         let offset = *stack_offset;
                         *stack_offset += size;
                         if incoming {
-                            let return_area =
-                                8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+                            let return_area = REG_BYTES
+                                * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
                             Location::Memory(GPR::X29, (32 + return_area + offset) as i32)
                         } else {
                             Location::Memory(GPR::XzrSp, offset as i32)
@@ -1779,7 +1780,7 @@ impl Machine for MachineARM64 {
         ARM64_RETURN_VALUE_REGISTERS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::XzrSp, *stack_location as i32);
-                *stack_location += 8;
+                *stack_location += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -1794,7 +1795,7 @@ impl Machine for MachineARM64 {
             || {
                 Location::Memory(
                     GPR::X29,
-                    (16 * 2 + (idx - ARM64_RETURN_VALUE_REGISTERS.len()) * 8) as i32,
+                    (16 * 2 + (idx - ARM64_RETURN_VALUE_REGISTERS.len()) * REG_BYTES) as i32,
                 )
             },
             |reg| Location::GPR(*reg),
@@ -2102,7 +2103,7 @@ impl Machine for MachineARM64 {
         };
         self.assembler.emit_label(label)?;
         self.assembler
-            .emit_stria(Size::S64, Location::GPR(GPR::XzrSp), dest, 8)?;
+            .emit_stria(Size::S64, Location::GPR(GPR::XzrSp), dest, REG_BYTES as u32)?;
         self.assembler
             .emit_sub(Size::S64, cnt, Location::Imm8(1), cnt)?;
         self.assembler.emit_cbnz_label(Size::S64, cnt, label)?;
@@ -2115,7 +2116,7 @@ impl Machine for MachineARM64 {
     fn restore_saved_area(&mut self, saved_area_offset: i32) -> Result<(), CompileError> {
         let real_delta = if saved_area_offset & 15 != 0 {
             self.pushed = true;
-            saved_area_offset + 8
+            saved_area_offset + REG_BYTES as i32
         } else {
             self.pushed = false;
             saved_area_offset
@@ -7934,7 +7935,10 @@ impl Machine for MachineARM64 {
                     ));
                     instructions.push((
                         instruction_offset,
-                        CallFrameInstruction::Offset(reg2.dwarf_index(), -(up_to_sp as i32) + 8),
+                        CallFrameInstruction::Offset(
+                            reg2.dwarf_index(),
+                            -(up_to_sp as i32) + REG_BYTES as i32,
+                        ),
                     ));
                     instructions.push((
                         instruction_offset,

@@ -90,8 +90,13 @@ impl CraneliftCompiler {
         let table_styles = &compile_info.table_styles;
         let module = &compile_info.module;
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation_state, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                module,
+                module_translation_state,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
 
         let signatures = module
@@ -402,6 +407,9 @@ impl Compiler for CraneliftCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()

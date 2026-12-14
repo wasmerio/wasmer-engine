@@ -1961,7 +1961,7 @@ impl Machine for MachineRiscv {
         for r in used_gprs.iter() {
             self.assembler.emit_push(Size::S64, Location::GPR(*r))?;
         }
-        Ok(used_gprs.len() * 8)
+        Ok(used_gprs.len() * REG_BYTES)
     }
 
     fn pop_used_gpr(&mut self, used_gprs: &[Self::GPR]) -> Result<(), CompileError> {
@@ -2001,14 +2001,14 @@ impl Machine for MachineRiscv {
     }
 
     fn push_used_simd(&mut self, used_neons: &[Self::SIMD]) -> Result<usize, CompileError> {
-        let stack_adjust = (used_neons.len() * 8) as u32;
+        let stack_adjust = (used_neons.len() * REG_BYTES) as u32;
         self.extend_stack(stack_adjust)?;
 
         for (i, r) in used_neons.iter().enumerate() {
             self.assembler.emit_sd(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::Sp, (i * 8) as i32),
+                Location::Memory(GPR::Sp, (i * REG_BYTES) as i32),
             )?;
         }
         Ok(stack_adjust as usize)
@@ -2020,10 +2020,10 @@ impl Machine for MachineRiscv {
                 Size::S64,
                 false,
                 Location::SIMD(*r),
-                Location::Memory(GPR::Sp, (i * 8) as i32),
+                Location::Memory(GPR::Sp, (i * REG_BYTES) as i32),
             )?;
         }
-        let stack_adjust = (used_neons.len() * 8) as u32;
+        let stack_adjust = (used_neons.len() * REG_BYTES) as u32;
         self.assembler.emit_add(
             Size::S64,
             Location::GPR(GPR::Sp),
@@ -2160,7 +2160,8 @@ impl Machine for MachineRiscv {
             || {
                 Location::Memory(
                     GPR::Fp,
-                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * REG_BYTES + callee_saved_regs_size)
+                        as i32),
                 )
             },
             |&reg| Location::GPR(reg),
@@ -2200,7 +2201,7 @@ impl Machine for MachineRiscv {
             Location::GPR(*reg)
         } else {
             let loc = Location::Memory(GPR::Sp, *stack_args as i32);
-            *stack_args += 8;
+            *stack_args += REG_BYTES;
             loc
         }
     }
@@ -2213,13 +2214,13 @@ impl Machine for MachineRiscv {
         stack_args: &mut usize,
         _calling_convention: CallingConvention,
     ) -> Location {
-        let return_values_memory_size =
-            8 * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len()) as i32;
+        let return_values_memory_size = REG_BYTES as i32
+            * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len()) as i32;
         Self::PARAM_GPRS.get(idx).map_or_else(
             || {
                 let loc =
                     Location::Memory(GPR::Fp, 16 + return_values_memory_size + *stack_args as i32);
-                *stack_args += 8;
+                *stack_args += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -2243,10 +2244,10 @@ impl Machine for MachineRiscv {
                     Some(RiscvRegister::FPR(reg)) => Location::SIMD(reg),
                     None => {
                         let offset = *stack_offset;
-                        *stack_offset += 8;
+                        *stack_offset += REG_BYTES;
                         if incoming {
-                            let return_area =
-                                8 * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len());
+                            let return_area = REG_BYTES
+                                * return_slots.saturating_sub(RISCV_RETURN_VALUE_REGISTERS.len());
                             Location::Memory(GPR::Fp, (16 + return_area + offset) as i32)
                         } else {
                             Location::Memory(GPR::Sp, offset as i32)
@@ -2295,7 +2296,7 @@ impl Machine for MachineRiscv {
         RISCV_RETURN_VALUE_REGISTERS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::Sp, *stack_location as i32);
-                *stack_location += 8;
+                *stack_location += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -2310,7 +2311,7 @@ impl Machine for MachineRiscv {
             || {
                 Location::Memory(
                     GPR::Fp,
-                    (16 + (idx - RISCV_RETURN_VALUE_REGISTERS.len()) * 8) as i32,
+                    (16 + (idx - RISCV_RETURN_VALUE_REGISTERS.len()) * REG_BYTES) as i32,
                 )
             },
             |reg| Location::GPR(*reg),
@@ -2484,7 +2485,7 @@ impl Machine for MachineRiscv {
         self.assembler.emit_add(
             Size::S64,
             Location::GPR(dest),
-            Location::Imm64(8),
+            Location::Imm64(REG_BYTES as u64),
             Location::GPR(dest),
         )?;
         let jmp_tmp = self.acquire_temp_gpr()?;
@@ -2536,7 +2537,7 @@ impl Machine for MachineRiscv {
         self.assembler.emit_sd(
             Size::S64,
             Location::GPR(GPR::X1), // return address register
-            Location::Memory(GPR::Sp, 8),
+            Location::Memory(GPR::Sp, REG_BYTES as i32),
         )?;
         self.assembler.emit_sd(
             Size::S64,
@@ -2545,7 +2546,7 @@ impl Machine for MachineRiscv {
         )?;
         self.emit_unwind_op(UnwindOps::SaveRegister {
             reg: UnwindRegister::GPR(GPR::X1),
-            bp_neg_offset: 8,
+            bp_neg_offset: REG_BYTES as i32,
         });
         self.emit_unwind_op(UnwindOps::SaveRegister {
             reg: UnwindRegister::GPR(GPR::Fp),
@@ -2565,7 +2566,7 @@ impl Machine for MachineRiscv {
             Size::S64,
             false,
             Location::GPR(GPR::X1), // return address register
-            Location::Memory(GPR::Sp, 8),
+            Location::Memory(GPR::Sp, REG_BYTES as i32),
         )?;
         self.assembler.emit_ld(
             Size::S64,
