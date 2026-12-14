@@ -7,7 +7,7 @@ use std::{
     any::Any, cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull,
     sync::Arc,
 };
-use wasmer_types::StoreId;
+use wasmer_types::{RawValue, StoreId};
 
 /// Trait to represent an object managed by a context. This is implemented on
 /// the VM types managed by the context.
@@ -178,7 +178,7 @@ impl StoreObjects {
     /// Return an vector of all globals and converted to u128
     pub fn as_u128_globals(&self) -> Vec<u128> {
         self.iter_globals()
-            .map(|v| unsafe { v.vmglobal().as_ref().val.u128 })
+            .map(|v| unsafe { v.vmglobal().as_ref().val.u128() })
             .collect()
     }
 
@@ -188,7 +188,7 @@ impl StoreObjects {
     pub fn set_global_unchecked(&self, idx: usize, val: u128) {
         assert!(idx < self.globals.len());
         unsafe {
-            self.globals[idx].vmglobal().as_mut().val.u128 = val;
+            self.globals[idx].vmglobal().as_mut().val = RawValue::from(val);
         }
     }
 }

@@ -32,9 +32,9 @@ fn raw_numbers(params: &[(Type, RawValue)]) -> Option<numeric::Numbers> {
     }
     for (number, (ty, raw)) in numbers.iter_mut().zip(params) {
         *number = match ty {
-            Type::I32 => unsafe { raw.i32 as f64 },
-            Type::F32 => unsafe { raw.f32 as f64 },
-            Type::F64 => unsafe { raw.f64 },
+            Type::I32 => raw.i32() as f64,
+            Type::F32 => raw.f32() as f64,
+            Type::F64 => raw.f64(),
             _ => return None,
         };
     }
@@ -54,9 +54,9 @@ fn numeric_result(results: &[Type]) -> Option<Option<Type>> {
 /// The number the engine returned for a result of type `ty`, as a raw value.
 fn number_to_raw(ty: Type, number: f64) -> RawValue {
     match ty {
-        Type::I32 => RawValue { i32: number as i32 },
-        Type::F32 => RawValue { f32: number as f32 },
-        _ => RawValue { f64: number },
+        Type::I32 => RawValue::from(number as i32),
+        Type::F32 => RawValue::from(number as f32),
+        _ => RawValue::from(number),
     }
 }
 
