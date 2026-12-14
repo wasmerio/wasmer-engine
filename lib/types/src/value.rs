@@ -3,22 +3,25 @@ use core::{fmt, marker::PhantomData, mem::MaybeUninit};
 /// Raw representation of a WebAssembly value.
 ///
 /// In most cases you will want to use the type-safe `Value` wrapper instead.
-#[allow(missing_docs)]
+///
+/// The fields are private so that a `RawValue` can only be constructed via
+/// the provided constructors, which always initialize all 16 bytes. This
+/// makes reading any of the fields (and comparing whole values) sound.
 #[repr(C)]
 #[derive(Copy, Clone)]
 pub union RawValue {
-    pub i32: i32,
-    pub i64: i64,
-    pub u32: u32,
-    pub u64: u64,
-    pub f32: f32,
-    pub f64: f64,
-    pub i128: i128,
-    pub u128: u128,
-    pub funcref: usize,
-    pub externref: usize,
-    pub exnref: u32,
-    pub bytes: [u8; 16],
+    i32: i32,
+    i64: i64,
+    u32: u32,
+    u64: u64,
+    f32: f32,
+    f64: f64,
+    i128: i128,
+    u128: u128,
+    funcref: usize,
+    externref: usize,
+    exnref: u32,
+    bytes: [u8; 16],
 }
 
 impl RawValue {
@@ -28,29 +31,79 @@ impl RawValue {
         f(&mut raw);
         raw
     }
-}
 
-impl From<i32> for RawValue {
-    fn from(value: i32) -> Self {
-        Self::with_zeroed_bytes(|raw| raw.i32 = value)
+    /// Creates a `RawValue` holding a `funcref` pointer.
+    #[inline]
+    pub fn from_funcref(value: usize) -> Self {
+        Self::with_zeroed_bytes(|raw| raw.funcref = value)
+    }
+
+    /// Creates a `RawValue` holding an `externref` handle.
+    #[inline]
+    pub fn from_externref(value: usize) -> Self {
+        Self::with_zeroed_bytes(|raw| raw.externref = value)
+    }
+
+    /// Creates a `RawValue` holding an `exnref` handle.
+    #[inline]
+    pub fn from_exnref(value: u32) -> Self {
+        Self::with_zeroed_bytes(|raw| raw.exnref = value)
     }
 }
 
-impl From<i64> for RawValue {
-    fn from(value: i64) -> Self {
-        Self::with_zeroed_bytes(|raw| raw.i64 = value)
-    }
+macro_rules! raw_value_conversions {
+    ($($t:ty => $f:ident),* $(,)?) => ($(
+        impl From<$t> for RawValue {
+            #[inline]
+            fn from(value: $t) -> Self {
+                Self::with_zeroed_bytes(|raw| raw.$f = value)
+            }
+        }
+
+        impl RawValue {
+            #[doc = concat!("Returns the value interpreted as `", stringify!($t), "`.")]
+            #[inline]
+            pub fn $f(&self) -> $t {
+                // SAFETY: all constructors initialize every byte and any bit
+                // pattern is valid for this type.
+                unsafe { self.$f }
+            }
+        }
+    )*)
 }
 
-impl From<f32> for RawValue {
-    fn from(value: f32) -> Self {
-        Self::with_zeroed_bytes(|raw| raw.f32 = value)
-    }
+raw_value_conversions! {
+    i32 => i32,
+    i64 => i64,
+    u32 => u32,
+    u64 => u64,
+    f32 => f32,
+    f64 => f64,
+    i128 => i128,
+    u128 => u128,
+    [u8; 16] => bytes,
 }
 
-impl From<f64> for RawValue {
-    fn from(value: f64) -> Self {
-        Self::with_zeroed_bytes(|raw| raw.f64 = value)
+impl RawValue {
+    /// Returns the value interpreted as a `funcref` pointer.
+    #[inline]
+    pub fn funcref(&self) -> usize {
+        // SAFETY: all constructors initialize every byte.
+        unsafe { self.funcref }
+    }
+
+    /// Returns the value interpreted as an `externref` handle.
+    #[inline]
+    pub fn externref(&self) -> usize {
+        // SAFETY: all constructors initialize every byte.
+        unsafe { self.externref }
+    }
+
+    /// Returns the value interpreted as an `exnref` handle.
+    #[inline]
+    pub fn exnref(&self) -> u32 {
+        // SAFETY: all constructors initialize every byte.
+        unsafe { self.exnref }
     }
 }
 
@@ -63,7 +116,7 @@ impl Default for RawValue {
 impl fmt::Debug for RawValue {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("RawValue")
-            .field("bytes", unsafe { &self.bytes })
+            .field("bytes", &self.bytes())
             .finish()
     }
 }
@@ -72,7 +125,7 @@ macro_rules! partial_eq {
     ($($t:ty => $f:tt),*) => ($(
         impl PartialEq<$t> for RawValue {
             fn eq(&self, o: &$t) -> bool {
-                unsafe { self.$f == *o }
+                self.$f() == *o
             }
         }
     )*)
@@ -91,7 +144,7 @@ partial_eq! {
 
 impl PartialEq for RawValue {
     fn eq(&self, o: &Self) -> bool {
-        unsafe { self.u128 == o.u128 }
+        self.u128() == o.u128()
     }
 }
 
