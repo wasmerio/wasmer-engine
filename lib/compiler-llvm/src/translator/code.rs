@@ -234,7 +234,12 @@ impl FuncTranslator {
 
             let fallback_source_file = wasm_module.name();
             let (source_file, source_directory) = source_location
-                .map(|location| (location.file.as_str(), location.directory.as_str()))
+                .map(|location| {
+                    (
+                        self.source_map.file(location.file),
+                        self.source_map.directory(location.directory),
+                    )
+                })
                 .unwrap_or((&fallback_source_file, "."));
             let (dibuilder, compile_unit) = module.create_debug_info_builder(
                 true,
@@ -506,7 +511,10 @@ impl FuncTranslator {
             if let Some((dibuilder, subprogram)) = debug_info.as_ref() {
                 let (line, column, scope) =
                     if let Some(location) = self.source_map.get(u64::from(original_pos)) {
-                        let file = dibuilder.create_file(&location.file, &location.directory);
+                        let file = dibuilder.create_file(
+                            self.source_map.file(location.file),
+                            self.source_map.directory(location.directory),
+                        );
                         // TODO: try caching the lexical scopes (might be a space saver)
                         let block = dibuilder.create_lexical_block(
                             subprogram.as_debug_info_scope(),

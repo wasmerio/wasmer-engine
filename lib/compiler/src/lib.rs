@@ -55,7 +55,7 @@ pub mod elf;
 #[cfg(feature = "compiler")]
 mod source_map;
 #[cfg(feature = "compiler")]
-pub use source_map::{SourceLocation, WasmSourceMap};
+pub use source_map::{DirectoryId, FileId, SourceLocation, WasmSourceMap};
 
 mod constants;
 pub use crate::constants::*;

@@ -4665,6 +4665,7 @@ dependencies = [
  "enum-iterator",
  "enumset",
  "gimli 0.34.0",
+ "indexmap",
  "itertools 0.15.0",
  "leb128",
  "libc",

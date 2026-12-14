@@ -82,6 +82,7 @@ impl SinglepassCompiler {
         let source_map = Arc::new(
             WasmSourceMap::for_debug_info_level(
                 self.config.debug_info_level,
+                pool,
                 module,
                 module_translation,
                 &function_body_inputs,
