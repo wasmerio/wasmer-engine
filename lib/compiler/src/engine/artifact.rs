@@ -823,6 +823,13 @@ impl Artifact {
                 )));
             }
 
+            // Checked before the store keeps anything of this module.
+            if let Some(module) = self.artifact.compile_info.module.compiler {
+                context
+                    .use_compiler(module)
+                    .map_err(|store| InstantiationError::DifferentCompilers { store, module })?;
+            }
+
             self.preinstantiate()?;
 
             // Allocate the poll page before creating store objects backed by VMContext.

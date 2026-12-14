@@ -375,7 +375,8 @@ fn trap_start_function_import(config: crate::Config) -> Result<()> {
         InstantiationError::Link(_)
         | InstantiationError::DifferentStores
         | InstantiationError::DifferentArchOS
-        | InstantiationError::CpuFeature(_) => {
+        | InstantiationError::CpuFeature(_)
+        | InstantiationError::DifferentCompilers { .. } => {
             panic!("It should be a start error")
         }
         InstantiationError::Start(err) => {

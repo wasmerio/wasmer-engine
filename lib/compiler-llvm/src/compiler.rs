@@ -45,8 +45,8 @@ impl LLVMCompiler {
 }
 
 impl Compiler for LLVMCompiler {
-    fn name(&self) -> &str {
-        "llvm"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::LLVM
     }
 
     fn get_perfmap_enabled(&self) -> bool {
