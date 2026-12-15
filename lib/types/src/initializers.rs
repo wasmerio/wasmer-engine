@@ -45,6 +45,10 @@ pub struct DataInitializerLocation {
 pub trait DataInitializerLocationLike {
     fn memory_index(&self) -> MemoryIndex;
     fn offset_expr(&self) -> InitExpr;
+    /// Read a single i32.const without allocating an expression or evaluation stack.
+    fn constant_offset(&self) -> Option<i32> {
+        None
+    }
 }
 
 impl DataInitializerLocationLike for &DataInitializerLocation {
@@ -55,6 +59,13 @@ impl DataInitializerLocationLike for &DataInitializerLocation {
     fn offset_expr(&self) -> InitExpr {
         self.offset_expr.clone()
     }
+
+    fn constant_offset(&self) -> Option<i32> {
+        match self.offset_expr.ops() {
+            [crate::InitExprOp::I32Const(value)] => Some(*value),
+            _ => None,
+        }
+    }
 }
 
 impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
@@ -64,6 +75,13 @@ impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
 
     fn offset_expr(&self) -> InitExpr {
         rkyv::deserialize::<_, rkyv::rancor::Error>(&self.offset_expr).unwrap()
+    }
+
+    fn constant_offset(&self) -> Option<i32> {
+        match self.offset_expr.ops.get() {
+            [crate::types::ArchivedInitExprOp::I32Const(value)] => Some(value.to_native()),
+            _ => None,
+        }
     }
 }
 
@@ -107,6 +125,18 @@ impl OwnedDataInitializer {
             location: borrowed.location.clone(),
             data: borrowed.data.into(),
         }
+    }
+}
+
+impl<'a> DataInitializerLike<'a> for &'a DataInitializer<'_> {
+    type Location = &'a DataInitializerLocation;
+
+    fn location(&self) -> Self::Location {
+        &self.location
+    }
+
+    fn data(&self) -> &'a [u8] {
+        self.data
     }
 }
 

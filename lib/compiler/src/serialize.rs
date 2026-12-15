@@ -1,5 +1,6 @@
 //! Serialization of compilation metadata embedded in native artifacts.
 
+use crate::types::initializers::{DataInitializers, MappedModule};
 use crate::types::module::{ArchivedCompileModuleInfo, CompileModuleInfo};
 use bytes::Bytes;
 use std::sync::Arc;
@@ -32,12 +33,37 @@ impl CompileModuleInfo {
 
     /// Validate the metadata before sharing any of its payloads with the module.
     pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
-        let archived = Self::archive_from_slice_checked(&bytes)?;
-        let mut pool = wasmer_types::MetadataPool::new(bytes.clone());
-        let info =
-            rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(archived, &mut pool)
-                .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
-        Ok(info.with_segment_count())
+        use rkyv::{
+            Deserialize,
+            rancor::{Error, Strategy},
+        };
+        // Validate once, binding all relative pointers to the immutable mapping.
+        let mapping = Arc::new(MappedModule::try_new(bytes, |owner| {
+            Self::archive_from_slice_checked(owner)
+        })?);
+        let archived = mapping.borrow_dependent();
+        let mut pool = wasmer_types::MetadataPool::new(mapping.borrow_owner().clone());
+        let de = Strategy::<_, Error>::wrap(&mut pool);
+        // Decode all other fields with a single pool, as in the derived deserializer.
+        let mut decode = || -> Result<Self, Error> {
+            Ok(Self {
+                features: archived.features.deserialize(de)?,
+                module: archived.module.deserialize(de)?,
+                memory_styles: archived.memory_styles.deserialize(de)?,
+                table_styles: archived.table_styles.deserialize(de)?,
+                function_max_stack_usage: archived.function_max_stack_usage.deserialize(de)?,
+                data_initializers: if archived.data_initializers.is_empty() {
+                    DataInitializers::default()
+                } else {
+                    DataInitializers::from_mapping(mapping.clone())
+                },
+                cpu_features: archived.cpu_features.deserialize(de)?,
+                host_interrupts: archived.host_interrupts.deserialize(de)?,
+            })
+        };
+        decode()
+            .map(Self::with_segment_count)
+            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
     }
 
     /// Access archived compilation metadata without validation.
@@ -103,13 +129,15 @@ mod tests {
             memory_styles: Default::default(),
             table_styles: Default::default(),
             function_max_stack_usage: Default::default(),
-            data_initializers: Box::new([OwnedDataInitializer {
+            data_initializers: vec![OwnedDataInitializer {
                 location: DataInitializerLocation {
                     memory_index: MemoryIndex::new(0),
                     offset_expr: InitExpr::new([InitExprOp::I32Const(0)]),
                 },
                 data: b"active".as_slice().into(),
-            }]),
+            }]
+            .into_boxed_slice()
+            .into(),
             cpu_features: 0,
             host_interrupts: false,
         };
@@ -121,6 +149,15 @@ mod tests {
         assert_eq!(name, "long_function_name");
         assert!(range.contains(&name.as_ptr()));
         assert_eq!(mapped.module.num_active_data_segments, 1);
+        let segments = mapped.data_initializers.archived().unwrap();
+        assert!(range.contains(&segments.as_ptr().cast()));
+        assert!(range.contains(&segments[0].data.as_ptr()));
+        let mut edited = mapped.clone();
+        edited.data_initializers[0].data = b"changed".as_slice().into();
+        assert!(edited.data_initializers.archived().is_none());
+        let round_trip = CompileModuleInfo::deserialize(&edited.serialize().unwrap()).unwrap();
+        assert_eq!(round_trip.data_initializers[0].data.as_ref(), b"changed");
+        assert_eq!(segments[0].data.get(), b"active");
         assert!(range.contains(&mapped.data_initializers[0].data.as_ptr()));
         assert!(range.contains(&mapped.module.custom_sections_data[custom].as_ptr()));
         assert!(range.contains(&mapped.module.passive_data[&passive].as_ptr()));

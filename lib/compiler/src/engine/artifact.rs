@@ -35,9 +35,8 @@ use shared_buffer::OwnedBuffer;
 use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
-    CompileError, DataInitializer, DataInitializerLike, DeserializeError, FunctionIndex,
-    LocalFunctionIndex, MemoryIndex, ModuleInfo, SerializeError, SignatureIndex, TableIndex,
-    TrapCode, TrapInformation,
+    CompileError, DeserializeError, FunctionIndex, LocalFunctionIndex, MemoryIndex, ModuleInfo,
+    SerializeError, SignatureIndex, TableIndex, TrapCode, TrapInformation,
     entity::{BoxedSlice, EntityRef, PrimaryMap},
     target::{CpuFeature, Target},
 };
@@ -948,16 +947,12 @@ impl Artifact {
         handle: &mut VMInstance,
     ) -> Result<(), InstantiationError> {
         unsafe {
-            let data_initializers = self
-                .data_initializers()
-                .map(|init| DataInitializer {
-                    location: init.location().clone(),
-                    data: init.data(),
-                })
-                .collect::<Vec<_>>();
-            handle
-                .finish_instantiation(config, trap_handler, &data_initializers)
-                .map_err(InstantiationError::Start)
+            let data = &self.artifact.compile_info.data_initializers;
+            match data.archived() {
+                Some(segments) => handle.finish_instantiation(config, trap_handler, segments),
+                None => handle.finish_instantiation(config, trap_handler, data.iter()),
+            }
+            .map_err(InstantiationError::Start)
         }
     }
 }

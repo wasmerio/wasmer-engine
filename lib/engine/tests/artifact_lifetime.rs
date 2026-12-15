@@ -374,3 +374,59 @@ fn file_backed_trap_keeps_names_and_indices_after_module_drop()
     assert_eq!(trace[1].function_name(), Some("caller"));
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn active_segments_use_each_instances_globals_in_order() -> Result<(), Box<dyn std::error::Error>> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let file = tempfile::NamedTempFile::new()?;
+    let original = Module::new(
+        &engine,
+        r#"(module
+            (import "env" "offset" (global $offset i32))
+            (memory (export "memory") 1)
+            (data (i32.const 0) "abcd")
+            (data (global.get $offset) "XY")
+            (data (i32.const 2) "!")
+            (data (i32.const 65536) ""))"#,
+    )?;
+    let bytes = original.serialize()?;
+    std::fs::write(file.path(), &bytes)?;
+    // SAFETY: both sources contain our own artifact and stay unchanged.
+    let from_bytes = unsafe { Module::deserialize(&engine, bytes) }?;
+    let from_file = unsafe { Module::deserialize_from_file(&engine, file.path()) }?;
+    for module in [original, from_bytes, from_file] {
+        assert_eq!(module.info().num_active_data_segments, 4);
+        for (offset, expected) in [
+            (1, Some(b"aX!d")),
+            (0, Some(b"XY!d")),
+            (65535, None),
+            (-1, None),
+        ] {
+            let mut store = Store::new(engine.clone());
+            let global = Global::new(&mut store, Value::I32(offset))?;
+            let result = Instance::new(
+                &mut store,
+                &module,
+                &imports! { "env" => { "offset" => global } },
+            );
+            let Some(expected) = expected else {
+                let Err(InstantiationError::Start(error)) = result else {
+                    panic!("expected a bounds trap for offset {offset}");
+                };
+                assert_eq!(error.to_trap(), Some(TrapCode::HeapAccessOutOfBounds));
+                continue;
+            };
+            let instance = result?;
+            let mut actual = [0; 4];
+            instance
+                .exports
+                .get_memory("memory")?
+                .view(&store)
+                .read(0, &mut actual)?;
+            assert_eq!(&actual, expected);
+        }
+    }
+    Ok(())
+}

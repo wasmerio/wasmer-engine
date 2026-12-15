@@ -38,10 +38,10 @@ use std::slice;
 use std::sync::Arc;
 use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::ReservedValue};
 use wasmer_types::{
-    DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
-    InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
-    MemoryError, MemoryIndex, MetadataBytes, ModuleInfo, Pages, RawValue, SignatureIndex,
-    TableIndex, TagIndex, VMOffset, VMOffsets,
+    DataIndex, DataInitializer, DataInitializerLike, DataInitializerLocationLike, ElemIndex,
+    ExportIndex, FunctionIndex, GlobalIndex, GlobalInit, InitExpr, InitExprOp, LocalFunctionIndex,
+    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, MemoryError, MemoryIndex, MetadataBytes,
+    ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex, VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -1273,11 +1273,11 @@ impl VMInstance {
     /// # Safety
     ///
     /// Only safe to call immediately after instantiation.
-    pub unsafe fn finish_instantiation(
+    pub unsafe fn finish_instantiation<'a>(
         &mut self,
         config: &VMConfig,
         trap_handler: Option<*const TrapHandlerFn<'static>>,
-        data_initializers: &[DataInitializer<'_>],
+        data_initializers: impl IntoIterator<Item = impl DataInitializerLike<'a>>,
     ) -> Result<(), Trap> {
         let instance = self.instance_mut();
 
@@ -1648,18 +1648,22 @@ fn initialize_passive_elements(instance: &Instance) {
     ));
 }
 
-/// Initialize the table memory from the provided initializers.
-fn initialize_memories(
+/// Apply active segments in module order, borrowing their data until copied.
+fn initialize_memories<'a>(
     instance: &mut Instance,
-    data_initializers: &[DataInitializer<'_>],
+    data_initializers: impl IntoIterator<Item = impl DataInitializerLike<'a>>,
 ) -> Result<(), Trap> {
     for init in data_initializers {
-        let memory = instance.get_vmmemory(init.location.memory_index);
-
-        let EvaluatedInitExpr::I32(start) = eval_init_expr(&init.location.offset_expr, instance)
-        else {
-            panic!("unexpected expression type, expected i32");
-        };
+        let location = init.location();
+        let memory = instance.get_vmmemory(location.memory_index());
+        let data = init.data();
+        let start = location.constant_offset().unwrap_or_else(|| {
+            let EvaluatedInitExpr::I32(start) = eval_init_expr(&location.offset_expr(), instance)
+            else {
+                panic!("unexpected expression type, expected i32");
+            };
+            start
+        });
         if start < 0 {
             return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
         }
@@ -1667,12 +1671,12 @@ fn initialize_memories(
         unsafe {
             let current_length = VMMemoryDefinition::load_current_length(memory.vmmemory());
             if start
-                .checked_add(init.data.len())
+                .checked_add(data.len())
                 .is_none_or(|end| end > current_length)
             {
                 return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
             }
-            memory.initialize_with_data(start, init.data)?;
+            memory.initialize_with_data(start, data)?;
         }
     }
 

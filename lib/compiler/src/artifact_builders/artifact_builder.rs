@@ -103,7 +103,8 @@ impl ArtifactBuild {
                 .iter()
                 .map(OwnedDataInitializer::new)
                 .collect::<Vec<_>>()
-                .into_boxed_slice(),
+                .into_boxed_slice()
+                .into(),
             cpu_features: cpu_features.as_u64(),
             host_interrupts: compiler.host_interrupts_enabled(),
         };
