@@ -8,6 +8,7 @@ use crate::indexes::{FunctionIndex, MemoryIndex, TableIndex};
 use crate::types::InitExpr;
 use std::boxed::Box;
 
+use bytes::Bytes;
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 #[cfg(feature = "enable-serde")]
 use serde::{Deserialize, Serialize};
@@ -98,7 +99,6 @@ pub struct DataInitializer<'data> {
 
 /// A data initializer that owns a handle to its bytes.
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Debug, Clone, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct OwnedDataInitializer {
@@ -106,7 +106,32 @@ pub struct OwnedDataInitializer {
     pub location: DataInitializerLocation,
 
     /// Immutable data, possibly backed by the original artifact mapping.
-    pub data: crate::MetadataBytes,
+    #[cfg_attr(feature = "enable-serde", serde(with = "serde_data"))]
+    #[rkyv(with = crate::metadata::AsBox)]
+    pub data: Bytes,
+}
+
+#[cfg(feature = "enable-serde")]
+mod serde_data {
+    use bytes::Bytes;
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    pub fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
+        data.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Bytes, D::Error> {
+        Vec::<u8>::deserialize(de).map(Bytes::from)
+    }
+}
+
+#[cfg(feature = "artifact-size")]
+impl loupe::MemoryUsage for OwnedDataInitializer {
+    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
+        std::mem::size_of_val(self)
+            + self.data.len()
+            + (self.location.size_of_val(tracker) - std::mem::size_of_val(&self.location))
+    }
 }
 
 /// Any struct that acts like a `DataInitializer`.
@@ -123,7 +148,7 @@ impl OwnedDataInitializer {
     pub fn new(borrowed: &DataInitializer<'_>) -> Self {
         Self {
             location: borrowed.location.clone(),
-            data: borrowed.data.into(),
+            data: Bytes::copy_from_slice(borrowed.data),
         }
     }
 }

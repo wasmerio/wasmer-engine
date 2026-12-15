@@ -6,7 +6,7 @@ use std::{
     ops::{Deref, DerefMut},
     sync::{Arc, OnceLock},
 };
-use wasmer_types::{ArchivedOwnedDataInitializer, MetadataPool, OwnedDataInitializer};
+use wasmer_types::{ArchivedOwnedDataInitializer, MappedDeserializer, OwnedDataInitializer};
 
 type Owned = Box<[OwnedDataInitializer]>;
 type ArchiveRef<'a> = &'a ArchivedCompileModuleInfo;
@@ -75,10 +75,10 @@ impl Deref for DataInitializers {
             let Some(mapped) = &self.mapped else {
                 return Box::default();
             };
-            let mut pool = MetadataPool::new(mapped.borrow_owner().clone());
+            let mut deserializer = MappedDeserializer::new(mapped.borrow_owner().clone());
             rkyv::api::deserialize_using::<Owned, _, rkyv::rancor::Error>(
                 &mapped.borrow_dependent().data_initializers,
-                &mut pool,
+                &mut deserializer,
             )
             .expect("validated data initializers")
         })

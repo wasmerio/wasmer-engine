@@ -40,8 +40,8 @@ use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::Res
 use wasmer_types::{
     DataIndex, DataInitializer, DataInitializerLike, DataInitializerLocationLike, ElemIndex,
     ExportIndex, FunctionIndex, GlobalIndex, GlobalInit, InitExpr, InitExprOp, LocalFunctionIndex,
-    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, MemoryError, MemoryIndex, MetadataBytes,
-    ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex, VMOffset, VMOffsets,
+    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, MemoryError, MemoryIndex, ModuleInfo,
+    Pages, RawValue, SignatureIndex, TableIndex, TagIndex, VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -92,7 +92,7 @@ pub(crate) struct Instance {
     /// `data.drop` replaces an entry's value with `None` to mark the segment
     /// unusable for subsequent `memory.init` on this instance, without
     /// affecting the shared module bytes or any other instance.
-    passive_data: RefCell<HashMap<DataIndex, Option<MetadataBytes>>>,
+    passive_data: RefCell<HashMap<DataIndex, Option<bytes::Bytes>>>,
 
     /// Mapping of function indices to their func ref backing data. `VMFuncRef`s
     /// will point to elements here for functions defined by this instance.

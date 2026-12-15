@@ -4924,6 +4924,7 @@ name = "wasmer-vm"
 version = "8.0.0-alpha.4"
 dependencies = [
  "backtrace",
+ "bytes",
  "bytesize",
  "corosensei",
  "crossbeam-queue",

@@ -10,10 +10,11 @@ use crate::{
     CustomSectionIndex, DataIndex, ElemIndex, ExportIndex, ExportType, ExternType, FunctionIndex,
     FunctionNames, FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType,
     LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
-    MemoryIndex, MemoryType, MetadataBytes, ModuleHash, SignatureIndex, TableIndex,
-    TableInitializer, TableType, TagIndex, TagType, WasmError, WasmResult,
+    MemoryIndex, MemoryType, ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType,
+    TagIndex, TagType, WasmError, WasmResult,
 };
 
+use bytes::Bytes;
 use indexmap::IndexMap;
 use itertools::Itertools;
 use rkyv::rancor::{Fallible, Source, Trace};
@@ -139,6 +140,47 @@ mod serde_imports {
     }
 }
 
+// Preserve the sequence encoding of the original Arc<[u8]> and Box<[u8]>.
+// Bytes' own Serde implementation uses the distinct byte-buffer encoding.
+#[cfg(feature = "enable-serde")]
+mod serde_passive_data {
+    use super::{BTreeMap, Bytes, DataIndex};
+    use serde::{Deserialize, Deserializer, Serializer};
+
+    type Segments = BTreeMap<DataIndex, Bytes>;
+
+    pub fn serialize<S: Serializer>(data: &Segments, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_map(data.iter().map(|(key, bytes)| (key, bytes.as_ref())))
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Segments, D::Error> {
+        let data = BTreeMap::<DataIndex, Vec<u8>>::deserialize(de)?;
+        Ok(data
+            .into_iter()
+            .map(|(key, bytes)| (key, bytes.into()))
+            .collect())
+    }
+}
+
+#[cfg(feature = "enable-serde")]
+mod serde_custom_sections {
+    use super::{Bytes, CustomSectionIndex, PrimaryMap};
+    use serde::{Deserialize, Deserializer, Serialize, Serializer};
+
+    type Sections = PrimaryMap<CustomSectionIndex, Bytes>;
+
+    pub fn serialize<S: Serializer>(data: &Sections, serializer: S) -> Result<S::Ok, S::Error> {
+        let sections: PrimaryMap<CustomSectionIndex, &[u8]> =
+            data.values().map(Bytes::as_ref).collect();
+        sections.serialize(serializer)
+    }
+
+    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Sections, D::Error> {
+        let data = PrimaryMap::<CustomSectionIndex, Vec<u8>>::deserialize(de)?;
+        Ok(data.elems.into_iter().map(Bytes::from).collect())
+    }
+}
+
 /// A translated WebAssembly module, excluding the function bodies and
 /// memory initializers.
 ///
@@ -147,7 +189,6 @@ mod serde_imports {
 /// to make sure we don't break compatibility between versions.
 #[derive(Debug, Clone, Default)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct ModuleInfo {
     /// A unique identifier (within this process) for this module.
     ///
@@ -187,7 +228,8 @@ pub struct ModuleInfo {
     /// WebAssembly passive data segments.
     ///
     /// Instances share immutable bytes and track `data.drop` independently.
-    pub passive_data: BTreeMap<DataIndex, MetadataBytes>,
+    #[cfg_attr(feature = "enable-serde", serde(with = "serde_passive_data"))]
+    pub passive_data: BTreeMap<DataIndex, Bytes>,
 
     /// WebAssembly global initializers: one for every global the module
     /// defines. A backend whose host compiles the module leaves this empty
@@ -231,7 +273,8 @@ pub struct ModuleInfo {
     pub custom_sections: IndexMap<String, CustomSectionIndex>,
 
     /// Custom section bytes, shared with the artifact mapping on file loads.
-    pub custom_sections_data: PrimaryMap<CustomSectionIndex, MetadataBytes>,
+    #[cfg_attr(feature = "enable-serde", serde(with = "serde_custom_sections"))]
+    pub custom_sections_data: PrimaryMap<CustomSectionIndex, Bytes>,
 
     /// Number of imported functions in the module.
     pub num_imported_functions: usize,
@@ -255,6 +298,44 @@ pub struct ModuleInfo {
     pub num_active_data_segments: usize,
 }
 
+// Bytes is external to both Wasmer and loupe. Count its payload directly
+// and delegate the remaining heap-backed fields to their usual implementations.
+#[cfg(feature = "artifact-size")]
+impl loupe::MemoryUsage for ModuleInfo {
+    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
+        use std::mem::{size_of, size_of_val};
+        let mut heap =
+            |field: &dyn loupe::MemoryUsage| field.size_of_val(tracker) - size_of_val(field);
+        size_of_val(self)
+            + heap(&self.hash)
+            + heap(&self.name)
+            + heap(&self.imports)
+            + heap(&self.exports)
+            + heap(&self.table_initializers)
+            + heap(&self.passive_elements)
+            + heap(&self.global_initializers)
+            + heap(&self.function_names)
+            + heap(&self.signatures)
+            + heap(&self.signature_hashes)
+            + heap(&self.functions)
+            + heap(&self.tables)
+            + heap(&self.memories)
+            + heap(&self.globals)
+            + heap(&self.tags)
+            + heap(&self.custom_sections)
+            + self
+                .custom_sections_data
+                .values()
+                .map(Bytes::len)
+                .sum::<usize>()
+            + self
+                .passive_data
+                .values()
+                .map(|data| size_of::<DataIndex>() + size_of::<Bytes>() + data.len())
+                .sum::<usize>()
+    }
+}
+
 /// Mirror version of ModuleInfo that can derive rkyv traits
 #[derive(Debug, RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
@@ -267,7 +348,7 @@ pub struct ArchivableModuleInfo {
     table_initializers: Vec<TableInitializer>,
     passive_elements: BTreeMap<ElemIndex, Box<[FunctionIndex]>>,
     #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
-    passive_data: BTreeMap<DataIndex, MetadataBytes>,
+    passive_data: BTreeMap<DataIndex, Bytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
     function_names: FunctionNames,
     signatures: PrimaryMap<SignatureIndex, FunctionType>,
@@ -281,7 +362,10 @@ pub struct ArchivableModuleInfo {
     globals: PrimaryMap<GlobalIndex, GlobalType>,
     tags: PrimaryMap<TagIndex, SignatureIndex>,
     custom_sections: IndexMap<String, CustomSectionIndex>,
-    custom_sections_data: PrimaryMap<CustomSectionIndex, MetadataBytes>,
+    // PrimaryMap archives its Vec and a zero-sized PhantomData. Map the
+    // elements of the underlying Vec without allocating another container.
+    #[rkyv(with = rkyv::with::Map<crate::metadata::AsBox>)]
+    custom_sections_data: Vec<Bytes>,
     num_imported_functions: usize,
     num_imported_tables: usize,
     num_imported_tags: usize,
@@ -313,7 +397,7 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
             globals: it.globals,
             tags: it.tags,
             custom_sections: it.custom_sections,
-            custom_sections_data: it.custom_sections_data,
+            custom_sections_data: it.custom_sections_data.elems,
             num_imported_functions: it.num_imported_functions,
             num_imported_tables: it.num_imported_tables,
             num_imported_tags: it.num_imported_tags,
@@ -348,7 +432,7 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
             globals: it.globals,
             tags: it.tags,
             custom_sections: it.custom_sections,
-            custom_sections_data: it.custom_sections_data,
+            custom_sections_data: it.custom_sections_data.into_iter().collect(),
             num_imported_functions: it.num_imported_functions,
             num_imported_tables: it.num_imported_tables,
             num_imported_tags: it.num_imported_tags,

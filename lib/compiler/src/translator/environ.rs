@@ -455,7 +455,10 @@ impl<'data> ModuleEnvironment<'data> {
         data_index: DataIndex,
         data: &'data [u8],
     ) -> WasmResult<()> {
-        let old = self.module.passive_data.insert(data_index, data.into());
+        let old = self
+            .module
+            .passive_data
+            .insert(data_index, bytes::Bytes::copy_from_slice(data));
         debug_assert!(
             old.is_none(),
             "a module can't have duplicate indices, this would be a wasmer-compiler bug"
@@ -495,7 +498,9 @@ impl<'data> ModuleEnvironment<'data> {
         self.module
             .custom_sections
             .insert(String::from(name), custom_section);
-        self.module.custom_sections_data.push(data.into());
+        self.module
+            .custom_sections_data
+            .push(bytes::Bytes::copy_from_slice(data));
         Ok(())
     }
 }

@@ -60,7 +60,8 @@ pub use crate::initializers::{
     OwnedDataInitializer, TableInitializer,
 };
 pub use crate::memory::{Memory32, Memory64, MemorySize};
-pub use crate::metadata::{MetadataBytes, MetadataPool};
+#[doc(hidden)]
+pub use crate::metadata::MappedDeserializer;
 pub use crate::module::{
     ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,
 };

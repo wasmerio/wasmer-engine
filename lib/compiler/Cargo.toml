@@ -79,7 +79,7 @@ static-artifact-create = ["translator", "compiler"]
 std = []
 core = []
 enable-serde = ["serde", "serde_bytes", "wasmer-types/enable-serde"]
-artifact-size = ["dep:loupe"]
+artifact-size = ["dep:loupe", "wasmer-vm/artifact-size"]
 # Signal-free trap-handler backend; see wasmer-vm's baremetal feature for details.
 baremetal = ["wasmer-vm/baremetal"]
 

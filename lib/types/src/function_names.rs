@@ -191,7 +191,7 @@ impl<D: Fallible + PayloadSource + ?Sized> Deserialize<FunctionNames, D> for Arc
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MetadataPool;
+    use crate::MappedDeserializer;
     use rkyv::rancor::Error;
     use std::collections::BTreeMap;
 
@@ -202,10 +202,11 @@ mod tests {
             .collect::<BTreeMap<_, _>>();
         let bytes = Bytes::from(rkyv::to_bytes::<Error>(&names).unwrap().into_vec());
         let archived = rkyv::access::<ArchivedNames, Error>(&bytes).unwrap();
-        let mut pool = MetadataPool::new(bytes.clone());
+        let mut deserializer = MappedDeserializer::new(bytes.clone());
         let mapped =
-            rkyv::api::deserialize_using::<FunctionNames, _, Error>(archived, &mut pool).unwrap();
-        drop(pool);
+            rkyv::api::deserialize_using::<FunctionNames, _, Error>(archived, &mut deserializer)
+                .unwrap();
+        drop(deserializer);
         drop(bytes);
 
         assert_eq!(mapped.len(), names.len());
