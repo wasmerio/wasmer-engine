@@ -438,8 +438,18 @@ impl Artifact {
         let file = File::open(path)?;
         let fd = file.as_raw_fd();
         let debug_file = file.try_clone()?;
-        let cache = ReadCache::new(BufReader::new(file));
-        let image = object::File::parse(&cache)
+
+        // Mach-O needs the full loadable segments for MAP_JIT. Borrow their
+        // bytes from the file mapping instead of buffering them in ReadCache.
+        #[cfg(target_os = "macos")]
+        // SAFETY: deserialize_file requires the artifact to remain unchanged.
+        let mapping = unsafe { memmap2::Mmap::map(&file)? };
+        #[cfg(target_os = "macos")]
+        let source = &mapping[..];
+        #[cfg(not(target_os = "macos"))]
+        let source = &ReadCache::new(BufReader::new(file));
+
+        let image = object::File::parse(source)
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
         if !matches!(
             image.format(),
@@ -500,29 +510,20 @@ impl Artifact {
                     })?;
 
                     function_offsets = Some(if is_macho {
-                        // Mach-O stores chained pointers here, not plain offsets.
-                        // Read the pointers after the mapper has applied the fixups.
-                        let invalid_range = || {
+                        let invalid_offset = || {
                             DeserializeError::CorruptedBinary(
-                                "Function offset section exceeds allocated range".to_string(),
+                                "Function offset points outside the mapped image".to_string(),
                             )
-                        };
-                        let address =
-                            usize::try_from(section.address()).map_err(|_| invalid_range())?;
-                        if address
-                            .checked_add(data.len())
-                            .is_none_or(|end| end > map_size)
-                        {
-                            return Err(invalid_range());
-                        }
-                        let data = unsafe {
-                            std::slice::from_raw_parts(base.cast::<u8>().add(address), data.len())
                         };
                         data.as_chunks::<FN_OFFSET_SIZE>()
                             .0
                             .iter()
-                            .map(|chunk| usize::from_le_bytes(*chunk).wrapping_sub(base as usize))
-                            .collect_vec()
+                            .map(|&chunk| {
+                                section_relative_address(section.address(), chunk)
+                                    .filter(|&address| address < map_size)
+                                    .ok_or_else(invalid_offset)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
                     } else {
                         data.as_chunks::<FN_OFFSET_SIZE>()
                             .0
@@ -959,18 +960,23 @@ impl Artifact {
     }
 }
 
-/// On-demand reader of per-function trap information from an ELF artifact.
+fn section_relative_address(address: u64, offset: [u8; size_of::<usize>()]) -> Option<usize> {
+    usize::try_from(address)
+        .ok()?
+        .checked_add_signed(isize::from_le_bytes(offset))
+}
+
+/// On-demand reader of per-function trap information from a native artifact.
 ///
-/// Trap lookups only happen when a trap fires, so the ELF trap sections are
+/// Trap lookups only happen when a trap fires, so the trap sections are
 /// parsed lazily instead of duplicating all trap tables in memory.
 pub(crate) struct TrapReader {
     source: DebugInfoSource,
-    image_base: usize,
 }
 
 impl TrapReader {
-    pub(crate) fn new(source: DebugInfoSource, image_base: usize) -> Self {
-        Self { source, image_base }
+    pub(crate) fn new(source: DebugInfoSource) -> Self {
+        Self { source }
     }
 
     /// Looks up the trap information for `local_index` at `rel_pos`, the offset
@@ -1005,17 +1011,12 @@ impl TrapReader {
             image.section_by_name_bytes(WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME)?;
         let trap_offsets = offsets_section.data().ok()?;
         let slot = local_index.index().checked_mul(size_of::<usize>())?;
-        let offset_bytes = trap_offsets.get(slot..slot + size_of::<usize>())?;
+        let offset_bytes = trap_offsets.get(slot..)?.first_chunk()?;
 
-        // Mach-O slots contain chained pointers on disk. Read the mapped slot after fixups.
         let trap_address = if image.format() == object::BinaryFormat::MachO {
-            let address = self
-                .image_base
-                .checked_add(offsets_section.address() as usize)?
-                .checked_add(slot)?;
-            unsafe { (address as *const usize).read_unaligned() }.checked_sub(self.image_base)?
+            section_relative_address(offsets_section.address(), *offset_bytes)?
         } else {
-            usize::from_le_bytes(offset_bytes.try_into().ok()?)
+            usize::from_le_bytes(*offset_bytes)
         };
         let trap_offset = trap_address.checked_sub(traps_section.address() as usize)?;
         let traps = Self::parse_function_traps(traps_section.data().ok()?, trap_offset)?;

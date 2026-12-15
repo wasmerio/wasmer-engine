@@ -7,7 +7,7 @@ use std::fs::File;
 use std::path::{Path, PathBuf};
 use std::sync::{LazyLock, Mutex};
 
-use crate::elf::CompileOutput;
+use crate::elf::{CompileOutput, wasmer_metadata_segment};
 use crate::misc::{CompiledFunctionExt, CompiledKind};
 use crate::progress::ProgressContext;
 use crate::types::{function::Compilation, module::CompileModuleInfo};
@@ -22,7 +22,9 @@ use itertools::Itertools;
 use libwild::{
     Args, FileSystem, FileType, InputFileData, Linker, OutputFileData, OutputOptions, error,
 };
-use object::write::{Relocation, StandardSegment, Symbol as ObjSymbol, SymbolSection};
+use object::write::{
+    Object, Relocation, SectionId, StandardSegment, Symbol as ObjSymbol, SymbolId, SymbolSection,
+};
 use object::{
     RelocationEncoding, RelocationFlags, RelocationKind, SectionFlags, SectionKind, SymbolFlags,
     SymbolKind, SymbolScope, elf,
@@ -491,6 +493,23 @@ pub struct CompiledObjects {
     pub emit_trap_offsets: bool,
 }
 
+// Use a Mach-O subtractor relocation to store a section-relative offset instead
+// of a pointer that would need a dyld fixup in the unmapped metadata segment.
+fn metadata_offset_base(obj: &mut Object<'_>, section: SectionId) -> Option<SymbolId> {
+    (obj.format() == object::BinaryFormat::MachO).then(|| {
+        obj.add_symbol(ObjSymbol {
+            name: [obj.section(section).name().unwrap().as_bytes(), b"_base"].concat(),
+            value: 0,
+            size: 0,
+            kind: SymbolKind::Data,
+            scope: SymbolScope::Compilation,
+            weak: false,
+            section: SymbolSection::Section(section),
+            flags: SymbolFlags::None,
+        })
+    })
+}
+
 fn emit_wasmer_meta_object(
     target: &Target,
     compile_info_blob: &[u8],
@@ -499,8 +518,9 @@ fn emit_wasmer_meta_object(
     let mut obj = get_object_for_target(target.triple())
         .map_err(|e| format!("failed to create Wasmer meta object: {e}"))?;
 
+    let metadata_segment = wasmer_metadata_segment(&obj);
     let section_id = obj.add_section(
-        obj.segment_name(StandardSegment::Data).to_vec(),
+        metadata_segment.clone(),
         crate::WASMER_MODULE_INFO_SECTION_NAME.to_vec(),
         SectionKind::ReadOnlyData,
     );
@@ -515,7 +535,7 @@ fn emit_wasmer_meta_object(
     // The version of the ABI between compiled code and the runtime, checked
     // when the artifact is loaded.
     let section_id = obj.add_section(
-        obj.segment_name(StandardSegment::Data).to_vec(),
+        metadata_segment.clone(),
         crate::WASMER_ARTIFACT_VERSION_SECTION_NAME.to_vec(),
         SectionKind::ReadOnlyData,
     );
@@ -542,10 +562,11 @@ fn emit_wasmer_meta_object(
 
     // Emit offsets of the functions
     let section_id = obj.add_section(
-        obj.segment_name(StandardSegment::Data).to_vec(),
+        metadata_segment.clone(),
         WASMER_FUNCTION_OFFSETS_SECTION_NAME.to_vec(),
         SectionKind::ReadOnlyDataWithRel,
     );
+    let function_offsets_base = metadata_offset_base(&mut obj, section_id);
     if obj.format() == object::BinaryFormat::Elf {
         obj.section_mut(section_id).flags = SectionFlags::Elf {
             sh_type: elf::SHT_PROGBITS,
@@ -594,7 +615,7 @@ fn emit_wasmer_meta_object(
             section: SymbolSection::Undefined,
             flags: SymbolFlags::None,
         });
-        obj.add_relocation(
+        obj.add_relocation_with_subtractor(
             section_id,
             Relocation {
                 offset,
@@ -606,6 +627,7 @@ fn emit_wasmer_meta_object(
                 symbol: symbol_id,
                 addend: 0,
             },
+            function_offsets_base,
         )
         .map_err(|e| {
             format!("failed to add function offset relocation for {function_name}: {e}")
@@ -614,10 +636,11 @@ fn emit_wasmer_meta_object(
 
     if compiled_objects.emit_trap_offsets {
         let trap_fn_offsets_section_id = obj.add_section(
-            obj.segment_name(StandardSegment::Data).to_vec(),
+            metadata_segment,
             WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME.to_vec(),
             SectionKind::ReadOnlyDataWithRel,
         );
+        let trap_offsets_base = metadata_offset_base(&mut obj, trap_fn_offsets_section_id);
         if obj.format() == object::BinaryFormat::Elf {
             obj.section_mut(trap_fn_offsets_section_id).flags = SectionFlags::Elf {
                 sh_type: elf::SHT_PROGBITS,
@@ -639,7 +662,7 @@ fn emit_wasmer_meta_object(
                 section: SymbolSection::Undefined,
                 flags: SymbolFlags::None,
             });
-            obj.add_relocation(
+            obj.add_relocation_with_subtractor(
                 trap_fn_offsets_section_id,
                 Relocation {
                     offset,
@@ -651,6 +674,7 @@ fn emit_wasmer_meta_object(
                     symbol: symbol_id,
                     addend: 0,
                 },
+                trap_offsets_base,
             )
             .map_err(|e| {
                 format!("failed to add function trap offset relocation for {traps_name}: {e}")

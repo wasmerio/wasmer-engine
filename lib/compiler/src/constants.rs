@@ -45,6 +45,9 @@ pub const CANONICAL_NAN_F64: u64 = 0x7ff8000000000000;
 /// Default maximum total number of elements allowed across a module's local tables.
 pub const DEFAULT_MAX_TABLE_ELEMENTS: u32 = 1_000_000;
 
+/// Mach-O segment containing Wasmer metadata that is read from the artifact.
+pub const MACHO_WASMER_SEGMENT_NAME: &[u8] = b"__WASMER";
+
 /// Name of the section used for serialization of the ModuleInfo.
 pub const WASMER_MODULE_INFO_SECTION_NAME: &[u8] = b".w.module_info";
 /// Name of the section that holds the [`ARTIFACT_VERSION`](wasmer_types::ARTIFACT_VERSION)

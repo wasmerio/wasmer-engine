@@ -62,6 +62,14 @@ pub fn add_libcall_symbol(object: &mut Object<'static>, libcall: LibCall) -> Sym
     })
 }
 
+pub(crate) fn wasmer_metadata_segment(object: &Object<'_>) -> Vec<u8> {
+    if object.format() == object::BinaryFormat::MachO {
+        crate::MACHO_WASMER_SEGMENT_NAME.to_vec()
+    } else {
+        object.segment_name(StandardSegment::Data).to_vec()
+    }
+}
+
 /// Emit the per-function trap table into a `.w.traps` section, under a weak
 /// data symbol so the metadata object can reference it per function.
 pub fn emit_trap_section(
@@ -76,7 +84,7 @@ pub fn emit_trap_section(
         trap_data.extend_from_slice(&(trap.trap_code as u32).to_le_bytes());
     }
     let traps_section = object.add_section(
-        object.segment_name(StandardSegment::Data).to_vec(),
+        wasmer_metadata_segment(object),
         crate::WASMER_TRAPS_SECTION_NAME.to_vec(),
         SectionKind::Other,
     );
