@@ -414,92 +414,62 @@ pub(crate) fn memory32_atomic_check_notify(mem: &VMMemoryDefinition, dst: u32) -
     Ok(())
 }
 
-/// Perform the `memory32.atomic.check32` operation for the memory. Return 0 if same, 1 if different
-///
-/// # Errors
-///
-/// Returns a `Trap` error if the memory range is out of bounds or 32bits unaligned,
-/// or if the memory is not shared.
+/// Validate the address before checking sharedness, and trap before the
+/// fast-path load even when the expected value would not match.
+fn memory32_atomic_wait_offset<T>(
+    mem: &VMMemoryDefinition,
+    shared: bool,
+    dst: u32,
+) -> Result<isize, Trap> {
+    let width = size_of::<T>();
+    let dst = usize::try_from(dst).unwrap();
+    if dst
+        .checked_add(width)
+        .is_none_or(|end| end > mem.current_length)
+    {
+        return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
+    }
+    if !dst.is_multiple_of(width) {
+        return Err(Trap::lib(TrapCode::UnalignedAtomic));
+    }
+    if !shared {
+        return Err(Trap::lib(TrapCode::ExpectedSharedMemory));
+    }
+    isize::try_from(dst).map_err(|_| Trap::lib(TrapCode::HeapAccessOutOfBounds))
+}
+
+/// Check `memory.atomic.wait32`, returning 1 on a mismatch and 0 to continue waiting.
 ///
 /// # Safety
-/// memory access is unsafe
+/// The memory must remain valid for the load and its base must be aligned for `AtomicU32`.
 pub(crate) unsafe fn memory32_atomic_check32(
     mem: &VMMemoryDefinition,
     shared: bool,
     dst: u32,
     val: u32,
 ) -> Result<u32, Trap> {
-    unsafe {
-        const TYPE_SIZE: usize = size_of::<u32>();
-        let dst = usize::try_from(dst).unwrap();
-        if dst
-            .checked_add(TYPE_SIZE)
-            .is_none_or(|end| end > mem.current_length)
-        {
-            return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
-        }
-
-        if !dst.is_multiple_of(TYPE_SIZE) {
-            return Err(Trap::lib(TrapCode::UnalignedAtomic));
-        }
-        if !shared {
-            return Err(Trap::lib(TrapCode::UnsharedMemoryWait));
-        }
-        let Ok(dst) = isize::try_from(dst) else {
-            return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
-        };
-
-        // Bounds and casts are checked above, by this point we know that
-        // everything is safe.
-        let dst = mem.base.offset(dst) as *mut u32;
-        let read_val = AtomicU32::from_ptr(dst).load(Ordering::Acquire);
-        let ret = if read_val == val { 0 } else { 1 };
-        Ok(ret)
-    }
+    let offset = memory32_atomic_wait_offset::<u32>(mem, shared, dst)?;
+    // Safety: the offset is in bounds and naturally aligned for this load.
+    let value =
+        unsafe { AtomicU32::from_ptr(mem.base.offset(offset).cast()) }.load(Ordering::Acquire);
+    Ok(u32::from(value != val))
 }
 
-/// Perform the `memory32.atomic.check64` operation for the memory. Return 0 if same, 1 if different
-///
-/// # Errors
-///
-/// Returns a `Trap` error if the memory range is out of bounds or 64bits unaligned,
-/// or if the memory is not shared.
+/// Check `memory.atomic.wait64`, returning 1 on a mismatch and 0 to continue waiting.
 ///
 /// # Safety
-/// memory access is unsafe
+/// The memory must remain valid for the load and its base must be aligned for `AtomicU64`.
 pub(crate) unsafe fn memory32_atomic_check64(
     mem: &VMMemoryDefinition,
     shared: bool,
     dst: u32,
     val: u64,
 ) -> Result<u32, Trap> {
-    unsafe {
-        const TYPE_SIZE: usize = size_of::<u64>();
-        let dst = usize::try_from(dst).unwrap();
-        if dst
-            .checked_add(TYPE_SIZE)
-            .is_none_or(|end| end > mem.current_length)
-        {
-            return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
-        }
-
-        if !dst.is_multiple_of(TYPE_SIZE) {
-            return Err(Trap::lib(TrapCode::UnalignedAtomic));
-        }
-        if !shared {
-            return Err(Trap::lib(TrapCode::UnsharedMemoryWait));
-        }
-        let Ok(dst) = isize::try_from(dst) else {
-            return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
-        };
-
-        // Bounds and casts are checked above, by this point we know that
-        // everything is safe.
-        let dst = mem.base.offset(dst) as *mut u64;
-        let read_val = AtomicU64::from_ptr(dst).load(Ordering::Acquire);
-        let ret = if read_val == val { 0 } else { 1 };
-        Ok(ret)
-    }
+    let offset = memory32_atomic_wait_offset::<u64>(mem, shared, dst)?;
+    // Safety: the offset is in bounds and naturally aligned for this load.
+    let value =
+        unsafe { AtomicU64::from_ptr(mem.base.offset(offset).cast()) }.load(Ordering::Acquire);
+    Ok(u32::from(value != val))
 }
 
 /// The fields compiled code needs to access to utilize a WebAssembly table

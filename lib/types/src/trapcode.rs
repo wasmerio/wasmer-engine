@@ -76,9 +76,8 @@ pub enum TrapCode {
     /// A table element's type did not match the destination table's element type.
     TableElementTypeMismatch = 16,
 
-    /// A `memory.atomic.wait32`/`memory.atomic.wait64` was executed on a
-    /// non-shared memory.
-    UnsharedMemoryWait = 17,
+    /// An operation requiring shared memory was performed on unshared memory.
+    ExpectedSharedMemory = 17,
 }
 
 impl TrapCode {
@@ -104,7 +103,7 @@ impl TrapCode {
             Self::HostInterrupt => "interrupted by host",
             Self::ReadonlyTableModified => "read-only table modified",
             Self::TableElementTypeMismatch => "table element type mismatch",
-            Self::UnsharedMemoryWait => "expected shared memory",
+            Self::ExpectedSharedMemory => "expected shared memory",
         }
     }
 }
@@ -129,7 +128,7 @@ impl Display for TrapCode {
             Self::HostInterrupt => "host_interrupt",
             Self::ReadonlyTableModified => "readonly_table_modified",
             Self::TableElementTypeMismatch => "table_element_type_mismatch",
-            Self::UnsharedMemoryWait => "unshared_memory_wait",
+            Self::ExpectedSharedMemory => "expected_shared_memory",
         };
         f.write_str(identifier)
     }
@@ -157,7 +156,7 @@ impl FromStr for TrapCode {
             "host_interrupt" => Ok(Self::HostInterrupt),
             "readonly_table_modified" => Ok(Self::ReadonlyTableModified),
             "table_element_type_mismatch" => Ok(Self::TableElementTypeMismatch),
-            "unshared_memory_wait" => Ok(Self::UnsharedMemoryWait),
+            "expected_shared_memory" => Ok(Self::ExpectedSharedMemory),
             _ => Err(()),
         }
     }
@@ -182,7 +181,7 @@ mod tests {
         TrapCode::UnalignedAtomic,
         TrapCode::ReadonlyTableModified,
         TrapCode::TableElementTypeMismatch,
-        TrapCode::UnsharedMemoryWait,
+        TrapCode::ExpectedSharedMemory,
     ];
 
     #[test]

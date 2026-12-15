@@ -949,23 +949,17 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
         let shared = self.is_local_memory_shared(memory_index);
-        let ret = unsafe { memory32_atomic_check32(&memory, shared, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check32
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check32(&memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_local_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check32 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait32
@@ -979,23 +973,17 @@ impl Instance {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
         let shared = self.module.memories[memory_index].is_shared();
-        let ret = unsafe { memory32_atomic_check32(memory, shared, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check32
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check32(memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check32 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait64
@@ -1008,23 +996,17 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
         let shared = self.is_local_memory_shared(memory_index);
-        let ret = unsafe { memory32_atomic_check64(&memory, shared, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check64
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check64(&memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_local_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check64 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait64
@@ -1038,23 +1020,17 @@ impl Instance {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
         let shared = self.module.memories[memory_index].is_shared();
-        let ret = unsafe { memory32_atomic_check64(memory, shared, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment, bounds and sharedness in memory32_atomic_check64
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check64(memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check64 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Notify

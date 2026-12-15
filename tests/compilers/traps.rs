@@ -73,6 +73,49 @@ fn test_zero_page_memory_access(config: crate::Config) -> Result<()> {
 }
 
 #[compiler_test(traps)]
+fn atomic_wait_mixed_memories(config: crate::Config) -> Result<()> {
+    let mut store = config.store();
+    // Local memory 0 is module memory 1. Using the local index to look up
+    // sharedness would pick the imported memory instead.
+    let module = Module::new(
+        &store,
+        r#"(module
+            (import "env" "mem" (memory $shared 1 1 shared))
+            (memory $local 1)
+            (func (export "shared32") (result i32)
+                (memory.atomic.wait32 $shared (i32.const 0) (i32.const 1) (i64.const 0)))
+            (func (export "shared64") (result i32)
+                (memory.atomic.wait64 $shared (i32.const 0) (i64.const 0) (i64.const 0)))
+            (func (export "local32") (result i32)
+                (memory.atomic.wait32 $local (i32.const 0) (i32.const 1) (i64.const 0)))
+            (func (export "local64") (result i32)
+                (memory.atomic.wait64 $local (i32.const 0) (i64.const 0) (i64.const 0))))"#,
+    )?;
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(Pages::ONE, Some(Pages::ONE), true)?,
+    )?;
+    let imports = imports! { "env" => { "mem" => memory } };
+    let instance = Instance::new(&mut store, &module, &imports)?;
+    let wait = |name| instance.exports.get_typed_function::<(), i32>(&store, name);
+    let shared32 = wait("shared32")?;
+    let shared64 = wait("shared64")?;
+    let local32 = wait("local32")?;
+    let local64 = wait("local64")?;
+
+    assert_eq!(shared32.call(&mut store)?, 1);
+    assert_eq!(shared64.call(&mut store)?, 2);
+    for wait in [local32, local64] {
+        let error = wait.call(&mut store).unwrap_err();
+        // V8 reports traps by message only.
+        if config.compiler != Compiler::V8 {
+            assert_eq!(error.trap_code(), Some(TrapCode::ExpectedSharedMemory));
+        }
+    }
+    Ok(())
+}
+
+#[compiler_test(traps)]
 fn test_trap_return(config: crate::Config) -> Result<()> {
     let mut store = config.store();
     let wat = r#"
