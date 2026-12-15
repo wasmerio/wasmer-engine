@@ -241,6 +241,11 @@ pub static LIBCALLS_MACHO: phf::Map<&'static str, LibCall> = phf::phf_map! {
     "_wasmer_vm_dbg_str" => LibCall::DebugStr,
 };
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn sys_icache_invalidate(start: *mut c_void, len: usize);
+}
+
 #[cfg(unix)]
 #[derive(Debug)]
 struct ImageSegment {
@@ -891,11 +896,6 @@ impl MemoryMappedBinary {
         }
         Ok(())
     }
-}
-
-#[cfg(target_os = "macos")]
-unsafe extern "C" {
-    fn sys_icache_invalidate(start: *mut c_void, len: usize);
 }
 
 #[cfg(not(unix))]
