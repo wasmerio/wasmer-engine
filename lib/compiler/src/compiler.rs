@@ -11,7 +11,7 @@ use crate::elf::CompileOutput;
 use crate::misc::{CompiledFunctionExt, CompiledKind};
 use crate::progress::ProgressContext;
 use crate::types::{function::Compilation, module::CompileModuleInfo};
-use crate::{ELF_EH_FRAME_SECTION_NAME, get_object_for_target};
+use crate::{ELF_EH_FRAME_SECTION_NAME, MACHO_EH_FRAME_SECTION_NAME, get_object_for_target};
 use crate::{
     FunctionBodyData, ModuleTranslationState, WASMER_FUNCTION_OFFSETS_SECTION_NAME,
     WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME, translator::ModuleMiddleware,
@@ -35,7 +35,7 @@ use wasmer_types::{
     error::CompileError,
     target::{CpuFeature, Target},
 };
-use wasmer_types::{FunctionType, MemoryIndex, SignatureIndex};
+use wasmer_types::{CompilerKind, FunctionType, MemoryIndex, SignatureIndex};
 use wasmer_vm::MemoryStyle;
 #[cfg(feature = "translator")]
 use wasmparser::{Validator, WasmFeatures};
@@ -49,6 +49,20 @@ pub enum Debugger {
     /// LLDB command file.
     #[strum(serialize = "LLDB")]
     Lldb,
+}
+
+/// The level of debug information emitted for compiled functions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, strum::Display)]
+pub enum DebugInfoLevel {
+    /// Debug information maps machine code to offsets in the `.wasm` file.
+    #[default]
+    #[strum(serialize = "wasm")]
+    Wasm,
+    /// Debug information maps machine code to the original source files
+    /// used to compile the Wasm module (based on its DWARF sections), falling
+    /// back to `.wasm` offsets when no source location is available.
+    #[strum(serialize = "source")]
+    Source,
 }
 
 /// A component representing a code-generation-sensitive aspect of a compiler
@@ -86,6 +100,20 @@ pub enum DeterministicIdComponent {
     EnableM0,
     #[strum(serialize = "unaligned_mem")]
     ExperimentalUnalignedMemoryAccesses,
+    #[strum(serialize = "host_interrupts")]
+    HostInterrupts,
+    #[strum(serialize = "debug_source")]
+    DebugInfoSource,
+}
+
+impl DeterministicIdComponent {
+    /// The component for a debug info level, if it differs from the default.
+    pub fn from_debug_info_level(level: DebugInfoLevel) -> Option<Self> {
+        match level {
+            DebugInfoLevel::Wasm => None,
+            DebugInfoLevel::Source => Some(Self::DebugInfoSource),
+        }
+    }
 }
 
 /// The compiler configuration options.
@@ -122,6 +150,11 @@ pub trait CompilerConfig {
         // By default we do nothing, each backend will need to customize this.
     }
 
+    /// Set the level of debug information emitted for compiled functions.
+    fn debug_info_level(&mut self, _level: DebugInfoLevel) {
+        // By default we do nothing, each backend will need to customize this.
+    }
+
     /// For the LLVM compiler, we can use non-volatile memory operations which lead to a better performance
     /// (but are not 100% SPEC compliant).
     fn enable_non_volatile_memops(&mut self) {}
@@ -150,6 +183,12 @@ pub trait CompilerConfig {
         // By default we do nothing, each backend will need to customize this
         // in case they create an IR that they can verify.
     }
+
+    /// Control emission of host interrupt polls at function entry and loop headers.
+    ///
+    /// Disabled by default on the built-in compilers. Disabled polls also avoid
+    /// mapping the store's poll page for modules compiled with this setting.
+    fn enable_host_interrupts(&mut self, _enable: bool) {}
 
     /// Gets the custom compiler config
     fn compiler(self: Box<Self>) -> Box<dyn Compiler>;
@@ -186,7 +225,13 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// Returns a descriptive name for this compiler.
     ///
     /// Note that this is an API breaking change since 3.0
-    fn name(&self) -> &str;
+    fn name(&self) -> &str {
+        self.kind().into()
+    }
+
+    /// Returns which compiler this is. A store only runs modules built by
+    /// one kind of compiler.
+    fn kind(&self) -> CompilerKind;
 
     /// Returns the deterministic id of this compiler. Same compilers with different
     /// optimizations map to different deterministic IDs.
@@ -194,6 +239,9 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// It covers the compiler's own configuration only. The id of an engine
     /// adds the compiler's middlewares.
     fn deterministic_id(&self) -> String;
+
+    /// Whether this compiler is configured to emit host interrupt polls.
+    fn host_interrupts_enabled(&self) -> bool;
 
     /// Validates a module.
     ///
@@ -228,6 +276,10 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     }
 
     /// Compiles a parsed module.
+    ///
+    /// The caller initializes `compile_info.host_interrupts` from
+    /// [`Compiler::host_interrupts_enabled`]. The compiler uses that value to
+    /// decide whether to emit polls and must preserve it in the artifact.
     ///
     /// Updates compilation metadata and returns the compiled native container
     /// or a [`CompileError`].
@@ -276,8 +328,9 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 }
 
 /// A bucket containing a group of functions and their total size, used to balance compilation units for parallel compilation.
+#[derive(Default)]
 pub struct FunctionBucket<'a> {
-    functions: Vec<(LocalFunctionIndex, &'a FunctionBodyData<'a>)>,
+    pub(crate) functions: Vec<(LocalFunctionIndex, &'a FunctionBodyData<'a>)>,
     /// IR size of the bucket (in bytes).
     pub size: usize,
 }
@@ -474,16 +527,18 @@ fn emit_wasmer_meta_object(
         };
     }
 
-    // ELF/libgcc registration requires a zero sentinel. Mach-O/libunwind
-    // registers individual FDEs from __TEXT,__eh_frame instead.
-    if obj.format() == object::BinaryFormat::Elf {
-        let section_id = obj.add_section(
-            obj.segment_name(StandardSegment::Debug).to_vec(),
-            ELF_EH_FRAME_SECTION_NAME.to_vec(),
-            SectionKind::Other,
-        );
-        obj.append_section_data(section_id, &0u64.to_ne_bytes(), 4);
-    }
+    // Terminate the .eh_frame section with a zero sentinel.
+    let (segment, name) = if obj.format() == object::BinaryFormat::MachO {
+        (StandardSegment::Text, MACHO_EH_FRAME_SECTION_NAME)
+    } else {
+        (StandardSegment::Debug, ELF_EH_FRAME_SECTION_NAME)
+    };
+    let section_id = obj.add_section(
+        obj.segment_name(segment).to_vec(),
+        name.to_vec(),
+        SectionKind::Other,
+    );
+    obj.append_section_data(section_id, &0u32.to_ne_bytes(), 4);
 
     // Emit offsets of the functions
     let section_id = obj.add_section(
@@ -885,7 +940,7 @@ pub fn validate_module_fixed_table_size(
         .values()
         .skip(module.num_imported_tables)
         .filter(|table| table.is_fixed_funcref_table())
-        .fold(0u32, |total, table| total.saturating_add(table.minimum));
+        .fold(0u32, |total, table| total.saturating_add(table.minimum()));
 
     if total_table_elements > max_table_elements {
         return Err(CompileError::Resource(format!(

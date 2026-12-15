@@ -16,11 +16,6 @@
 //! when control comes back. Dropping the call drops the host future and
 //! resets the stack: no guest or host code runs.
 
-#[cfg(feature = "experimental-host-interrupt")]
-use std::{
-    collections::HashMap,
-    sync::{Arc, LazyLock, atomic::AtomicU64},
-};
 use std::{
     alloc::{Layout, alloc, dealloc, handle_alloc_error},
     cell::Cell,
@@ -30,8 +25,13 @@ use std::{
     ptr,
     task::{Context, Poll, Waker},
 };
+#[cfg(all(unix, not(feature = "baremetal")))]
+use std::{
+    collections::HashMap,
+    sync::{Arc, LazyLock, atomic::AtomicU64},
+};
 
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 use dashmap::DashMap;
 
 use crate::{
@@ -43,16 +43,16 @@ use crate::{
     },
     entities::function::async_call::CallFinish,
 };
-#[cfg(feature = "experimental-host-interrupt")]
+use std::{marker::PhantomPinned, ptr::NonNull};
+#[cfg(all(unix, not(feature = "baremetal")))]
 use wasmer_types::StoreId;
 use wasmer_types::{RawValue, Type};
-use std::{marker::PhantomPinned, ptr::NonNull};
 use wasmer_vm::{SuspendedCall, wasmer_call_trampoline_suspendable};
 
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 type AsyncCallFutureId = u64;
 
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 static NEXT_ASYNC_CALL_FUTURE_ID: AtomicU64 = AtomicU64::new(0);
 
 /// The wakers of the calls that wait, by store, for
@@ -63,20 +63,19 @@ static NEXT_ASYNC_CALL_FUTURE_ID: AtomicU64 = AtomicU64::new(0);
 ///
 /// A waker's `clone`, `wake` and `drop` are user code, so they never run under
 /// the map's locks: the map holds `Arc`s, which are cloned and dropped there.
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 static ASYNC_CALL_FUTURE_WAKERS: LazyLock<
     DashMap<StoreId, HashMap<AsyncCallFutureId, Arc<Waker>>>,
 > = LazyLock::new(DashMap::new);
 
 /// Releases what forgotten calls left registered for a store, when it drops.
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 pub(crate) struct StoreTeardown(pub(crate) StoreId);
 
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 impl Drop for StoreTeardown {
     fn drop(&mut self) {
         let wakers = ASYNC_CALL_FUTURE_WAKERS.remove(&self.0);
-        super::vm::interrupt_registry::release_store(self.0);
         // Last, and after the map's lock is released: dropping a waker is
         // user code.
         drop(wakers);
@@ -102,64 +101,6 @@ struct Waiting {
 thread_local! {
     /// The [`Waiting`] of the call being resumed on this thread, if one is.
     static WAITING: Cell<*mut Waiting> = const { Cell::new(ptr::null_mut()) };
-}
-
-/// The store's interrupt registration, which follows the guest of a call: it
-/// is on the thread while the guest runs, and kept with the call while it
-/// waits, so that an interrupt still finds the store.
-#[cfg(feature = "experimental-host-interrupt")]
-struct Interrupts {
-    state: wasmer_vm::ActivationState,
-    installed: Option<super::vm::interrupt_registry::InterruptInstallGuard>,
-}
-
-#[cfg(feature = "experimental-host-interrupt")]
-impl Interrupts {
-    /// Puts the registration on the thread, where the guest is about to
-    /// run, until the returned guard is dropped. The first time, the store
-    /// is registered: that fails if it is interrupted already.
-    fn switch_in(&mut self, store_id: StoreId) -> Result<impl Drop + '_, RuntimeError> {
-        struct SwitchBack<'s>(&'s mut wasmer_vm::ActivationState);
-        impl Drop for SwitchBack<'_> {
-            fn drop(&mut self) {
-                // Safety: the second half of the pair below.
-                unsafe { self.0.swap() };
-            }
-        }
-        // Safety: host code, about to run the guest's stack on its thread;
-        // swapped back as soon as control is back.
-        unsafe { self.state.swap() };
-        let switch_back = SwitchBack(&mut self.state);
-        if self.installed.is_none() {
-            use super::vm::interrupt_registry::{InstallError, install};
-            match install(store_id) {
-                Ok(installed) => self.installed = Some(installed),
-                Err(InstallError::AlreadyInterrupted) => {
-                    return Err(super::vm::Trap::lib(super::vm::TrapCode::HostInterrupt).into());
-                }
-            }
-        }
-        Ok(switch_back)
-    }
-}
-
-#[cfg(feature = "experimental-host-interrupt")]
-impl Drop for Interrupts {
-    fn drop(&mut self) {
-        let Some(installed) = self.installed.take() else {
-            return;
-        };
-        if !wasmer_vm::ActivationState::thread_is_usable() {
-            // What uninstalling needs of the thread is gone.
-            std::mem::forget(installed);
-            self.state.abandon();
-            return;
-        }
-        // Safety: host code, with the guest's stack not running.
-        unsafe { self.state.swap() };
-        drop(installed);
-        unsafe { self.state.swap() };
-    }
 }
 
 /// What differs from one kind of call to another: how its guest is made, and
@@ -204,11 +145,12 @@ pub(crate) struct AsyncCallFuture<'a, E: Entry> {
 /// What a call keeps from the moment its guest waits.
 struct Suspended {
     /// The key of the call's waker among those of its store.
-    #[cfg(feature = "experimental-host-interrupt")]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     waker_id: Option<AsyncCallFutureId>,
     call: SuspendedCall,
-    #[cfg(feature = "experimental-host-interrupt")]
-    interrupts: Interrupts,
+    /// Keeps the store interruptible while the guest is suspended.
+    #[cfg(all(unix, not(feature = "baremetal")))]
+    _interrupt_guard: super::vm::interrupt_registry::InterruptInstallGuard,
     /// The values of the call, in its future.
     values: NonNull<[RawValue]>,
     waiting: Waiting,
@@ -229,7 +171,7 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
 
     /// Takes the call's waker out of the wakers of its store. It is returned
     /// rather than dropped: dropping a waker is user code.
-    #[cfg(feature = "experimental-host-interrupt")]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     fn take_waker(&mut self) -> Option<Arc<Waker>> {
         let id = self.suspended.as_mut()?.waker_id.take()?;
         match ASYNC_CALL_FUTURE_WAKERS.entry(self.store.id()) {
@@ -246,13 +188,13 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
 
     /// There is none to take: without host interrupts, nothing wakes a call
     /// from outside.
-    #[cfg(not(feature = "experimental-host-interrupt"))]
+    #[cfg(not(all(unix, not(feature = "baremetal"))))]
     fn take_waker(&mut self) -> Option<std::sync::Arc<Waker>> {
         None
     }
 
     /// Records the waker of the latest poll, which an interrupt has to wake.
-    #[cfg(feature = "experimental-host-interrupt")]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     fn register_waker(&mut self, waker: &Waker) {
         let store_id = self.store.id();
         let Some(suspended) = self.suspended.as_mut() else {
@@ -284,20 +226,16 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
         drop(previous);
     }
 
-    /// Whether the store was interrupted where this call can see it: on the
-    /// thread, or in its own guest while that waits.
-    #[cfg(feature = "experimental-host-interrupt")]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     fn interrupted(&self) -> bool {
-        let store_id = self.store.id();
-        super::vm::interrupt_registry::is_interrupted(store_id)
-            || self
-                .suspended
-                .as_ref()
-                .is_some_and(|suspended| suspended.interrupts.state.is_interrupted(store_id))
+        // A call that has not started is refused when it installs.
+        self.suspended
+            .as_ref()
+            .is_some_and(|suspended| suspended._interrupt_guard.is_interrupted())
     }
 
     /// Ends the call as an interrupt of its store does.
-    #[cfg(feature = "experimental-host-interrupt")]
+    #[cfg(all(unix, not(feature = "baremetal")))]
     fn interrupt(&mut self) -> E::Output {
         self.cancel();
         let interrupt = super::vm::Trap::lib(super::vm::TrapCode::HostInterrupt);
@@ -307,7 +245,7 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
     /// The call waits, with nothing of its store held. Only now does an
     /// interrupt have to wake it: until here its guest ran, or was about to.
     fn wait(&mut self, cx: &mut Context<'_>) -> Poll<E::Output> {
-        #[cfg(feature = "experimental-host-interrupt")]
+        #[cfg(all(unix, not(feature = "baremetal")))]
         {
             // Before the interrupt is checked, so that one arriving after
             // the check wakes this poll's waker.
@@ -316,7 +254,7 @@ impl<'a, E: Entry> AsyncCallFuture<'a, E> {
                 return Poll::Ready(self.interrupt());
             }
         }
-        #[cfg(not(feature = "experimental-host-interrupt"))]
+        #[cfg(not(all(unix, not(feature = "baremetal"))))]
         let _ = cx;
         Poll::Pending
     }
@@ -342,7 +280,7 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
     fn poll(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
         // Safety: nothing is moved out of the future.
         let this = unsafe { self.get_unchecked_mut() };
-        #[cfg(feature = "experimental-host-interrupt")]
+        #[cfg(all(unix, not(feature = "baremetal")))]
         if this.interrupted() {
             return Poll::Ready(this.interrupt());
         }
@@ -365,6 +303,11 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
                 Poll::Pending => return this.wait(cx),
                 Poll::Ready(result) => suspended.waiting.ready = Some(result),
             }
+            // The host future may have requested an interrupt in this poll.
+            #[cfg(all(unix, not(feature = "baremetal")))]
+            if this.interrupted() {
+                return Poll::Ready(this.interrupt());
+            }
         }
 
         // The store is taken for as long as the guest runs, and given up as
@@ -375,8 +318,6 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
         let trap_handler = unsafe { StoreMut::from_raw(slice.ptr()) }
             .as_store_ref()
             .signal_handler();
-        #[cfg(feature = "experimental-host-interrupt")]
-        let store_id = this.store.id();
         // A call that starts in this poll keeps what it shares with an async
         // import on this frame, and makes nothing to keep unless its guest
         // waits: most return at once.
@@ -389,8 +330,6 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
         let (values, returned) = match this.suspended.as_deref_mut() {
             Some(suspended) => {
                 let returned = running(slice.ptr(), &mut suspended.waiting, cx, || {
-                    #[cfg(feature = "experimental-host-interrupt")]
-                    let _switch_back = suspended.interrupts.switch_in(store_id)?;
                     // Safety: on the thread of the call, which is not over.
                     Ok(unsafe { suspended.call.resume(trap_handler) }?)
                 });
@@ -410,14 +349,16 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
                 // `finish` reads the results through it.
                 let values = NonNull::from(&mut this.values[..]);
                 let values_vec = values.as_ptr().cast();
-                #[cfg(feature = "experimental-host-interrupt")]
-                let mut interrupts = Interrupts {
-                    state: wasmer_vm::ActivationState::new(),
-                    installed: None,
+                #[cfg(all(unix, not(feature = "baremetal")))]
+                let interrupt_guard = match super::vm::interrupt_registry::install(
+                    store.as_store_ref().objects().as_sys(),
+                ) {
+                    Ok(guard) => guard,
+                    Err(super::vm::interrupt_registry::InstallError::AlreadyInterrupted) => {
+                        return Poll::Ready(this.interrupt());
+                    }
                 };
                 let started = running(slice.ptr(), &mut first, cx, || {
-                    #[cfg(feature = "experimental-host-interrupt")]
-                    let _switch_back = interrupts.switch_in(store_id)?;
                     // Safety: the function belongs to the store, which
                     // outlives the call, and the values are in this future,
                     // which is pinned.
@@ -438,11 +379,11 @@ impl<E: Entry> Future for AsyncCallFuture<'_, E> {
                         // The guest waits for the first time: from here on
                         // the call keeps it, and what it waits for.
                         this.suspended = Some(Box::new(Suspended {
-                            #[cfg(feature = "experimental-host-interrupt")]
+                            #[cfg(all(unix, not(feature = "baremetal")))]
                             waker_id: None,
                             call,
-                            #[cfg(feature = "experimental-host-interrupt")]
-                            interrupts,
+                            #[cfg(all(unix, not(feature = "baremetal")))]
+                            _interrupt_guard: interrupt_guard,
                             values,
                             waiting: first,
                         }));
@@ -616,10 +557,7 @@ impl<R> Entry for Typed<R> {
         Ok(self.function.as_ref().expect("polled after completion"))
     }
 
-    fn finish(
-        &mut self,
-        outcome: Result<(&mut StoreMut<'_>, &[RawValue]), RuntimeError>,
-    ) -> R {
+    fn finish(&mut self, outcome: Result<(&mut StoreMut<'_>, &[RawValue]), RuntimeError>) -> R {
         self.function = None;
         (self.finish)(outcome)
     }
@@ -691,7 +629,10 @@ pub(crate) fn wait_for_host_future<B: HostFutureBox>(
                 }
             }
         } else {
-            match future.as_pin_mut().poll(&mut Context::from_waker(Waker::noop())) {
+            match future
+                .as_pin_mut()
+                .poll(&mut Context::from_waker(Waker::noop()))
+            {
                 Poll::Ready(result) => HostWait::Ready(result),
                 Poll::Pending => HostWait::CannotSuspend,
             }
@@ -858,7 +799,7 @@ pub(crate) fn take_host_result() -> Result<RawResults, RuntimeError> {
 // It is expected that the interrupt happens before this function is called, so
 // that the futures can catch and react to `interrupt_registry::is_interrupted`
 // correctly.
-#[cfg(feature = "experimental-host-interrupt")]
+#[cfg(all(unix, not(feature = "baremetal")))]
 pub(crate) fn notify_pending_futures_of_interrupt(store_id: StoreId) {
     // Woken once the map is unlocked: a waker may poll its call at once,
     // which takes the map's lock again.
@@ -955,7 +896,11 @@ mod instantiation {
             Some(crate::sys::vm::TrapCode::YieldOutsideAsyncContext)
         );
         drop(call);
-        assert_eq!(instances(&store), before + 1, "the instance is not the store's");
+        assert_eq!(
+            instances(&store),
+            before + 1,
+            "the instance is not the store's"
+        );
     }
 }
 
@@ -1052,7 +997,9 @@ mod future_block {
         let block = FutureBlock::default();
         let drops = Rc::new(Cell::new(0));
         let mut first = block.place(Counted::new(&drops));
-        let polled = first.as_pin_mut().poll(&mut Context::from_waker(Waker::noop()));
+        let polled = first
+            .as_pin_mut()
+            .poll(&mut Context::from_waker(Waker::noop()));
         assert!(polled.is_ready());
         let at = address(&first);
         drop(first);

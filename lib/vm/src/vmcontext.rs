@@ -574,7 +574,7 @@ mod test_vmglobal_definition {
     fn check_vmglobal_begins_aligned() {
         let module = ModuleInfo::new();
         let offsets = VMOffsets::try_new(size_of::<*mut u8>() as u8, &module).unwrap();
-        assert_eq!(offsets.vmctx_globals_begin() % 16, 0);
+        assert_eq!(offsets.vmctx_globals_begin().as_u32() % 16, 0);
     }
 }
 

@@ -42,4 +42,6 @@ pub struct CompileModuleInfo {
     pub data_initializers: Box<[OwnedDataInitializer]>,
     /// CPU feature flags used for this compilation
     pub cpu_features: u64,
+    /// Whether compiled code polls the store's host interrupt page.
+    pub host_interrupts: bool,
 }

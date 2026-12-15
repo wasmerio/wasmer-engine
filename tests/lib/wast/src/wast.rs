@@ -521,11 +521,11 @@ impl Wast {
             RefNull(HeapType::Abstract {
                 ty: AbstractHeapType::Func,
                 ..
-            }) => Value::FuncRef(None),
+            }) => Value::null_func_ref(),
             RefNull(HeapType::Abstract {
                 ty: AbstractHeapType::Extern,
                 ..
-            }) => Value::null(),
+            }) => Value::null_extern_ref(),
             RefExtern(number) => Value::ExternRef(Some(ExternRef::new(&mut self.store, *number))),
             other => bail!("couldn't convert {other:?} to a runtime value"),
         })

@@ -29,9 +29,8 @@ use wasmer_compiler::wasmparser::HeapType;
 use wasmer_types::{
     CompileError, FunctionIndex, GlobalIndex, LocalFunctionIndex, LocalMemoryIndex, MemoryIndex,
     MemoryStyle, ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TableStyle, TagIndex,
-    Type as WasmerType, VMBuiltinFunctionIndex, VMOffsets, WasmError, WasmResult,
+    Type as WasmerType, VMBuiltinFunctionIndex, VMOffset, VMOffsets, WasmError, WasmResult,
     entity::{EntityRef, PrimaryMap, SecondaryMap},
-    vmctx_offset,
 };
 
 fn insert_mem_flags(func: &mut Function, flags: ir::MemFlagsData) -> ir::MemFlags {
@@ -196,9 +195,11 @@ pub struct FuncEnvironment<'module_environment> {
     tables: SecondaryMap<TableIndex, Option<TableData>>,
 
     table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
+    host_interrupts: bool,
 }
 
 impl<'module_environment> FuncEnvironment<'module_environment> {
+    #[allow(clippy::too_many_arguments)]
     pub fn new(
         target_config: TargetFrontendConfig,
         architecture: Architecture,
@@ -207,6 +208,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         signature_hashes: &'module_environment PrimaryMap<SignatureIndex, SignatureHash>,
         memory_styles: &'module_environment PrimaryMap<MemoryIndex, MemoryStyle>,
         table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
+        host_interrupts: bool,
     ) -> Result<Self, CompileError> {
         Ok(Self {
             target_config,
@@ -248,6 +250,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             memory_styles,
             tables: Default::default(),
             table_styles,
+            host_interrupts,
         })
     }
 
@@ -281,13 +284,12 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             {
                 (
                     self.vmctx(func),
-                    vmctx_offset(
-                        self.offsets
-                            .vmctx_fixed_funcref_table_anyfuncs(def_index)
-                            .expect("fixed funcref table must have inline VMContext storage"),
-                    )?,
+                    self.offsets
+                        .vmctx_fixed_funcref_table_anyfuncs(def_index)
+                        .expect("fixed funcref table must have inline VMContext storage")
+                        .try_into()?,
                     TableSize::Static {
-                        bound: table.minimum,
+                        bound: table.minimum(),
                     },
                     u32::from(self.offsets.size_of_vmcaller_checked_anyfunc()),
                     true,
@@ -296,12 +298,14 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                 let (ptr, base_offset, current_elements_offset) = {
                     let vmctx = self.vmctx(func);
                     if let Some(def_index) = self.module.local_table_index(index) {
-                        let base_offset =
-                            vmctx_offset(self.offsets.vmctx_vmtable_definition_base(def_index))?;
-                        let current_elements_offset = vmctx_offset(
-                            self.offsets
-                                .vmctx_vmtable_definition_current_elements(def_index),
-                        )?;
+                        let base_offset = self
+                            .offsets
+                            .vmctx_vmtable_definition_base(def_index)
+                            .try_into()?;
+                        let current_elements_offset = self
+                            .offsets
+                            .vmctx_vmtable_definition_current_elements(def_index)
+                            .try_into()?;
                         (vmctx, base_offset, current_elements_offset)
                     } else {
                         let from_offset = self.offsets.vmctx_vmtable_import(index);
@@ -309,7 +313,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                             insert_mem_flags(func, MemFlagsData::trusted().with_readonly(true));
                         let table = func.create_global_value(ir::GlobalValueData::Load {
                             base: vmctx,
-                            offset: Offset32::new(vmctx_offset(from_offset)?),
+                            offset: Offset32::new(from_offset.try_into()?),
                             global_type: pointer_type,
                             flags,
                         });
@@ -320,7 +324,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     }
                 };
 
-                let flags = if Some(table.minimum) == table.maximum {
+                let flags = if Some(table.minimum()) == table.maximum() {
                     // A fixed-size table can't be resized so its base address won't
                     // change.
                     insert_mem_flags(func, MemFlagsData::trusted().with_readonly(true))
@@ -334,9 +338,9 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     flags,
                 });
 
-                let bound = if Some(table.minimum) == table.maximum {
+                let bound = if Some(table.minimum()) == table.maximum() {
                     TableSize::Static {
-                        bound: table.minimum,
+                        bound: table.minimum(),
                     }
                 } else {
                     let flags = insert_mem_flags(func, MemFlagsData::trusted());
@@ -374,6 +378,31 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
             self.vmctx = Some(vmctx);
             vmctx
         })
+    }
+
+    pub(crate) fn emit_interrupt_check(
+        &mut self,
+        builder: &mut FunctionBuilder<'_>,
+    ) -> WasmResult<()> {
+        if !self.host_interrupts {
+            return Ok(());
+        }
+        let pointer_type = self.pointer_type();
+        let vmctx = self.vmctx(builder.func);
+        let vmctx = materialize_global_value(&mut builder.cursor(), pointer_type, vmctx);
+        let page = builder.ins().load(
+            pointer_type,
+            MemFlagsData::trusted().with_readonly(true),
+            vmctx,
+            i32::try_from(self.offsets.vmctx_interrupt_slot())?,
+        );
+        // Revoking read access makes the load trap. Volatile keeps the poll
+        // even though its result is unused and the page address is invariant.
+        let flags = MemFlagsData::new()
+            .with_trap_code(Some(crate::TRAP_INTERRUPT))
+            .with_volatile(true);
+        builder.ins().load(ir::types::I8, flags, page, 0);
+        Ok(())
     }
 
     fn get_table_fill_sig(&mut self, func: &mut Function) -> ir::SigRef {
@@ -1326,7 +1355,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         mem_flags.set_readonly(true);
 
         // Load the callee address.
-        let body_offset = vmctx_offset(self.offsets.vmctx_builtin_function(callee_func_idx))?;
+        let body_offset = i32::try_from(self.offsets.vmctx_builtin_function(callee_func_idx))?;
         let func_addr = pos.ins().load(pointer_type, mem_flags, base, body_offset);
 
         Ok((base, func_addr))
@@ -1551,13 +1580,13 @@ impl FuncEnvironment<'_> {
     fn inline_memory_definition(&self, index: MemoryIndex) -> Option<LocalMemoryIndex> {
         self.module
             .local_memory_index(index)
-            .filter(|_| !self.module.memories[index].shared)
+            .filter(|_| !self.module.memories[index].is_shared())
     }
 
     /// The `VMContext` offset of the pointer to the `VMMemoryDefinition` of a
     /// memory that is not stored inline: an imported memory, or a shared
     /// memory defined by this module, whose slot holds the pointer.
-    fn memory_definition_pointer_offset(&self, index: MemoryIndex) -> u32 {
+    fn memory_definition_pointer_offset(&self, index: MemoryIndex) -> VMOffset {
         match self.module.local_memory_index(index) {
             Some(local) => self.offsets.vmctx_vmmemory_definition(local),
             None => self.offsets.vmctx_vmmemory_import_definition(index),
@@ -1574,19 +1603,21 @@ impl FuncEnvironment<'_> {
         let (ptr, base_offset, current_length_offset) = {
             let vmctx = self.vmctx(func);
             if let Some(def_index) = self.inline_memory_definition(index) {
-                let base_offset =
-                    vmctx_offset(self.offsets.vmctx_vmmemory_definition_base(def_index))?;
-                let current_length_offset = vmctx_offset(
-                    self.offsets
-                        .vmctx_vmmemory_definition_current_length(def_index),
-                )?;
+                let base_offset = self
+                    .offsets
+                    .vmctx_vmmemory_definition_base(def_index)
+                    .try_into()?;
+                let current_length_offset = self
+                    .offsets
+                    .vmctx_vmmemory_definition_current_length(def_index)
+                    .try_into()?;
                 (vmctx, base_offset, current_length_offset)
             } else {
                 let from_offset = self.memory_definition_pointer_offset(index);
                 let flags = insert_mem_flags(func, ir::MemFlagsData::trusted().with_readonly(true));
                 let memory = func.create_global_value(ir::GlobalValueData::Load {
                     base: vmctx,
-                    offset: Offset32::new(vmctx_offset(from_offset)?),
+                    offset: Offset32::new(from_offset.try_into()?),
                     global_type: pointer_type,
                     flags,
                 });
@@ -1658,13 +1689,13 @@ impl FuncEnvironment<'_> {
             if let Some(def_index) = self.module.local_global_index(index) {
                 let from_offset = self.offsets.vmctx_vmglobal_definition(def_index);
                 let global = func.create_global_value(ir::GlobalValueData::VMContext);
-                (global, vmctx_offset(from_offset)?)
+                (global, from_offset.try_into()?)
             } else {
                 let from_offset = self.offsets.vmctx_vmglobal_import_definition(index);
                 let flags = insert_mem_flags(func, MemFlagsData::trusted());
                 let global = func.create_global_value(ir::GlobalValueData::Load {
                     base: vmctx,
-                    offset: Offset32::new(vmctx_offset(from_offset)?),
+                    offset: Offset32::new(from_offset.try_into()?),
                     global_type: pointer_type,
                     flags,
                 });
@@ -1893,7 +1924,7 @@ impl FuncEnvironment<'_> {
 
         // If necessary, check the signature.
         match self.table_styles[table_index] {
-            TableStyle::CallerChecksSignature => {
+            TableStyle::CallerChecksSignature | TableStyle::ReadonlyCallerChecksSignature => {
                 let sig_hash_type = ir::types::I64;
                 let expected_sig_hash = builder.ins().iconst(
                     sig_hash_type,
@@ -1991,18 +2022,18 @@ impl FuncEnvironment<'_> {
 
             // Load the callee address.
             let body_offset =
-                vmctx_offset(self.offsets.vmctx_vmfunction_import_body(callee_index))?;
+                i32::try_from(self.offsets.vmctx_vmfunction_import_body(callee_index))?;
             let func_addr = builder
                 .ins()
                 .load(pointer_type, mem_flags, base, body_offset);
 
             // First append the callee vmctx address.
             let vmctx_arg_offset =
-                vmctx_offset(self.offsets.vmctx_vmfunction_import_vmctx(callee_index))?;
+                i32::try_from(self.offsets.vmctx_vmfunction_import_vmctx(callee_index))?;
             let vmctx = builder
                 .ins()
                 .load(pointer_type, mem_flags, base, vmctx_arg_offset);
-            let convention_offset = vmctx_offset(
+            let convention_offset = i32::try_from(
                 self.offsets
                     .vmctx_vmfunction_import_uses_tail_call_conv(callee_index),
             )?;
@@ -2235,7 +2266,7 @@ impl FuncEnvironment<'_> {
         index: MemoryIndex,
         _heap: Heap,
     ) -> WasmResult<ir::Value> {
-        if self.module.memories[index].shared {
+        if self.module.memories[index].is_shared() {
             let (func_sig, index_arg, func_idx) = self.get_memory_size_func(pos.func, index);
             let memory_index = pos.ins().iconst(I32, index_arg as i64);
             let (vmctx, func_addr) =
@@ -2252,10 +2283,12 @@ impl FuncEnvironment<'_> {
         let (definition, offset) = if let Some(local) = self.inline_memory_definition(index) {
             (
                 vmctx,
-                vmctx_offset(self.offsets.vmctx_vmmemory_definition_current_length(local))?,
+                self.offsets
+                    .vmctx_vmmemory_definition_current_length(local)
+                    .try_into()?,
             )
         } else {
-            let offset = vmctx_offset(self.memory_definition_pointer_offset(index))?;
+            let offset = i32::try_from(self.memory_definition_pointer_offset(index))?;
             let flags = MemFlagsData::trusted().with_readonly(true);
             let definition = pos.ins().load(pointer_type, flags, vmctx, offset);
             (

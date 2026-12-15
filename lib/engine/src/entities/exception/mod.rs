@@ -1,7 +1,7 @@
 pub(crate) mod inner;
 pub(crate) use inner::*;
 
-use crate::{AsStoreMut, AsStoreRef, RuntimeError, Tag, Value, vm::VMExceptionRef};
+use crate::{AsStoreMut, AsStoreRef, ExceptionError, Tag, Value, vm::VMExceptionRef};
 
 /// A WebAssembly `exception` instance.
 ///
@@ -38,15 +38,17 @@ impl Exception {
     ///
     /// # Errors
     ///
-    /// Returns an error if `tag` or a value of `payload` comes from another
-    /// store, if `payload` does not have one value of the type of each
-    /// parameter of `tag`, or if the backend has no exceptions (only `sys`
-    /// does).
+    /// Returns [`ExceptionError::DifferentStores`] if `tag` or a value of
+    /// `payload` comes from another store,
+    /// [`ExceptionError::PayloadMismatch`] if `payload` does not have one
+    /// value of the type of each parameter of `tag`, and
+    /// [`ExceptionError::Unsupported`] if the backend has no exceptions (only
+    /// `sys` does).
     pub fn new(
         store: &mut impl AsStoreMut,
         tag: &Tag,
         payload: &[Value],
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, ExceptionError> {
         BackendException::new(store, tag, payload).map(Self)
     }
 

@@ -375,7 +375,7 @@ pub(crate) enum CallStore<'a> {
 impl CallStore<'_> {
     #[cfg_attr(
         not(any(
-            feature = "experimental-host-interrupt",
+            all(unix, feature = "sys", not(feature = "baremetal")),
             feature = "js",
             feature = "v8"
         )),
@@ -508,7 +508,7 @@ impl Drop for SharedState {
 ///   multi-threaded runtime. A waker may fire on any thread, as long as all
 ///   it does is tell the owning thread to poll. Another thread ends a guest
 ///   that does not return with the store's interrupter
-///   (`Store::interrupter`, with `experimental-host-interrupt` on Unix).
+///   (`Store::interrupter` on Unix with the `sys` backend).
 /// - **A host function re-enters the guest** with the store it was given.
 ///   Code it reaches through frames that carry no reference, such as a
 ///   callback of an embedded engine, uses a handle inside

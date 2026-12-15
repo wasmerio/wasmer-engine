@@ -89,9 +89,20 @@ impl CraneliftCompiler {
         let memory_styles = &compile_info.memory_styles;
         let table_styles = &compile_info.table_styles;
         let module = &compile_info.module;
+        let num_threads = self.config.num_threads.get();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .unwrap();
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation_state, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                &pool,
+                module,
+                module_translation_state,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
 
         let signatures = module
@@ -131,6 +142,7 @@ impl CraneliftCompiler {
                 signature_hashes,
                 memory_styles,
                 table_styles,
+                compile_info.host_interrupts,
             )?;
             context.func.name = match get_function_name(&mut context.func, func_index) {
                 ExternalName::User(nameref) => {
@@ -249,11 +261,6 @@ impl CraneliftCompiler {
             })
         };
 
-        let num_threads = self.config.num_threads.get();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(num_threads)
-            .build()
-            .unwrap();
         let object_files = {
             use wasmer_compiler::WASM_LARGE_FUNCTION_THRESHOLD;
 
@@ -360,8 +367,8 @@ impl CraneliftCompiler {
 }
 
 impl Compiler for CraneliftCompiler {
-    fn name(&self) -> &str {
-        "cranelift"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Cranelift
     }
 
     fn uses_tail_call_conv(&self) -> bool {
@@ -374,6 +381,10 @@ impl Compiler for CraneliftCompiler {
 
     fn get_debugger(&self) -> Option<wasmer_compiler::Debugger> {
         self.config.debugger
+    }
+
+    fn host_interrupts_enabled(&self) -> bool {
+        self.config.host_interrupts
     }
 
     fn deterministic_id(&self) -> String {
@@ -394,6 +405,12 @@ impl Compiler for CraneliftCompiler {
         if self.config.allow_experimental_unaligned_memory_accesses {
             components.push(Component::ExperimentalUnalignedMemoryAccesses);
         }
+        if self.host_interrupts_enabled() {
+            components.push(Component::HostInterrupts);
+        }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()
@@ -504,7 +521,7 @@ fn translate_ir_trapcode(trap: ir::TrapCode) -> TrapCode {
     } else if trap == crate::TRAP_UNREACHABLE {
         TrapCode::UnreachableCodeReached
     } else if trap == crate::TRAP_INTERRUPT {
-        unimplemented!("Interrupts not supported")
+        TrapCode::HostInterrupt
     } else if trap == crate::TRAP_NULL_REFERENCE || trap == crate::TRAP_NULL_I31_REF {
         unimplemented!("Null reference not supported")
     } else {

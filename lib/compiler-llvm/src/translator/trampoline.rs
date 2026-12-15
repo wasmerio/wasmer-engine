@@ -1,6 +1,3 @@
-// TODO: Remove
-#![allow(unused)]
-
 use crate::{
     abi::{LLVMAbi, get_abi},
     config::LLVM,
@@ -18,17 +15,15 @@ use inkwell::{
     passes::PassBuilderOptions,
     targets::{FileType, TargetMachine},
     types::FunctionType,
-    values::{BasicMetadataValueEnum, FunctionValue},
+    values::FunctionValue,
 };
 use std::{cmp, convert::TryInto};
-use target_lexicon::{BinaryFormat, Triple};
+use target_lexicon::Triple;
 use wasmer_compiler::{
     misc::{CompiledFunctionExt, CompiledKind},
     types::{function::Compilation, module::CompileModuleInfo},
 };
-use wasmer_types::{
-    CompileError, FunctionIndex, FunctionType as FuncType, LocalFunctionIndex, entity::PrimaryMap,
-};
+use wasmer_types::{CompileError, FunctionType as FuncType};
 use wasmer_vm::MemoryStyle;
 
 pub struct FuncTrampoline {
@@ -36,35 +31,16 @@ pub struct FuncTrampoline {
     target_machine: TargetMachine,
     target_triple: Triple,
     abi: LLVMAbi,
-    binary_fmt: BinaryFormat,
-    func_section: String,
 }
 
-const FUNCTION_SECTION_ELF: &str = "__TEXT,wasmer_trmpl"; // Needs to be between 1 and 16 chars
-const FUNCTION_SECTION_MACHO: &str = "wasmer_trmpl"; // Needs to be between 1 and 16 chars
-
 impl FuncTrampoline {
-    pub fn new(
-        target_machine: TargetMachine,
-        target_triple: Triple,
-        binary_fmt: BinaryFormat,
-    ) -> Result<Self, CompileError> {
+    pub fn new(target_machine: TargetMachine, target_triple: Triple) -> Result<Self, CompileError> {
         let abi = get_abi(&target_machine)?;
         Ok(Self {
             ctx: Context::create(),
             target_machine,
             target_triple,
             abi,
-            func_section: match binary_fmt {
-                BinaryFormat::Elf => FUNCTION_SECTION_ELF.to_string(),
-                BinaryFormat::Macho => FUNCTION_SECTION_MACHO.to_string(),
-                _ => {
-                    return Err(CompileError::UnsupportedTarget(format!(
-                        "Unsupported binary format: {binary_fmt:?}",
-                    )));
-                }
-            },
-            binary_fmt,
         })
     }
 
@@ -231,7 +207,6 @@ impl FuncTrampoline {
         ty: &FuncType,
         config: &LLVM,
         function: &CompiledKind,
-        dynamic_trampoline_index: u32,
         module_hash: &Option<String>,
     ) -> Result<Compilation, CompileError> {
         let target_machine = &self.target_machine;
@@ -313,7 +288,7 @@ impl FuncTrampoline {
             // like an imported memory (see `CtxType::memory`).
             let local_memory_index = wasm_module.local_memory_index(memory_index);
             let inline_memory_index =
-                local_memory_index.filter(|_| !wasm_module.memories[memory_index].shared);
+                local_memory_index.filter(|_| !wasm_module.memories[memory_index].is_shared());
             let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
                 let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
                 let offset = intrinsics.i32_ty.const_int(offset.into(), false);

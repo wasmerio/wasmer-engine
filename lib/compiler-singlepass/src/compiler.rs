@@ -1,38 +1,29 @@
 //! Support for compiling with Singlepass.
-// Allow unused imports while developing.
-#![allow(unused_imports, dead_code)]
 
 use crate::codegen::FuncGen;
-use crate::config::{self, Singlepass};
+use crate::config::Singlepass;
 use crate::elf::{self, CompileOutput};
 use crate::machine::Machine;
 use crate::machine::{gen_std_dynamic_import_trampoline, gen_std_trampoline};
 use crate::machine_arm64::MachineARM64;
 use crate::machine_riscv::MachineRiscv;
 use crate::machine_x64::MachineX86_64;
-use crate::unwind::UnwindFrame;
-#[cfg(feature = "unwind")]
-use crate::unwind::create_systemv_cie;
 use enumset::EnumSet;
-#[cfg(feature = "unwind")]
-use gimli::write::{EhFrame, FrameTable, Writer};
 use itertools::Itertools;
 use rayon::prelude::{IntoParallelIterator, ParallelIterator};
-use std::collections::HashMap;
 use std::sync::Arc;
 use wasmer_compiler::WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE;
-use wasmer_compiler::misc::{CompiledKind, save_assembly_to_file, types_to_signature};
+use wasmer_compiler::misc::CompiledKind;
 use wasmer_compiler::progress::ProgressContext;
 use wasmer_compiler::{
-    Compiler, CompilerConfig, FunctionBinaryReader, FunctionBodyData, MiddlewareBinaryReader,
-    ModuleMiddleware, ModuleMiddlewareChain, ModuleTranslationState, WasmSourceMap,
+    Compiler, FunctionBinaryReader, FunctionBodyData, MiddlewareBinaryReader, ModuleMiddleware,
+    ModuleMiddlewareChain, ModuleTranslationState, WasmSourceMap,
     types::{function::Compilation, module::CompileModuleInfo},
 };
-use wasmer_types::entity::{EntityRef, PrimaryMap};
+use wasmer_types::entity::PrimaryMap;
 use wasmer_types::target::{Architecture, CallingConvention, CpuFeature, Target};
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, LocalFunctionIndex,
-    MemoryIndex, ModuleInfo, TableIndex, TrapCode, TrapInformation, Type, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionIndex, LocalFunctionIndex, VMOffsets,
 };
 
 /// A compiler that compiles a WebAssembly module with Singlepass.
@@ -46,11 +37,6 @@ impl SinglepassCompiler {
     /// Creates a new Singlepass compiler
     pub fn new(config: Singlepass) -> Self {
         Self { config }
-    }
-
-    /// Gets the config for this Compiler
-    fn config(&self) -> &Singlepass {
-        &self.config
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -94,13 +80,19 @@ impl SinglepassCompiler {
 
         let module = &compile_info.module;
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                pool,
+                module,
+                module_translation,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
         let total_function_call_trampolines = module.signatures.len() as u64;
         let total_dynamic_trampolines = module.num_imported_functions as u64;
         let total_steps = WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE
-            * ((total_dynamic_trampolines + total_function_call_trampolines) as u64)
+            * (total_dynamic_trampolines + total_function_call_trampolines)
             + function_body_inputs
                 .iter()
                 .map(|(_, body)| body.data.len() as u64)
@@ -110,7 +102,7 @@ impl SinglepassCompiler {
             .map(|cb| ProgressContext::new(cb, total_steps, "singlepass::functions"));
 
         let memory_styles = &compile_info.memory_styles;
-        let table_styles = &compile_info.table_styles;
+        let host_interrupts = compile_info.host_interrupts;
         let vmoffsets =
             VMOffsets::try_new(8, &compile_info.module).map_err(CompileError::Resource)?;
         let module = &compile_info.module;
@@ -146,7 +138,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -169,7 +161,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -195,7 +187,7 @@ impl SinglepassCompiler {
                             &self.config,
                             &vmoffsets,
                             memory_styles,
-                            table_styles,
+                            host_interrupts,
                             i,
                             &locals,
                             machine,
@@ -307,12 +299,16 @@ impl SinglepassCompiler {
 }
 
 impl Compiler for SinglepassCompiler {
-    fn name(&self) -> &str {
-        "singlepass"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Singlepass
     }
 
     fn get_debugger(&self) -> Option<wasmer_compiler::Debugger> {
         self.config.debugger
+    }
+
+    fn host_interrupts_enabled(&self) -> bool {
+        self.config.host_interrupts
     }
 
     fn deterministic_id(&self) -> String {
@@ -325,6 +321,12 @@ impl Compiler for SinglepassCompiler {
         if self.config.allow_experimental_unaligned_memory_accesses {
             components.push(Component::ExperimentalUnalignedMemoryAccesses);
         }
+        if self.host_interrupts_enabled() {
+            components.push(Component::HostInterrupts);
+        }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()
@@ -383,12 +385,10 @@ impl Compiler for SinglepassCompiler {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::str::FromStr;
     use target_lexicon::triple;
     use wasmer_compiler::Features;
     use wasmer_types::{
-        MemoryStyle, TableStyle,
-        target::{CpuFeature, Triple},
+        MemoryIndex, MemoryStyle, ModuleInfo, TableIndex, TableStyle, target::CpuFeature,
     };
 
     fn dummy_compilation_ingredients<'a>() -> (
@@ -404,6 +404,7 @@ mod tests {
             function_max_stack_usage: PrimaryMap::new(),
             data_initializers: Vec::new().into_boxed_slice(),
             cpu_features: 0,
+            host_interrupts: false,
         };
         let module_translation = ModuleTranslationState::new();
         let function_body_inputs = PrimaryMap::<LocalFunctionIndex, FunctionBodyData<'_>>::new();

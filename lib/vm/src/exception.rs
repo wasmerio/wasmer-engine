@@ -79,9 +79,7 @@ pub struct VMExceptionRef(pub StoreHandle<VMExceptionObj>);
 impl VMExceptionRef {
     /// Converts the [`VMExceptionRef`] into a `RawValue`.
     pub fn into_raw(self) -> RawValue {
-        RawValue {
-            exnref: self.to_u32_exnref(),
-        }
+        RawValue::from_exnref(self.to_u32_exnref())
     }
 
     /// Gets the raw u32 exnref value.
@@ -95,7 +93,7 @@ impl VMExceptionRef {
     /// `raw` must be a valid `VMExceptionRef` instance.
     pub unsafe fn from_raw(store_id: StoreId, raw: RawValue) -> Option<Self> {
         unsafe {
-            InternalStoreHandle::from_index(raw.exnref as usize)
+            InternalStoreHandle::from_index(raw.exnref() as usize)
                 .map(|handle| Self(StoreHandle::from_internal(store_id, handle)))
         }
     }

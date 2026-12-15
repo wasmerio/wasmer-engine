@@ -144,9 +144,7 @@ impl MachineARM64 {
                     let tmp = if let Some(wanted) = wanted {
                         wanted
                     } else {
-                        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let tmp = self.acquire_temp_gpr()?;
                         temps.push(tmp);
                         tmp
                     };
@@ -164,9 +162,7 @@ impl MachineARM64 {
                     let tmp = if let Some(wanted) = wanted {
                         wanted
                     } else {
-                        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let tmp = self.acquire_temp_gpr()?;
                         temps.push(tmp);
                         tmp
                     };
@@ -184,14 +180,11 @@ impl MachineARM64 {
                     let tmp = if let Some(wanted) = wanted {
                         wanted
                     } else {
-                        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let tmp = self.acquire_temp_gpr()?;
                         temps.push(tmp);
                         tmp
                     };
-                    self.assembler
-                        .emit_mov_imm(Location::GPR(tmp), val as u64)?;
+                    self.assembler.emit_mov_imm(Location::GPR(tmp), val)?;
                     Ok(Location::GPR(tmp))
                 }
             }
@@ -199,9 +192,7 @@ impl MachineARM64 {
                 let tmp = if let Some(wanted) = wanted {
                     wanted
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     temps.push(tmp);
                     tmp
                 };
@@ -287,9 +278,7 @@ impl MachineARM64 {
         match src {
             Location::SIMD(_) => Ok(src),
             Location::GPR(_) => {
-                let tmp = self.acquire_temp_simd().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp simd".to_owned())
-                })?;
+                let tmp = self.acquire_temp_simd()?;
                 temps.push(tmp);
                 if read_val {
                     self.assembler.emit_mov(sz, src, Location::SIMD(tmp))?;
@@ -300,12 +289,8 @@ impl MachineARM64 {
                 if self.compatible_imm(val as i64, allow_imm) {
                     Ok(src)
                 } else {
-                    let gpr = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
-                    let tmp = self.acquire_temp_simd().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp simd".to_owned())
-                    })?;
+                    let gpr = self.acquire_temp_gpr()?;
+                    let tmp = self.acquire_temp_simd()?;
                     temps.push(tmp);
                     self.assembler
                         .emit_mov_imm(Location::GPR(gpr), val as u64)?;
@@ -319,12 +304,8 @@ impl MachineARM64 {
                 if self.compatible_imm(val as i64, allow_imm) {
                     Ok(src)
                 } else {
-                    let gpr = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
-                    let tmp = self.acquire_temp_simd().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp simd".to_owned())
-                    })?;
+                    let gpr = self.acquire_temp_gpr()?;
+                    let tmp = self.acquire_temp_simd()?;
                     temps.push(tmp);
                     self.assembler
                         .emit_mov_imm(Location::GPR(gpr), (val as i64) as u64)?;
@@ -338,15 +319,10 @@ impl MachineARM64 {
                 if self.compatible_imm(val as i64, allow_imm) {
                     Ok(src)
                 } else {
-                    let gpr = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
-                    let tmp = self.acquire_temp_simd().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp simd".to_owned())
-                    })?;
+                    let gpr = self.acquire_temp_gpr()?;
+                    let tmp = self.acquire_temp_simd()?;
                     temps.push(tmp);
-                    self.assembler
-                        .emit_mov_imm(Location::GPR(gpr), val as u64)?;
+                    self.assembler.emit_mov_imm(Location::GPR(gpr), val)?;
                     self.assembler
                         .emit_mov(sz, Location::GPR(gpr), Location::SIMD(tmp))?;
                     self.release_gpr(gpr);
@@ -354,9 +330,7 @@ impl MachineARM64 {
                 }
             }
             Location::Memory(reg, val) => {
-                let tmp = self.acquire_temp_simd().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp simd".to_owned())
-                })?;
+                let tmp = self.acquire_temp_simd()?;
                 temps.push(tmp);
                 if read_val {
                     let offsize = if sz == Size::S32 {
@@ -374,9 +348,7 @@ impl MachineARM64 {
                         self.assembler
                             .emit_ldur(sz, Location::SIMD(tmp), reg, val)?;
                     } else {
-                        let gpr = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let gpr = self.acquire_temp_gpr()?;
                         self.assembler
                             .emit_mov_imm(Location::GPR(gpr), (val as i64) as u64)?;
                         self.assembler.emit_ldr(
@@ -516,9 +488,7 @@ impl MachineARM64 {
                 } else if self.compatible_imm(offset as i64, ImmType::UnscaledOffset) {
                     self.assembler.emit_ldur(Size::S64, dest, addr, offset)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldr(
@@ -554,9 +524,7 @@ impl MachineARM64 {
                 } else if self.compatible_imm(offset as i64, ImmType::UnscaledOffset) {
                     self.assembler.emit_ldur(Size::S32, dest, addr, offset)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldr(
@@ -590,9 +558,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetWord) {
                     self.assembler.emit_ldrsw(Size::S64, dest, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldrsw(
@@ -626,9 +592,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetHWord) {
                     self.assembler.emit_ldrh(Size::S32, dest, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldrh(
@@ -662,9 +626,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetHWord) {
                     self.assembler.emit_ldrsh(sz, dest, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldrsh(
@@ -698,9 +660,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetByte) {
                     self.assembler.emit_ldrb(Size::S32, dest, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldrb(
@@ -734,9 +694,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetByte) {
                     self.assembler.emit_ldrsb(sz, dest, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_ldrsb(
@@ -767,9 +725,7 @@ impl MachineARM64 {
                 } else if self.compatible_imm(offset as i64, ImmType::UnscaledOffset) {
                     self.assembler.emit_stur(Size::S64, dst, addr, offset)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_str(
@@ -797,9 +753,7 @@ impl MachineARM64 {
                 } else if self.compatible_imm(offset as i64, ImmType::UnscaledOffset) {
                     self.assembler.emit_stur(Size::S32, dst, addr, offset)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_str(
@@ -825,9 +779,7 @@ impl MachineARM64 {
                 if self.compatible_imm(offset as i64, ImmType::OffsetHWord) {
                     self.assembler.emit_strh(Size::S32, dst, src)?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_strh(
@@ -854,9 +806,7 @@ impl MachineARM64 {
                     self.assembler
                         .emit_strb(Size::S32, dst, Location::Memory(addr, offset))?;
                 } else {
-                    let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                        CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                    })?;
+                    let tmp = self.acquire_temp_gpr()?;
                     self.assembler
                         .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                     self.assembler.emit_strb(
@@ -888,9 +838,7 @@ impl MachineARM64 {
                 self.assembler.emit_cset(Size::S32, ret, c)?;
             }
             Location::Memory(_, _) => {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 self.emit_relaxed_cmp(Size::S64, loc_b, loc_a)?;
                 self.assembler.emit_cset(Size::S32, Location::GPR(tmp), c)?;
                 self.move_location(Size::S32, Location::GPR(tmp), ret)?;
@@ -916,9 +864,7 @@ impl MachineARM64 {
                 self.assembler.emit_cset(Size::S32, ret, c)?;
             }
             Location::Memory(_, _) => {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 self.emit_relaxed_cmp(Size::S32, loc_b, loc_a)?;
                 self.assembler.emit_cset(Size::S32, Location::GPR(tmp), c)?;
                 self.move_location(Size::S32, Location::GPR(tmp), ret)?;
@@ -945,9 +891,7 @@ impl MachineARM64 {
         unaligned_atomic: Label,
         cb: F,
     ) -> Result<(), CompileError> {
-        let tmp_addr = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp_addr = self.acquire_temp_gpr()?;
 
         // Reusing `tmp_addr` for temporary indirection here, since it's not used before the last reference to `{base,bound}_loc`.
         let (base_loc, bound_loc) = if imported_memories {
@@ -967,12 +911,8 @@ impl MachineARM64 {
             )
         };
 
-        let tmp_base = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
-        let tmp_bound = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp_base = self.acquire_temp_gpr()?;
+        let tmp_bound = self.acquire_temp_gpr()?;
 
         // Load base into temporary register.
         self.emit_relaxed_ldr64(Size::S64, Location::GPR(tmp_base), base_loc)?;
@@ -998,9 +938,7 @@ impl MachineARM64 {
                     Location::GPR(tmp_bound),
                 )?;
             } else {
-                let tmp2 = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp2 = self.acquire_temp_gpr()?;
                 self.assembler
                     .emit_mov_imm(Location::GPR(tmp2), value_size as u64)?;
                 self.assembler.emit_sub(
@@ -1028,9 +966,7 @@ impl MachineARM64 {
                     Location::GPR(tmp_addr),
                 )?;
             } else {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 self.assembler
                     .emit_mov_imm(Location::GPR(tmp), memarg.offset as _)?;
                 self.assembler.emit_adds(
@@ -1116,7 +1052,7 @@ impl MachineARM64 {
                         Location::Imm8(16),
                         Location::GPR(GPR::XzrSp),
                     )?;
-                    8
+                    REG_BYTES as i32
                 };
                 self.assembler
                     .emit_stur(Size::S64, src, GPR::XzrSp, offset)?;
@@ -1134,7 +1070,7 @@ impl MachineARM64 {
                         Location::Imm8(16),
                         Location::GPR(GPR::XzrSp),
                     )?;
-                    8
+                    REG_BYTES as i32
                 };
                 self.assembler
                     .emit_stur(Size::S64, src, GPR::XzrSp, offset)?;
@@ -1173,7 +1109,7 @@ impl MachineARM64 {
     fn emit_pop(&mut self, sz: Size, dst: Location) -> Result<(), CompileError> {
         match (sz, dst) {
             (Size::S64, Location::GPR(_)) | (Size::S64, Location::SIMD(_)) => {
-                let offset = if self.pushed { 8 } else { 0 };
+                let offset = if self.pushed { REG_BYTES as i32 } else { 0 };
                 self.assembler
                     .emit_ldur(Size::S64, dst, GPR::XzrSp, offset)?;
                 if self.pushed {
@@ -1216,8 +1152,8 @@ impl MachineARM64 {
 
     fn set_default_nan(&mut self) -> Result<GPR, CompileError> {
         // Return registers may already be populated. Keep the saved FPCR out of
-        // the temp pool and X17, which move_location uses as scratch.
-        let old_fpcr = GPR::X16;
+        // the temp pool and X16, which move_location uses as scratch.
+        let old_fpcr = SCRATCH2_REG;
         self.assembler.emit_read_fpcr(old_fpcr)?;
         // DN is bit 25 of FPCR.
         self.assembler.emit_or(
@@ -1231,14 +1167,10 @@ impl MachineARM64 {
     }
     fn set_trap_enabled(&mut self, temps: &mut Vec<GPR>) -> Result<GPR, CompileError> {
         // temporarily set FPCR to DefaultNan
-        let old_fpcr = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let old_fpcr = self.acquire_temp_gpr()?;
         temps.push(old_fpcr);
         self.assembler.emit_read_fpcr(old_fpcr)?;
-        let new_fpcr = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let new_fpcr = self.acquire_temp_gpr()?;
         temps.push(new_fpcr);
         self.assembler
             .emit_mov(Size::S64, Location::GPR(old_fpcr), Location::GPR(new_fpcr))?;
@@ -1254,9 +1186,7 @@ impl MachineARM64 {
 
     fn reset_exception_fpsr(&mut self) -> Result<(), CompileError> {
         // reset exception count in FPSR
-        let fpsr = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let fpsr = self.acquire_temp_gpr()?;
         self.assembler.emit_read_fpsr(fpsr)?;
         // IOC is 0
         self.assembler
@@ -1266,9 +1196,7 @@ impl MachineARM64 {
         Ok(())
     }
     fn read_fpsr(&mut self) -> Result<GPR, CompileError> {
-        let fpsr = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let fpsr = self.acquire_temp_gpr()?;
         self.assembler.emit_read_fpsr(fpsr)?;
         Ok(fpsr)
     }
@@ -1430,31 +1358,28 @@ impl Machine for MachineARM64 {
         None
     }
 
-    fn pick_temp_gpr(&self) -> Option<GPR> {
-        for r in Self::TEMP_GPRS {
-            if !self.used_gprs_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
-    fn acquire_temp_gpr(&mut self) -> Option<GPR> {
-        let gpr = self.pick_temp_gpr();
-        if let Some(x) = gpr {
-            self.used_gprs_insert(x);
-        }
-        gpr
+    fn acquire_temp_gpr(&mut self) -> Result<GPR, CompileError> {
+        let gpr = Self::TEMP_GPRS
+            .iter()
+            .copied()
+            .find(|r| !self.used_gprs_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp GPR".to_owned())
+            })?;
+        self.used_gprs_insert(gpr);
+        Ok(gpr)
     }
 
     fn release_gpr(&mut self, gpr: GPR) {
         assert!(self.used_gprs_remove(&gpr));
     }
 
-    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> GPR {
-        assert!(!self.used_gprs_contains(&gpr));
+    fn reserve_unused_temp_gpr(&mut self, gpr: GPR) -> Result<GPR, CompileError> {
+        if self.used_gprs_contains(&gpr) {
+            codegen_error!("Singlepass cannot reserve already used GPR {gpr:?}");
+        }
         self.used_gprs_insert(gpr);
-        gpr
+        Ok(gpr)
     }
 
     fn reserve_gpr(&mut self, gpr: GPR) {
@@ -1490,21 +1415,16 @@ impl Machine for MachineARM64 {
         None
     }
 
-    fn pick_temp_simd(&self) -> Option<NEON> {
-        for r in Self::TEMP_SIMDS {
-            if !self.used_simd_contains(r) {
-                return Some(*r);
-            }
-        }
-        None
-    }
-
-    fn acquire_temp_simd(&mut self) -> Option<NEON> {
-        let simd = self.pick_temp_simd();
-        if let Some(x) = simd {
-            self.used_simd_insert(x);
-        }
-        simd
+    fn acquire_temp_simd(&mut self) -> Result<NEON, CompileError> {
+        let simd = Self::TEMP_SIMDS
+            .iter()
+            .copied()
+            .find(|r| !self.used_simd_contains(r))
+            .ok_or_else(|| {
+                CompileError::Codegen("Singlepass cannot acquire temp SIMD".to_owned())
+            })?;
+        self.used_simd_insert(simd);
+        Ok(simd)
     }
 
     fn reserve_simd(&mut self, simd: NEON) {
@@ -1517,9 +1437,9 @@ impl Machine for MachineARM64 {
 
     fn push_used_simd(&mut self, used_neons: &[NEON]) -> Result<usize, CompileError> {
         let stack_adjust = if used_neons.len() % 2 == 1 {
-            (used_neons.len() * 8) as u32 + 8
+            (used_neons.len() * REG_BYTES) as u32 + REG_BYTES as u32
         } else {
-            (used_neons.len() * 8) as u32
+            (used_neons.len() * REG_BYTES) as u32
         };
         self.extend_stack(stack_adjust)?;
 
@@ -1527,7 +1447,7 @@ impl Machine for MachineARM64 {
             self.assembler.emit_str(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::XzrSp, (i * 8) as i32),
+                Location::Memory(GPR::XzrSp, (i * REG_BYTES) as i32),
             )?;
         }
         Ok(stack_adjust as usize)
@@ -1538,13 +1458,13 @@ impl Machine for MachineARM64 {
             self.assembler.emit_ldr(
                 Size::S64,
                 Location::SIMD(*r),
-                Location::Memory(GPR::XzrSp, (i * 8) as i32),
+                Location::Memory(GPR::XzrSp, (i * REG_BYTES) as i32),
             )?;
         }
         let stack_adjust = if used_neons.len() % 2 == 1 {
-            (used_neons.len() * 8) as u32 + 8
+            (used_neons.len() * REG_BYTES) as u32 + REG_BYTES as u32
         } else {
-            (used_neons.len() * 8) as u32
+            (used_neons.len() * REG_BYTES) as u32
         };
         self.assembler.emit_add(
             Size::S64,
@@ -1679,7 +1599,8 @@ impl Machine for MachineARM64 {
             || {
                 Location::Memory(
                     GPR::X29,
-                    -(((idx - Self::LOCAL_GPRS.len() + 1) * 8 + callee_saved_regs_size) as i32),
+                    -(((idx - Self::LOCAL_GPRS.len() + 1) * REG_BYTES + callee_saved_regs_size)
+                        as i32),
                 )
             },
             |&reg| Location::GPR(reg),
@@ -1752,7 +1673,7 @@ impl Machine for MachineARM64 {
                     Location::GPR(*reg)
                 } else {
                     let loc = Location::Memory(GPR::XzrSp, *stack_args as i32);
-                    *stack_args += 8;
+                    *stack_args += REG_BYTES;
                     loc
                 }
             }
@@ -1768,8 +1689,8 @@ impl Machine for MachineARM64 {
         calling_convention: CallingConvention,
     ) -> Location {
         let register_params = Self::PARAM_GPRS;
-        let return_values_memory_size =
-            8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len()) as i32;
+        let return_values_memory_size = REG_BYTES as i32
+            * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len()) as i32;
 
         match calling_convention {
             CallingConvention::AppleAarch64 => register_params.get(idx).map_or_else(
@@ -1792,7 +1713,7 @@ impl Machine for MachineARM64 {
                         GPR::X29,
                         16 * 2 + return_values_memory_size + *stack_args as i32,
                     );
-                    *stack_args += 8;
+                    *stack_args += REG_BYTES;
                     loc
                 },
                 |reg| Location::GPR(*reg),
@@ -1818,14 +1739,14 @@ impl Machine for MachineARM64 {
                     None => {
                         let size = match (calling_convention, ty) {
                             (CallingConvention::AppleAarch64, Type::I32 | Type::F32) => 4,
-                            _ => 8,
+                            _ => REG_BYTES,
                         };
                         *stack_offset = (*stack_offset).next_multiple_of(size);
                         let offset = *stack_offset;
                         *stack_offset += size;
                         if incoming {
-                            let return_area =
-                                8 * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+                            let return_area = REG_BYTES
+                                * return_slots.saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
                             Location::Memory(GPR::X29, (32 + return_area + offset) as i32)
                         } else {
                             Location::Memory(GPR::XzrSp, offset as i32)
@@ -1859,7 +1780,7 @@ impl Machine for MachineARM64 {
         ARM64_RETURN_VALUE_REGISTERS.get(idx).map_or_else(
             || {
                 let loc = Location::Memory(GPR::XzrSp, *stack_location as i32);
-                *stack_location += 8;
+                *stack_location += REG_BYTES;
                 loc
             },
             |reg| Location::GPR(*reg),
@@ -1874,7 +1795,7 @@ impl Machine for MachineARM64 {
             || {
                 Location::Memory(
                     GPR::X29,
-                    (16 * 2 + (idx - ARM64_RETURN_VALUE_REGISTERS.len()) * 8) as i32,
+                    (16 * 2 + (idx - ARM64_RETURN_VALUE_REGISTERS.len()) * REG_BYTES) as i32,
                 )
             },
             |reg| Location::GPR(*reg),
@@ -2118,9 +2039,7 @@ impl Machine for MachineARM64 {
     ) -> Result<(), CompileError> {
         let label = self.assembler.get_label();
         let mut temps = vec![];
-        let dest = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let dest = self.acquire_temp_gpr()?;
         temps.push(dest);
         let cnt = self.location_to_reg(
             Size::S64,
@@ -2144,9 +2063,7 @@ impl Machine for MachineARM64 {
                             Location::GPR(dest),
                         )?;
                     } else {
-                        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let tmp = self.acquire_temp_gpr()?;
                         self.assembler
                             .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                         self.assembler.emit_sub(
@@ -2168,9 +2085,7 @@ impl Machine for MachineARM64 {
                             Location::GPR(dest),
                         )?;
                     } else {
-                        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                        })?;
+                        let tmp = self.acquire_temp_gpr()?;
                         self.assembler
                             .emit_mov_imm(Location::GPR(tmp), (offset as i64) as u64)?;
                         self.assembler.emit_add(
@@ -2188,7 +2103,7 @@ impl Machine for MachineARM64 {
         };
         self.assembler.emit_label(label)?;
         self.assembler
-            .emit_stria(Size::S64, Location::GPR(GPR::XzrSp), dest, 8)?;
+            .emit_stria(Size::S64, Location::GPR(GPR::XzrSp), dest, REG_BYTES as u32)?;
         self.assembler
             .emit_sub(Size::S64, cnt, Location::Imm8(1), cnt)?;
         self.assembler.emit_cbnz_label(Size::S64, cnt, label)?;
@@ -2201,7 +2116,7 @@ impl Machine for MachineARM64 {
     fn restore_saved_area(&mut self, saved_area_offset: i32) -> Result<(), CompileError> {
         let real_delta = if saved_area_offset & 15 != 0 {
             self.pushed = true;
-            saved_area_offset + 8
+            saved_area_offset + REG_BYTES as i32
         } else {
             self.pushed = false;
             saved_area_offset
@@ -2214,9 +2129,7 @@ impl Machine for MachineARM64 {
                 Location::GPR(GPR::XzrSp),
             )?;
         } else {
-            let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let tmp = self.acquire_temp_gpr()?;
             self.assembler
                 .emit_mov_imm(Location::GPR(tmp), real_delta as u64)?;
             self.assembler.emit_sub(
@@ -2448,12 +2361,8 @@ impl Machine for MachineARM64 {
     }
 
     fn emit_jmp_to_jumptable(&mut self, label: Label, cond: Location) -> Result<(), CompileError> {
-        let tmp1 = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
-        let tmp2 = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp1 = self.acquire_temp_gpr()?;
+        let tmp2 = self.acquire_temp_gpr()?;
 
         self.assembler.emit_load_label(tmp1, label)?;
         self.move_location(Size::S32, cond, Location::GPR(tmp2))?;
@@ -2493,9 +2402,7 @@ impl Machine for MachineARM64 {
     }
 
     fn emit_imul_imm32(&mut self, size: Size, imm32: u32, gpr: GPR) -> Result<(), CompileError> {
-        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp = self.acquire_temp_gpr()?;
         self.assembler
             .emit_mov_imm(Location::GPR(tmp), imm32 as u64)?;
         self.assembler.emit_mul(
@@ -2691,9 +2598,7 @@ impl Machine for MachineARM64 {
         let src2 = self.location_to_reg(Size::S32, loc_b, &mut temps, ImmType::None, true, None)?;
         let dest = self.location_to_reg(Size::S32, ret, &mut temps, ImmType::None, false, None)?;
         let dest = if dest == src1 || dest == src2 {
-            let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let tmp = self.acquire_temp_gpr()?;
             temps.push(tmp);
             self.assembler
                 .emit_mov(Size::S32, dest, Location::GPR(tmp))?;
@@ -2729,9 +2634,7 @@ impl Machine for MachineARM64 {
         let src2 = self.location_to_reg(Size::S32, loc_b, &mut temps, ImmType::None, true, None)?;
         let dest = self.location_to_reg(Size::S32, ret, &mut temps, ImmType::None, false, None)?;
         let dest = if dest == src1 || dest == src2 {
-            let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let tmp = self.acquire_temp_gpr()?;
             temps.push(tmp);
             self.assembler
                 .emit_mov(Size::S32, dest, Location::GPR(tmp))?;
@@ -2922,9 +2825,7 @@ impl Machine for MachineARM64 {
                 self.location_to_reg(Size::S32, ret, &mut temps, ImmType::None, false, None)?;
 
             let mut neon_temps = vec![];
-            let neon_temp = self.acquire_temp_simd().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let neon_temp = self.acquire_temp_simd()?;
             neon_temps.push(neon_temp);
 
             self.assembler
@@ -2952,9 +2853,7 @@ impl Machine for MachineARM64 {
             let dest =
                 self.location_to_reg(Size::S32, ret, &mut temps, ImmType::None, false, None)?;
             let src = if src == loc {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 temps.push(tmp);
                 self.assembler
                     .emit_mov(Size::S32, src, Location::GPR(tmp))?;
@@ -2963,9 +2862,7 @@ impl Machine for MachineARM64 {
                 src
             };
             let tmp = {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 temps.push(tmp);
                 Location::GPR(tmp)
             };
@@ -3473,15 +3370,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3530,15 +3421,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3587,15 +3472,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3644,15 +3523,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3701,15 +3574,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3758,15 +3625,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3815,15 +3676,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3872,15 +3727,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3929,15 +3778,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -3986,15 +3829,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4043,15 +3880,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4100,15 +3931,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4157,15 +3982,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4214,15 +4033,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4271,15 +4084,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -4329,12 +4136,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4387,12 +4190,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4445,12 +4244,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4504,12 +4299,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4567,12 +4358,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4630,12 +4417,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S32, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -4815,9 +4598,7 @@ impl Machine for MachineARM64 {
         let src2 = self.location_to_reg(Size::S64, loc_b, &mut temps, ImmType::None, true, None)?;
         let dest = self.location_to_reg(Size::S64, ret, &mut temps, ImmType::None, false, None)?;
         let dest = if dest == src1 || dest == src2 {
-            let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let tmp = self.acquire_temp_gpr()?;
             temps.push(tmp);
             self.assembler
                 .emit_mov(Size::S32, dest, Location::GPR(tmp))?;
@@ -4853,9 +4634,7 @@ impl Machine for MachineARM64 {
         let src2 = self.location_to_reg(Size::S64, loc_b, &mut temps, ImmType::None, true, None)?;
         let dest = self.location_to_reg(Size::S64, ret, &mut temps, ImmType::None, false, None)?;
         let dest = if dest == src1 || dest == src2 {
-            let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let tmp = self.acquire_temp_gpr()?;
             temps.push(tmp);
             self.assembler
                 .emit_mov(Size::S64, dest, Location::GPR(tmp))?;
@@ -5046,9 +4825,7 @@ impl Machine for MachineARM64 {
                 self.location_to_reg(Size::S64, ret, &mut temps, ImmType::None, false, None)?;
 
             let mut neon_temps = vec![];
-            let neon_temp = self.acquire_temp_simd().ok_or_else(|| {
-                CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-            })?;
+            let neon_temp = self.acquire_temp_simd()?;
             neon_temps.push(neon_temp);
 
             self.assembler
@@ -5076,9 +4853,7 @@ impl Machine for MachineARM64 {
             let dest =
                 self.location_to_reg(Size::S64, ret, &mut temps, ImmType::None, false, None)?;
             let src = if src == loc {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 temps.push(tmp);
                 self.assembler
                     .emit_mov(Size::S64, src, Location::GPR(tmp))?;
@@ -5087,9 +4862,7 @@ impl Machine for MachineARM64 {
                 src
             };
             let tmp = {
-                let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = self.acquire_temp_gpr()?;
                 temps.push(tmp);
                 Location::GPR(tmp)
             };
@@ -5725,15 +5498,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -5782,15 +5549,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -5839,15 +5600,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -5896,15 +5651,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -5953,15 +5702,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6010,15 +5753,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6067,15 +5804,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6124,15 +5855,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6181,15 +5906,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6238,15 +5957,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6295,15 +6008,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6352,15 +6059,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6409,15 +6110,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6466,15 +6161,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6523,15 +6212,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6580,15 +6263,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6637,15 +6314,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6694,15 +6365,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6751,15 +6416,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6808,15 +6467,9 @@ impl Machine for MachineARM64 {
             heap_access_oob,
             unaligned_atomic,
             |this, addr| {
-                let tmp1 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let tmp2 = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp1 = this.acquire_temp_gpr()?;
+                let tmp2 = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let reread = this.get_label();
 
                 this.emit_label(reread)?;
@@ -6866,12 +6519,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -6924,12 +6573,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -6982,12 +6627,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7040,12 +6681,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, loc, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7099,12 +6736,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7162,12 +6795,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7225,12 +6854,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7288,12 +6913,8 @@ impl Machine for MachineARM64 {
             unaligned_atomic,
             |this, addr| {
                 let mut temps = vec![];
-                let tmp = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
-                let dst = this.acquire_temp_gpr().ok_or_else(|| {
-                    CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-                })?;
+                let tmp = this.acquire_temp_gpr()?;
+                let dst = this.acquire_temp_gpr()?;
                 let org =
                     this.location_to_reg(Size::S64, new, &mut temps, ImmType::None, false, None)?;
                 let reread = this.get_label();
@@ -7717,9 +7338,7 @@ impl Machine for MachineARM64 {
     }
 
     fn f64_abs(&mut self, loc: Location, ret: Location) -> Result<(), CompileError> {
-        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp = self.acquire_temp_gpr()?;
 
         self.move_location(Size::S64, loc, Location::GPR(tmp))?;
         self.assembler.emit_and(
@@ -7996,9 +7615,7 @@ impl Machine for MachineARM64 {
     }
 
     fn f32_abs(&mut self, loc: Location, ret: Location) -> Result<(), CompileError> {
-        let tmp = self.acquire_temp_gpr().ok_or_else(|| {
-            CompileError::Codegen("singlepass cannot acquire temp gpr".to_owned())
-        })?;
+        let tmp = self.acquire_temp_gpr()?;
         self.move_location(Size::S32, loc, Location::GPR(tmp))?;
         self.assembler.emit_and(
             Size::S32,
@@ -8318,7 +7935,10 @@ impl Machine for MachineARM64 {
                     ));
                     instructions.push((
                         instruction_offset,
-                        CallFrameInstruction::Offset(reg2.dwarf_index(), -(up_to_sp as i32) + 8),
+                        CallFrameInstruction::Offset(
+                            reg2.dwarf_index(),
+                            -(up_to_sp as i32) + REG_BYTES as i32,
+                        ),
                     ));
                     instructions.push((
                         instruction_offset,

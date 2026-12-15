@@ -126,6 +126,12 @@ pub unsafe extern "C" fn wasm_instance_new(
             return None;
         }
 
+        Err(e @ InstantiationError::DifferentCompilers { .. }) => {
+            crate::error::update_last_error(e);
+
+            return None;
+        }
+
         Err(e @ InstantiationError::DifferentStores) => {
             crate::error::update_last_error(e);
 
@@ -311,7 +317,11 @@ mod tests {
                 let function = Function::new_typed(&mut raw, move || {
                     record.store(seen.load(Ordering::SeqCst), Ordering::SeqCst);
                 });
-                let memory = Memory::new(&mut raw, MemoryType::new(1, None, false)).unwrap();
+                let memory = Memory::new(
+                    &mut raw,
+                    MemoryType::new(wasmer_api::Pages::ONE, None, false).unwrap(),
+                )
+                .unwrap();
                 (module, function, memory)
             })
             .unwrap();
@@ -392,7 +402,12 @@ mod tests {
         let other_store = unsafe { wasm_store_new(Some(&engine)) }.unwrap();
         let other_memory = other_store
             .inner
-            .with_mut(|mut raw| Memory::new(&mut raw, MemoryType::new(1, None, false)))
+            .with_mut(|mut raw| {
+                Memory::new(
+                    &mut raw,
+                    MemoryType::new(wasmer_api::Pages::ONE, None, false).unwrap(),
+                )
+            })
             .unwrap()
             .unwrap();
 

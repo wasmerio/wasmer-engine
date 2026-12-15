@@ -3,7 +3,7 @@ pub(crate) use inner::*;
 use wasmer_types::{TagType, Type};
 
 use crate::{
-    AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, RuntimeError,
+    AsStoreMut, AsStoreRef, ExportError, Exportable, Extern, TagError,
     vm::{VMExtern, VMExternTag},
 };
 
@@ -22,8 +22,9 @@ impl Tag {
     ///
     /// # Errors
     ///
-    /// Returns an error if the backend cannot make a tag of these parameters:
-    /// the `js` backend only has numeric ones.
+    /// Returns [`TagError::Unsupported`] if the backend has no tag of these
+    /// parameters: the `js` backend only has numeric ones. The `sys` backend
+    /// makes every tag.
     //
     // Note: in the future, a tag might express other kinds of events other than just exceptions.
     // This would imply that the signature of this function becomes
@@ -36,7 +37,7 @@ impl Tag {
     pub fn new<P: Into<Box<[Type]>>>(
         store: &mut impl AsStoreMut,
         params: P,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TagError> {
         BackendTag::new(store, params).map(Self)
     }
 

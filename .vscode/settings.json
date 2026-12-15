@@ -10,7 +10,6 @@
         "wasmer-engine/cranelift",
         "wasmer-engine/singlepass",
         "wasmer-engine/async",
-        "wasmer-engine/experimental-host-interrupt",
         "wasmer-bin-fuzz/llvm",
         "wasmer-bin-fuzz/cranelift",
         "wasmer-bin-fuzz/singlepass"

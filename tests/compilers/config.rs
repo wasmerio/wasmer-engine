@@ -90,6 +90,7 @@ pub struct Config {
     pub wasm_stack_size: Option<usize>,
     pub sse42: bool,
     pub non_neon: bool,
+    pub host_interrupts: bool,
 }
 
 impl Config {
@@ -103,6 +104,7 @@ impl Config {
             wasm_stack_size: None,
             sse42: false,
             non_neon: false,
+            host_interrupts: false,
             middlewares: vec![],
         }
     }
@@ -142,6 +144,10 @@ impl Config {
         self.allow_unaligned_memory_accesses = enable;
     }
 
+    pub fn set_host_interrupts(&mut self, enable: bool) {
+        self.host_interrupts = enable;
+    }
+
     pub fn store(&self) -> Store {
         let engine = self.engine();
         Store::new(engine)
@@ -157,8 +163,9 @@ impl Config {
             #[cfg(feature = "v8")]
             Compiler::V8 => wasmer_engine::v8::V8::new().into(),
             _ => {
-                let compiler_config = self
+                let mut compiler_config = self
                     .compiler_config(self.canonicalize_nans, self.allow_unaligned_memory_accesses);
+                compiler_config.enable_host_interrupts(self.host_interrupts);
                 let mut engine = wasmer_engine::sys::EngineBuilder::new(compiler_config);
                 if self.sse42 {
                     use wasmer_engine::sys::{CpuFeature, Target};
@@ -239,6 +246,7 @@ impl Config {
             Compiler::LLVM => {
                 let mut compiler = wasmer_compiler_llvm::LLVM::new();
                 compiler.canonicalize_nans(canonicalize_nans);
+                compiler.readonly_funcref_table(true);
                 if let Some(mut debug_dir) = debug_dir {
                     use wasmer_compiler_llvm::LLVMCallbacks;
                     debug_dir.push("llvm");

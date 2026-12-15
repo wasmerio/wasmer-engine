@@ -1,5 +1,5 @@
 use crate::store::AsStoreRef;
-use crate::{Extern, Function, Global, Memory, Table, TypedFunction, WasmTypeList};
+use crate::{Extern, Function, Global, Memory, Table, Tag, TypedFunction, WasmTypeList};
 use indexmap::IndexMap;
 use std::fmt;
 use std::iter::{ExactSizeIterator, FromIterator};
@@ -153,6 +153,11 @@ impl Exports {
         self.get(name)
     }
 
+    /// Get an export as a `Tag`.
+    pub fn get_tag(&self, name: &str) -> Result<&Tag, ExportError> {
+        self.get(name)
+    }
+
     /// Get an export as a `TypedFunction`.
     pub fn get_typed_function<Args, Rets>(
         &self,
@@ -268,6 +273,14 @@ where
     pub fn tables(self) -> impl Iterator<Item = (&'a String, &'a Table)> + Sized {
         self.iter.filter_map(|(name, export)| match export {
             Extern::Table(table) => Some((name, table)),
+            _ => None,
+        })
+    }
+
+    /// Get only the tags.
+    pub fn tags(self) -> impl Iterator<Item = (&'a String, &'a Tag)> + Sized {
+        self.iter.filter_map(|(name, export)| match export {
+            Extern::Tag(tag) => Some((name, tag)),
             _ => None,
         })
     }

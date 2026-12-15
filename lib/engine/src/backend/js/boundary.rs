@@ -9,7 +9,12 @@
 //! no JavaScript frame: the call that lent them the store restores its lends
 //! when its guest returns (see `lent`).
 
-use wasm_bindgen::{JsValue, closure::ScopedClosure, prelude::wasm_bindgen};
+use std::cell::Cell;
+
+use wasm_bindgen::{
+    JsValue,
+    prelude::{Closure, wasm_bindgen},
+};
 
 use crate::{
     PollStore, StoreContext, StoreContextCheckpoint,
@@ -55,6 +60,20 @@ impl Saved {
     }
 }
 
+thread_local! {
+    /// What the next boundary of this thread runs: see [`catching`].
+    static NEXT: Cell<Option<*mut dyn FnMut()>> = const { Cell::new(None) };
+    /// The function every boundary of this thread has JavaScript call, made
+    /// once: making one for each boundary costs more than what most of them
+    /// run.
+    static RUN: JsValue = Closure::<dyn Fn()>::new(|| {
+        let next = NEXT.take().expect("a boundary runs what it was just given");
+        // Safety: `catching` set it, and is still waiting for this call.
+        unsafe { (*next)() }
+    })
+    .into_js_value();
+}
+
 /// Runs `f`, and returns what JavaScript threw through it, with the thread's
 /// call state as it was before `f` ran. A future `f` was polling must then be
 /// forgotten: it was left part way through, and can be neither resumed nor
@@ -64,9 +83,17 @@ pub(crate) fn catching<R>(f: impl FnOnce() -> R) -> Result<R, JsValue> {
     let mut f = Some(f);
     let mut result = None;
     let mut call = || result = f.take().map(|f| f());
-    let closure = ScopedClosure::borrow_mut_assert_unwind_safe(&mut call);
-    let called = shim_catching(closure.as_ref());
-    drop(closure);
+    let next: *mut (dyn FnMut() + '_) = &mut call;
+    // Safety: only the lifetime changes. `RUN` takes the pointer and calls it
+    // before the shim returns, while `call` is still borrowed here, and it is
+    // not kept: what is left of it after an exception is never called.
+    NEXT.set(Some(unsafe {
+        std::mem::transmute::<*mut (dyn FnMut() + '_), *mut (dyn FnMut() + 'static)>(next)
+    }));
+    let called = RUN.with(shim_catching);
+    // Still there if JavaScript failed before it called `RUN`, as it does
+    // when it is out of stack.
+    NEXT.set(None);
     match called {
         Ok(()) => Ok(result.expect("the boundary calls its function synchronously")),
         Err(error) => {

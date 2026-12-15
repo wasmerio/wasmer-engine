@@ -1,3 +1,4 @@
+use crate::error::MemoryError;
 use crate::indexes::{FunctionIndex, GlobalIndex};
 use crate::units::Pages;
 use std::borrow::ToOwned;
@@ -203,7 +204,7 @@ fn is_memory_compatible(
         shared: imported_shared,
     } = imported;
 
-    imported_minimum.0 <= imported_runtime_size.unwrap_or(exported_minimum.0)
+    imported_minimum.pages() <= imported_runtime_size.unwrap_or(exported_minimum.pages())
         && (imported_maximum.is_none()
             || (!exported_maximum.is_none()
                 && imported_maximum.unwrap() >= exported_maximum.unwrap()))
@@ -240,6 +241,7 @@ impl ExternType {
         (Global(GlobalType) global unwrap_global)
         (Table(TableType) table unwrap_table)
         (Memory(MemoryType) memory unwrap_memory)
+        (Tag(TagType) tag unwrap_tag)
     }
     /// Check if two externs are compatible
     pub fn is_compatible_with(&self, other: &Self, runtime_size: Option<u32>) -> bool {
@@ -619,14 +621,9 @@ impl fmt::Display for TagType {
 #[derive(RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct TableType {
-    /// The type of data stored in elements of the table.
-    pub ty: Type,
-    /// The minimum number of elements in the table.
-    pub minimum: u32,
-    /// The maximum number of elements in the table.
-    pub maximum: Option<u32>,
-    /// Whether the table is known to be immutable at runtime.
-    pub readonly: bool,
+    ty: Type,
+    minimum: u32,
+    maximum: Option<u32>,
 }
 
 impl TableType {
@@ -637,8 +634,25 @@ impl TableType {
             ty,
             minimum,
             maximum,
-            readonly: false,
         }
+    }
+
+    /// The type of data stored in elements of the table.
+    #[inline]
+    pub fn ty(&self) -> Type {
+        self.ty
+    }
+
+    /// The minimum number of elements in the table.
+    #[inline]
+    pub fn minimum(&self) -> u32 {
+        self.minimum
+    }
+
+    /// The maximum number of elements in the table, if it has one.
+    #[inline]
+    pub fn maximum(&self) -> Option<u32> {
+        self.maximum
     }
 
     /// Return true if it's a function reference table with a fixed number of elements.
@@ -669,25 +683,181 @@ impl fmt::Display for TableType {
 #[derive(RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct MemoryType {
-    /// The minimum number of pages in the memory.
-    pub minimum: Pages,
-    /// The maximum number of pages in the memory.
-    pub maximum: Option<Pages>,
-    /// Whether the memory may be shared between multiple threads.
-    pub shared: bool,
+    minimum: Pages,
+    maximum: Option<Pages>,
+    shared: bool,
 }
 
 impl MemoryType {
     /// Creates a new descriptor for a WebAssembly memory given the specified
-    /// limits of the memory.
-    pub fn new<IntoPages>(minimum: IntoPages, maximum: Option<IntoPages>, shared: bool) -> Self
+    /// limits of the memory, in [`Pages`] or as a number of pages such as a `u32`.
+    ///
+    /// Limits in [`Pages`] cannot fail (the error is [`std::convert::Infallible`]),
+    /// so `let Ok(ty) = MemoryType::new(Pages::ONE, None, false);` needs no unwrap.
+    ///
+    /// # Errors
+    ///
+    /// If a limit is a number above [`crate::WASM_MAX_PAGES`]
+    /// ([`crate::PagesError::PageCountOutOfRange`]).
+    pub fn new<IntoPages>(
+        minimum: IntoPages,
+        maximum: Option<IntoPages>,
+        shared: bool,
+    ) -> Result<Self, IntoPages::Error>
     where
-        IntoPages: Into<Pages>,
+        IntoPages: TryInto<Pages>,
     {
-        Self {
-            minimum: minimum.into(),
-            maximum: maximum.map(Into::into),
+        Ok(Self {
+            minimum: minimum.try_into()?,
+            maximum: maximum.map(TryInto::try_into).transpose()?,
             shared,
+        })
+    }
+
+    /// The minimum number of pages in the memory.
+    #[inline]
+    pub fn minimum(&self) -> Pages {
+        self.minimum
+    }
+
+    /// The maximum number of pages in the memory, if it has one.
+    #[inline]
+    pub fn maximum(&self) -> Option<Pages> {
+        self.maximum
+    }
+
+    /// Whether the memory may be shared between multiple threads.
+    #[inline]
+    pub fn is_shared(&self) -> bool {
+        self.shared
+    }
+
+    /// Creates a [`MemoryTypeBuilder`], which names each property of the
+    /// memory type and checks them together.
+    pub fn builder() -> MemoryTypeBuilder {
+        MemoryTypeBuilder::new()
+    }
+}
+
+/// A builder for [`MemoryType`]s.
+///
+/// The sizes are plain page counts. When you're done configuring, get the
+/// [`MemoryType`] by calling the [`build`](Self::build) method, which checks
+/// that a memory can have it.
+///
+/// # Example
+///
+/// ```
+/// use wasmer_types::{MemoryType, MemoryTypeBuilder};
+///
+/// # fn main() -> Result<(), wasmer_types::MemoryError> {
+/// let memory_type = MemoryTypeBuilder::new()
+///     // Set the minimum size, in pages.
+///     .min(1)
+///     // Set the maximum size, in pages.
+///     .max(Some(16))
+///     // Let threads share the memory.
+///     .shared(true)
+///     // Get the memory type.
+///     .build()?;
+///
+/// assert_eq!(memory_type.minimum().pages(), 1);
+/// assert_eq!(memory_type.maximum().map(|max| max.pages()), Some(16));
+/// assert!(memory_type.is_shared());
+///
+/// // A shared memory needs a maximum size.
+/// assert!(MemoryType::builder().shared(true).build().is_err());
+/// # Ok(())
+/// # }
+/// ```
+#[derive(Debug, Clone, Default)]
+pub struct MemoryTypeBuilder {
+    minimum: u32,
+    maximum: Option<u32>,
+    shared: bool,
+}
+
+impl MemoryTypeBuilder {
+    /// Creates a new builder for a [`MemoryType`] with the default settings.
+    ///
+    /// By default memory types have the following properties:
+    ///
+    /// * The minimum memory size is 0 pages.
+    /// * The maximum memory size is unspecified.
+    /// * The memory is not shared.
+    ///
+    /// Each option can be configured through the methods on the returned
+    /// builder.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sets the minimum size, in units of pages, for the memory type being
+    /// built.
+    ///
+    /// The default minimum is `0`.
+    pub fn min(&mut self, minimum: u32) -> &mut Self {
+        self.minimum = minimum;
+        self
+    }
+
+    /// Sets the maximum size, in units of pages, for the memory type being
+    /// built.
+    ///
+    /// The default maximum is `None`.
+    pub fn max(&mut self, maximum: Option<u32>) -> &mut Self {
+        self.maximum = maximum;
+        self
+    }
+
+    /// Sets whether the memory type being built may be shared between
+    /// threads.
+    ///
+    /// The default is `false`, aka unshared. A shared memory must have a
+    /// maximum size.
+    pub fn shared(&mut self, shared: bool) -> &mut Self {
+        self.shared = shared;
+        self
+    }
+
+    /// Returns the memory type that this builder has been building.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MemoryError::InvalidMemory`] if no memory can have the
+    /// configured type: if the minimum or the maximum size is more than
+    /// [`Pages::max_value`], if the maximum size is less than the minimum
+    /// size, or if the memory is shared and has no maximum size.
+    pub fn build(&self) -> Result<MemoryType, MemoryError> {
+        let invalid = |reason: String| MemoryError::InvalidMemory { reason };
+        let pages = |limit: &str, count: u32| {
+            Pages::try_from_pages(count).map_err(|_| {
+                invalid(format!(
+                    "the {limit} ({count} pages) is more than a memory can have ({} pages)",
+                    Pages::max_value().pages()
+                ))
+            })
+        };
+
+        let minimum = pages("minimum", self.minimum)?;
+        let maximum = self
+            .maximum
+            .map(|maximum| pages("maximum", maximum))
+            .transpose()?;
+        match maximum {
+            Some(maximum) if maximum < minimum => Err(invalid(format!(
+                "the maximum ({} pages) is less than the minimum ({} pages)",
+                maximum.pages(),
+                minimum.pages()
+            ))),
+            None if self.shared => Err(invalid(
+                "a shared memory must have a maximum size".to_string(),
+            )),
+            _ => Ok(MemoryType {
+                minimum,
+                maximum,
+                shared: self.shared,
+            }),
         }
     }
 }
@@ -790,6 +960,28 @@ impl<T> ExportType<T> {
 mod tests {
     use super::*;
 
+    #[test]
+    fn a_table_type_is_read_through_its_accessors() {
+        let ty = TableType::new(Type::FuncRef, 2, Some(8));
+        assert_eq!(ty.ty(), Type::FuncRef);
+        assert_eq!(ty.minimum(), 2);
+        assert_eq!(ty.maximum(), Some(8));
+    }
+
+    #[test]
+    fn a_memory_type_takes_pages_without_failing_and_checks_numbers() {
+        let four = Pages::try_from(4u32).unwrap();
+        let Ok(ty) = MemoryType::new(Pages::ONE, Some(four), true);
+        assert_eq!(ty.minimum(), Pages::ONE);
+        assert_eq!(ty.maximum(), Some(four));
+        assert!(ty.is_shared());
+        assert_eq!(MemoryType::new(1u32, Some(4), true), Ok(ty));
+        assert_eq!(
+            MemoryType::new(1u32, Some(crate::WASM_MAX_PAGES + 1), false),
+            Err(crate::PagesError::PageCountOutOfRange)
+        );
+    }
+
     const VOID_TO_VOID: ([Type; 0], [Type; 0]) = ([], []);
     const I32_I32_TO_VOID: ([Type; 2], [Type; 0]) = ([Type::I32, Type::I32], []);
     const V128_I64_TO_I32: ([Type; 2], [Type; 1]) = ([Type::V128, Type::I64], [Type::I32]);
@@ -817,6 +1009,74 @@ mod tests {
         let ty: FunctionType = NINE_V128_TO_NINE_I32.into();
         assert_eq!(ty.params().len(), 9);
         assert_eq!(ty.results().len(), 9);
+    }
+
+    #[test]
+    fn memory_type_builder_checks_what_it_builds() {
+        // What `MemoryType::new` makes of the same numbers of pages.
+        let ty = |minimum: u32, maximum: Option<u32>, shared| {
+            MemoryType::new(minimum, maximum, shared).map_err(|_| MemoryError::MemoryNotShared)
+        };
+        let reason = |builder: &MemoryTypeBuilder| match builder.build() {
+            Err(MemoryError::InvalidMemory { reason }) => reason,
+            other => panic!("expected an invalid memory, got {other:?}"),
+        };
+
+        // The defaults: no page, no maximum, not shared.
+        assert_eq!(MemoryTypeBuilder::new().build(), ty(0, None, false));
+        assert_eq!(
+            MemoryType::builder()
+                .min(1)
+                .max(Some(16))
+                .shared(true)
+                .build(),
+            ty(1, Some(16), true)
+        );
+        // A setting can be set again, and the builder used more than once.
+        let mut builder = MemoryType::builder();
+        builder.min(2).max(Some(4)).max(None);
+        assert_eq!(builder.build(), ty(2, None, false));
+        assert_eq!(builder.min(3).build(), ty(3, None, false));
+
+        // As large as a memory gets, and one page more.
+        let max = Pages::max_value();
+        assert_eq!(
+            MemoryType::builder()
+                .min(max.pages())
+                .max(Some(max.pages()))
+                .build(),
+            ty(max.pages(), Some(max.pages()), false)
+        );
+        assert_eq!(
+            reason(MemoryType::builder().min(max.pages() + 1)),
+            "the minimum (65537 pages) is more than a memory can have (65536 pages)"
+        );
+        assert_eq!(
+            reason(MemoryType::builder().max(Some(u32::MAX))),
+            "the maximum (4294967295 pages) is more than a memory can have (65536 pages)"
+        );
+
+        // A maximum under the minimum, and a shared memory without one.
+        assert_eq!(
+            reason(MemoryType::builder().min(2).max(Some(1))),
+            "the maximum (1 pages) is less than the minimum (2 pages)"
+        );
+        assert_eq!(
+            reason(MemoryType::builder().min(1).shared(true)),
+            "a shared memory must have a maximum size"
+        );
+    }
+
+    #[test]
+    fn extern_type_gives_its_tag() {
+        let tag = TagType::new(TagKind::Exception, [Type::I32]);
+        let ty = ExternType::Tag(tag.clone());
+        assert_eq!(ty.tag(), Some(&tag));
+        assert_eq!(ty.unwrap_tag(), &tag);
+        assert_eq!(ty.func(), None);
+
+        let ty = ExternType::Global(GlobalType::new(Type::I32, Mutability::Const));
+        assert_eq!(ty.tag(), None);
     }
 
     #[test]

@@ -61,7 +61,10 @@ impl ArtifactBuild {
         data: &[u8],
         target: &Target,
         memory_styles: PrimaryMap<MemoryIndex, MemoryStyle>,
-        table_styles: PrimaryMap<TableIndex, TableStyle>,
+        #[cfg_attr(not(feature = "translator"), allow(unused_mut))] mut table_styles: PrimaryMap<
+            TableIndex,
+            TableStyle,
+        >,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Self, CompileError> {
         let environ = ModuleEnvironment::new();
@@ -81,11 +84,12 @@ impl ArtifactBuild {
             && let Some(table_index) =
                 analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?
         {
-            module.tables[table_index].readonly = true;
+            table_styles[table_index] = TableStyle::ReadonlyCallerChecksSignature;
         }
 
         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
         module.uses_tail_call_conv = compiler.uses_tail_call_conv();
+        module.compiler = Some(compiler.kind());
         module.hash = Some(ModuleHash::new(data));
         let cpu_features = compiler.get_cpu_features_used(target.cpu_features());
         let mut compile_info = CompileModuleInfo {
@@ -101,6 +105,7 @@ impl ArtifactBuild {
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
             cpu_features: cpu_features.as_u64(),
+            host_interrupts: compiler.host_interrupts_enabled(),
         };
         let compilation = compiler.compile_module(
             target,

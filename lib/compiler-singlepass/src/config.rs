@@ -1,6 +1,3 @@
-// Allow unused imports while developing
-#![allow(unused_imports, dead_code)]
-
 use crate::compiler::SinglepassCompiler;
 use std::{
     fs::File,
@@ -11,14 +8,11 @@ use std::{
 };
 use target_lexicon::Architecture;
 use wasmer_compiler::{
-    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, Debugger, Engine, EngineBuilder,
-    ModuleMiddleware,
+    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, DebugInfoLevel, Debugger, Engine,
+    EngineBuilder, ModuleMiddleware,
     misc::{CompiledKind, function_kind_to_filename, save_assembly_to_file},
 };
-use wasmer_types::{
-    Features,
-    target::{CpuFeature, Target},
-};
+use wasmer_types::{Features, target::Target};
 
 /// Callbacks to the different Cranelift compilation phases.
 #[derive(Debug, Clone)]
@@ -81,7 +75,9 @@ impl SinglepassCallbacks {
 pub struct Singlepass {
     pub(crate) enable_nan_canonicalization: bool,
     pub(crate) allow_experimental_unaligned_memory_accesses: bool,
+    pub(crate) host_interrupts: bool,
     pub(crate) debugger: Option<Debugger>,
+    pub(crate) debug_info_level: DebugInfoLevel,
     pub(crate) max_table_elements: u32,
 
     /// The middleware chain.
@@ -100,7 +96,9 @@ impl Singlepass {
         Self {
             enable_nan_canonicalization: true,
             allow_experimental_unaligned_memory_accesses: false,
+            host_interrupts: false,
             debugger: None,
+            debug_info_level: DebugInfoLevel::default(),
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
             middlewares: vec![],
             callbacks: None,
@@ -154,8 +152,16 @@ impl CompilerConfig for Singlepass {
         // PIC code.
     }
 
+    fn enable_host_interrupts(&mut self, enable: bool) {
+        self.host_interrupts = enable;
+    }
+
     fn enable_debugger(&mut self, debugger: Debugger) {
         self.debugger = Some(debugger);
+    }
+
+    fn debug_info_level(&mut self, level: DebugInfoLevel) {
+        self.debug_info_level = level;
     }
 
     /// Transform it into the compiler

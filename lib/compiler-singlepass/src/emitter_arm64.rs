@@ -7,7 +7,7 @@ use crate::{
     codegen_error,
     common_decl::Size,
     location::Location as AbstractLocation,
-    machine::{Machine, NATIVE_PAGE_SIZE},
+    machine::{Machine, NATIVE_PAGE_SIZE, REG_BYTES, WASM_PARAM_BYTES},
     machine_arm64::{ARM64_RETURN_VALUE_REGISTERS, MachineARM64},
     output_reporter::ChunkedOutputReporter,
 };
@@ -26,6 +26,7 @@ use wasmer_types::{
 type Assembler = VecAssembler<Aarch64Relocation>;
 
 pub(crate) const SCRATCH_REG: GPR = GPR::X16;
+pub(crate) const SCRATCH2_REG: GPR = GPR::X17;
 
 /// Force `dynasm!` to use the correct arch (aarch64) when cross-compiling.
 /// `dynasm!` proc-macro tries to auto-detect it by default by looking at the
@@ -1424,7 +1425,7 @@ impl EmitterARM64 for Assembler {
                 if imm >= 0x1000 {
                     codegen_error!("singlepass CMP with imm too large {}", imm);
                 }
-                dynasm!(self ; cmp XSP(dst), imm as u32);
+                dynasm!(self ; cmp XSP(dst), imm);
             }
             (Size::S64, Location::Imm64(imm), Location::GPR(dst)) => {
                 if imm >= 0x1000 {
@@ -1439,7 +1440,7 @@ impl EmitterARM64 for Assembler {
                 if imm >= 0x1000 {
                     codegen_error!("singlepass CMP with imm too large {}", imm);
                 }
-                dynasm!(self ; cmp WSP(dst), imm as u32);
+                dynasm!(self ; cmp WSP(dst), imm);
             }
             _ => codegen_error!("singlepass can't emit CMP {:?} {:?} {:?}", sz, left, right),
         }
@@ -1458,10 +1459,10 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; tst X(dst), imm as u64);
             }
             (Size::S64, Location::Imm64(imm), Location::GPR(dst)) => {
-                if encode_logical_immediate_64bit(imm as u64).is_none() {
+                if encode_logical_immediate_64bit(imm).is_none() {
                     codegen_error!("singlepass TST with incompatible imm {}", imm);
                 }
-                dynasm!(self ; tst X(dst), imm as u64);
+                dynasm!(self ; tst X(dst), imm);
             }
             (Size::S32, Location::GPR(src), Location::GPR(dst)) => {
                 dynasm!(self ; tst W(dst), W(src));
@@ -1492,7 +1493,6 @@ impl EmitterARM64 for Assembler {
                 if imm > 63 {
                     codegen_error!("singlepass LSL with incompatible imm {}", imm);
                 }
-                let imm = imm as u32;
 
                 dynasm!(self ; lsl X(dst), X(src1), imm);
             }
@@ -1521,7 +1521,7 @@ impl EmitterARM64 for Assembler {
                 if imm > 31 {
                     codegen_error!("singlepass LSL with incompatible imm {}", imm);
                 }
-                dynasm!(self ; lsl W(dst), W(src1), imm as u32);
+                dynasm!(self ; lsl W(dst), W(src1), imm);
             }
             _ => codegen_error!(
                 "singlepass can't emit LSL {:?} {:?} {:?} {:?}",
@@ -1545,8 +1545,6 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; asr X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
-                let imm = imm as u32;
-
                 if imm == 0 || imm > 63 {
                     codegen_error!("singlepass ASR with incompatible imm {}", imm);
                 }
@@ -1577,7 +1575,7 @@ impl EmitterARM64 for Assembler {
                 if imm == 0 || imm > 31 {
                     codegen_error!("singlepass ASR with incompatible imm {}", imm);
                 }
-                dynasm!(self ; asr W(dst), W(src1), imm as u32);
+                dynasm!(self ; asr W(dst), W(src1), imm);
             }
             _ => codegen_error!(
                 "singlepass can't emit ASR {:?} {:?} {:?} {:?}",
@@ -1601,8 +1599,6 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; lsr X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
-                let imm = imm as u32;
-
                 if imm == 0 || imm > 63 {
                     codegen_error!("singlepass LSR with incompatible imm {}", imm);
                 }
@@ -1633,7 +1629,7 @@ impl EmitterARM64 for Assembler {
                 if imm == 0 || imm > 31 {
                     codegen_error!("singlepass LSR with incompatible imm {}", imm);
                 }
-                dynasm!(self ; lsr W(dst), W(src1), imm as u32);
+                dynasm!(self ; lsr W(dst), W(src1), imm);
             }
             _ => codegen_error!(
                 "singlepass can't emit LSR {:?} {:?} {:?} {:?}",
@@ -1657,8 +1653,6 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; ror X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm32(imm), Location::GPR(dst)) => {
-                let imm = imm as u32;
-
                 if imm == 0 || imm > 63 {
                     codegen_error!("singlepass ROR with incompatible imm {}", imm);
                 }
@@ -1676,7 +1670,7 @@ impl EmitterARM64 for Assembler {
                 if imm == 0 || imm > 31 {
                     codegen_error!("singlepass ROR with incompatible imm {}", imm);
                 }
-                dynasm!(self ; ror W(dst), W(src1), imm as u32);
+                dynasm!(self ; ror W(dst), W(src1), imm);
             }
             (Size::S32, Location::GPR(src1), Location::GPR(src2), Location::GPR(dst)) => {
                 dynasm!(self ; ror W(dst), W(src1), W(src2));
@@ -1716,16 +1710,12 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; orr X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm64(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u64;
-
-                if encode_logical_immediate_64bit(src2 as u64).is_none() {
+                if encode_logical_immediate_64bit(src2).is_none() {
                     codegen_error!("singlepass OR with incompatible imm {}", src2);
                 }
                 dynasm!(self ; orr XSP(dst), X(src1), src2);
             }
             (Size::S32, Location::GPR(src1), Location::Imm32(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u32;
-
                 if encode_logical_immediate_32bit(src2).is_none() {
                     codegen_error!("singlepass OR with incompatible imm {}", src2);
                 }
@@ -1756,16 +1746,12 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; and X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm64(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u64;
-
-                if encode_logical_immediate_64bit(src2 as u64).is_none() {
+                if encode_logical_immediate_64bit(src2).is_none() {
                     codegen_error!("singlepass AND with incompatible imm {}", src2);
                 }
                 dynasm!(self ; and XSP(dst), X(src1), src2);
             }
             (Size::S32, Location::GPR(src1), Location::Imm32(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u32;
-
                 if encode_logical_immediate_32bit(src2).is_none() {
                     codegen_error!("singlepass AND with incompatible imm {}", src2);
                 }
@@ -1796,16 +1782,12 @@ impl EmitterARM64 for Assembler {
                 dynasm!(self ; eor X(dst), X(src1), X(src2));
             }
             (Size::S64, Location::GPR(src1), Location::Imm64(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u64;
-
-                if encode_logical_immediate_64bit(src2 as u64).is_none() {
+                if encode_logical_immediate_64bit(src2).is_none() {
                     codegen_error!("singlepass EOR with incompatible imm {}", src2);
                 }
                 dynasm!(self ; eor XSP(dst), X(src1), src2);
             }
             (Size::S32, Location::GPR(src1), Location::Imm32(src2), Location::GPR(dst)) => {
-                let src2 = src2 as u32;
-
                 if encode_logical_immediate_32bit(src2).is_none() {
                     codegen_error!("singlepass EOR with incompatible imm {}", src2);
                 }
@@ -2858,10 +2840,11 @@ pub fn gen_std_trampoline_arm64(
         ; mov X(args), x2
     );
 
-    let mut stack_offset = 8 * sig
+    let stack_return_slots = sig
         .results()
         .len()
         .saturating_sub(ARM64_RETURN_VALUE_REGISTERS.len());
+    let mut stack_offset = REG_BYTES * stack_return_slots;
     let param_types = std::iter::once(Type::I64)
         .chain(sig.params().iter().copied())
         .collect_vec();
@@ -2896,11 +2879,15 @@ pub fn gen_std_trampoline_arm64(
             a.emit_ldr(
                 sz,
                 Location::GPR(SCRATCH_REG),
-                Location::Memory(args, (i * 16) as i32),
+                Location::Memory(args, (i * WASM_PARAM_BYTES) as i32),
             )?;
             a.emit_str(sz, Location::GPR(SCRATCH_REG), *dst)?;
         } else {
-            a.emit_ldr(sz, *dst, Location::Memory(args, (i * 16) as i32))?;
+            a.emit_ldr(
+                sz,
+                *dst,
+                Location::Memory(args, (i * WASM_PARAM_BYTES) as i32),
+            )?;
         }
         output_reporter.check(a.offset().0)?;
     }
@@ -2918,12 +2905,16 @@ pub fn gen_std_trampoline_arm64(
             a.emit_ldr(
                 Size::S64,
                 Location::GPR(SCRATCH_REG),
-                Location::Memory(GPR::XzrSp, (n_stack_return_slots as u32 * 8) as _),
+                Location::Memory(GPR::XzrSp, (n_stack_return_slots * REG_BYTES) as _),
             )?;
             n_stack_return_slots += 1;
             Location::GPR(SCRATCH_REG)
         };
-        a.emit_str(Size::S64, src, Location::Memory(args, (i * 16) as _))?;
+        a.emit_str(
+            Size::S64,
+            src,
+            Location::Memory(args, (i * WASM_PARAM_BYTES) as _),
+        )?;
         output_reporter.check(a.offset().0)?;
     }
 
@@ -2957,7 +2948,7 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
     let mut output_reporter = ChunkedOutputReporter::new(progress_callback);
     // Allocate argument array.
     let stack_offset =
-        u32::try_from(16 * std::cmp::max(sig.params().len(), sig.results().len()))
+        u32::try_from(WASM_PARAM_BYTES * std::cmp::max(sig.params().len(), sig.results().len()))
             .map_err(|_| CompileError::Codegen("Too many param/return values".to_string()))?;
     a.emit_stpdb(
         Size::S64,
@@ -3009,14 +3000,14 @@ pub fn gen_std_dynamic_import_trampoline_arm64(
             a.emit_str(
                 Size::S64,
                 source_loc,
-                Location::Memory(GPR::XzrSp, (i * 16) as _),
+                Location::Memory(GPR::XzrSp, (i * WASM_PARAM_BYTES) as _),
             )?;
 
             // Zero upper 64 bits.
             a.emit_str(
                 Size::S64,
-                Location::GPR(GPR::XzrSp),                       // XZR here
-                Location::Memory(GPR::XzrSp, (i * 16 + 8) as _), // XSP here
+                Location::GPR(GPR::XzrSp), // XZR here
+                Location::Memory(GPR::XzrSp, (i * WASM_PARAM_BYTES + 8) as _), // XSP here
             )?;
             output_reporter.check(a.offset().0)?;
         }

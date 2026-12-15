@@ -1,25 +1,22 @@
-//! Implements the necessary infrastructure for interrupting running WASM code
-//! via OS signals.
+//! Tracks cooperative host interrupts for running and suspended Wasm calls.
 //!
 //! This module is meant to be used from within the wasmer-engine crate. Embedders
 //! should not call any of the functions here; instead, they should go
-//! through [`wasmer_engine::Store::get_interrupter`].
+//! through `wasmer_engine::Store::interrupter`.
 
 // TODO: Windows support
 
 use thiserror::Error;
-use wasmer_types::StoreId;
 
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "baremetal")))]
 mod unix;
-#[cfg(unix)]
+#[cfg(all(unix, not(feature = "baremetal")))]
 pub use unix::*;
 
-// The unsupported module implements no-op functions instead of panicking;
-// this lets us avoid a bunch of #[cfg]'s everywhere in the runtime code.
-#[cfg(not(unix))]
+// Without OS trap handling, never protect the poll address.
+#[cfg(any(not(unix), feature = "baremetal"))]
 mod unsupported;
-#[cfg(not(unix))]
+#[cfg(any(not(unix), feature = "baremetal"))]
 pub use unsupported::*;
 
 #[derive(Debug, Error)]
@@ -34,20 +31,4 @@ pub enum InstallError {
 pub enum InterruptError {
     #[error("Store not running")]
     StoreNotRunning,
-    #[error("Another interrupt is already in progress on the target thread")]
-    OtherInterruptInProgress,
-    #[error("Failed to send interrupt signal due to OS error: {0}")]
-    FailedToSendSignal(&'static str),
-}
-
-/// Uninstalls interrupt state when dropped
-pub struct InterruptInstallGuard {
-    store_id: StoreId,
-}
-
-impl Drop for InterruptInstallGuard {
-    fn drop(&mut self) {
-        let store_id = self.store_id;
-        uninstall(store_id);
-    }
 }

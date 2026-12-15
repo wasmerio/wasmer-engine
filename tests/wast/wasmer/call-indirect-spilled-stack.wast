@@ -1,5 +1,8 @@
 ;; Spilled stack tests
 ;; https://github.com/wasmerio/wasmer/pull/1191
+;;
+;; Regression test for singlepass failing on the WebAssembly benchmark:
+;; https://00f.net/2019/10/22/updated-webassembly-benchmark/
 
 (module
   ;; Auxiliary definitions

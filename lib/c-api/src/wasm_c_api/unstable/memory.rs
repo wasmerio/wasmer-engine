@@ -190,7 +190,7 @@ pub unsafe extern "C" fn wasm_shared_memorytype_new(
 pub unsafe extern "C" fn wasm_memorytype_is_shared(
     memory_type: Option<&wasm_memorytype_t>,
 ) -> bool {
-    memory_type.is_some_and(|memory_type| memory_type.inner().memory_type.shared)
+    memory_type.is_some_and(|memory_type| memory_type.inner().memory_type.is_shared())
 }
 
 /// Unstable non-standard Wasmer-specific API to share a shared memory, so

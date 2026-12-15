@@ -47,12 +47,12 @@ impl NativeWasmTypeInto for i32 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { i32: self }
+        RawValue::from(self)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.i32 }
+        raw.i32()
     }
 }
 
@@ -69,12 +69,12 @@ impl NativeWasmTypeInto for u32 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { i32: self as _ }
+        RawValue::from(self as i32)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.i32 as _ }
+        raw.i32() as _
     }
 }
 
@@ -91,12 +91,12 @@ impl NativeWasmTypeInto for i64 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { i64: self }
+        RawValue::from(self)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.i64 }
+        raw.i64()
     }
 }
 
@@ -113,12 +113,12 @@ impl NativeWasmTypeInto for u64 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { i64: self as _ }
+        RawValue::from(self as i64)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.i64 as _ }
+        raw.i64() as _
     }
 }
 
@@ -135,12 +135,12 @@ impl NativeWasmTypeInto for f32 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { f32: self }
+        RawValue::from(self)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.f32 }
+        raw.f32()
     }
 }
 
@@ -157,12 +157,12 @@ impl NativeWasmTypeInto for f64 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { f64: self }
+        RawValue::from(self)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.f64 }
+        raw.f64()
     }
 }
 
@@ -179,12 +179,12 @@ impl NativeWasmTypeInto for u128 {
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        RawValue { u128: self }
+        RawValue::from(self)
     }
 
     #[inline]
     unsafe fn from_raw(_store: &mut impl AsStoreMut, raw: RawValue) -> Self {
-        unsafe { raw.u128 }
+        raw.u128()
     }
 }
 
@@ -199,16 +199,16 @@ impl NativeWasmTypeInto for Option<ExternRef> {
         match store.as_store_ref().inner.store {
             #[cfg(feature = "sys")]
             crate::BackendStore::Sys(_) => unsafe {
-                wasmer_vm::VMExternRef::from_raw(RawValue { externref: abi }).map(VMExternRef::Sys)
+                wasmer_vm::VMExternRef::from_raw(RawValue::from_externref(abi)).map(VMExternRef::Sys)
             },
             #[cfg(feature = "v8")]
             crate::BackendStore::V8(_) => unsafe {
-                crate::backend::v8::vm::VMExternRef::from_raw(RawValue { externref: abi })
+                crate::backend::v8::vm::VMExternRef::from_raw(RawValue::from_externref(abi))
                     .map(VMExternRef::V8)
             },
             #[cfg(feature = "js")]
             crate::BackendStore::Js(_) => unsafe {
-                crate::backend::js::vm::VMExternRef::from_raw(RawValue { externref: abi })
+                crate::backend::js::vm::VMExternRef::from_raw(RawValue::from_externref(abi))
                     .map(VMExternRef::Js)
             },
         }
@@ -217,12 +217,12 @@ impl NativeWasmTypeInto for Option<ExternRef> {
 
     #[inline]
     fn into_abi(self, _store: &mut impl AsStoreMut) -> Self::Abi {
-        self.map_or(0, |e| unsafe { e.vm_externref().into_raw().externref })
+        self.map_or(0, |e| e.vm_externref().into_raw().externref())
     }
 
     #[inline]
     fn into_raw(self, _store: &mut impl AsStoreMut) -> RawValue {
-        self.map_or(RawValue { externref: 0 }, |e| e.vm_externref().into_raw())
+        self.map_or(RawValue::from_externref(0), |e| e.vm_externref().into_raw())
     }
 
     #[inline]
@@ -266,16 +266,16 @@ impl NativeWasmTypeInto for Option<Function> {
         match store.as_store_ref().inner.store {
             #[cfg(feature = "sys")]
             crate::BackendStore::Sys(_) => unsafe {
-                wasmer_vm::VMFuncRef::from_raw(RawValue { funcref: abi }).map(VMFuncRef::Sys)
+                wasmer_vm::VMFuncRef::from_raw(RawValue::from_funcref(abi)).map(VMFuncRef::Sys)
             },
             #[cfg(feature = "v8")]
             crate::BackendStore::V8(_) => unsafe {
-                crate::backend::v8::vm::VMFuncRef::from_raw(RawValue { funcref: abi })
+                crate::backend::v8::vm::VMFuncRef::from_raw(RawValue::from_funcref(abi))
                     .map(VMFuncRef::V8)
             },
             #[cfg(feature = "js")]
             crate::BackendStore::Js(_) => unsafe {
-                crate::backend::js::vm::VMFuncRef::from_raw(RawValue { funcref: abi })
+                crate::backend::js::vm::VMFuncRef::from_raw(RawValue::from_funcref(abi))
                     .map(VMFuncRef::Js)
             },
         }
@@ -284,12 +284,12 @@ impl NativeWasmTypeInto for Option<Function> {
 
     #[inline]
     fn into_abi(self, store: &mut impl AsStoreMut) -> Self::Abi {
-        self.map_or(0, |f| unsafe { f.vm_funcref(store).into_raw().externref })
+        self.map_or(0, |f| f.vm_funcref(store).into_raw().externref())
     }
 
     #[inline]
     fn into_raw(self, store: &mut impl AsStoreMut) -> RawValue {
-        self.map_or(RawValue { externref: 0 }, |e| {
+        self.map_or(RawValue::from_externref(0), |e| {
             e.vm_funcref(store).into_raw()
         })
     }
@@ -772,7 +772,7 @@ macro_rules! impl_wasmtypelist {
 
             fn empty_array() -> Self::Array {
                 // Build an array initialized with `0`.
-                [RawValue { i32: 0 }; count_idents!( $( $x ),* )]
+                [RawValue::from(0i32); count_idents!( $( $x ),* )]
             }
 
             #[allow(unused_mut)]
@@ -902,14 +902,14 @@ mod test_wasm_type_list {
         let mut store = Store::default();
         let env = FunctionEnv::new(&mut store, ());
         assert_eq!(<()>::from_array(&mut env, []), ());
-        assert_eq!(<i32>::from_array(&mut env, [RawValue{i32: 1}]), (1i32));
-        assert_eq!(<(i32, i64)>::from_array(&mut env, [RawValue{i32:1}, RawValue{i64:2}]), (1i32, 2i64));
+        assert_eq!(<i32>::from_array(&mut env, [RawValue::from(1i32)]), (1i32));
+        assert_eq!(<(i32, i64)>::from_array(&mut env, [RawValue::from(1i32), RawValue::from(2i64)]), (1i32, 2i64));
         assert_eq!(
             <(i32, i64, f32, f64)>::from_array(&mut env, [
-                RawValue{i32:1},
-                RawValue{i64:2},
-                RawValue{f32: 3.1f32},
-                RawValue{f64: 4.2f64}
+                RawValue::from(1i32),
+                RawValue::from(2i64),
+                RawValue::from(3.1f32),
+                RawValue::from(4.2f64)
             ]),
             (1, 2, 3.1f32, 4.2f64)
         );
@@ -921,10 +921,10 @@ mod test_wasm_type_list {
         let env = FunctionEnv::new(&mut store, ());
         assert_eq!(().into_array(&mut store), [0i128; 0]);
         assert_eq!((1i32).into_array(&mut store), [1i32]);
-        assert_eq!((1i32, 2i64).into_array(&mut store), [RawValue{i32: 1}, RawValue{i64: 2}]);
+        assert_eq!((1i32, 2i64).into_array(&mut store), [RawValue::from(1i32), RawValue::from(2i64)]);
         assert_eq!(
             (1i32, 2i32, 3.1f32, 4.2f64).into_array(&mut store),
-            [RawValue{i32: 1}, RawValue{i32: 2}, RawValue{ f32: 3.1f32}, RawValue{f64: 4.2f64}]
+            [RawValue::from(1i32), RawValue::from(2i32), RawValue::from(3.1f32), RawValue::from(4.2f64)]
         );
     }
     */
