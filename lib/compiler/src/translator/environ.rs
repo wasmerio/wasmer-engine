@@ -3,7 +3,7 @@
 use super::state::ModuleTranslationState;
 use crate::translate_module;
 use crate::wasmparser::{Operator, ValType};
-use std::collections::HashMap;
+use std::collections::BTreeMap;
 use std::convert::{TryFrom, TryInto};
 use std::ops::Range;
 use std::string::ToString;
@@ -473,9 +473,10 @@ impl<'data> ModuleEnvironment<'data> {
 
     pub(crate) fn declare_function_names(
         &mut self,
-        functions: HashMap<FunctionIndex, String>,
+        functions: BTreeMap<FunctionIndex, String>,
     ) -> WasmResult<()> {
-        self.module.function_names = functions.into();
+        self.module.function_names = wasmer_types::FunctionNames::from_map(functions)
+            .map_err(|e| wasmer_types::WasmError::Generic(e.to_string()))?;
         Ok(())
     }
 

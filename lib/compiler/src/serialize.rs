@@ -1,6 +1,5 @@
 //! Serialization of compilation metadata embedded in native artifacts.
 
-use crate::types::initializers::{DataInitializers, MappedModule};
 use crate::types::module::{ArchivedCompileModuleInfo, CompileModuleInfo};
 use bytes::Bytes;
 use std::sync::Arc;
@@ -33,38 +32,24 @@ impl CompileModuleInfo {
 
     /// Validate the metadata before sharing any of its payloads with the module.
     pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
-        use rkyv::{
-            Deserialize,
-            rancor::{Error, Strategy},
-        };
-        // Validate once, binding all relative pointers to the immutable mapping.
-        let mapping = Arc::new(MappedModule::try_new(bytes, |owner| {
-            Self::archive_from_slice_checked(owner)
-        })?);
-        let archived = mapping.borrow_dependent();
-        let mut deserializer =
-            wasmer_types::MappedDeserializer::new(mapping.borrow_owner().clone());
-        let de = Strategy::<_, Error>::wrap(&mut deserializer);
-        // Decode all other fields with a single pool, as in the derived deserializer.
-        let mut decode = || -> Result<Self, Error> {
-            Ok(Self {
-                features: archived.features.deserialize(de)?,
-                module: archived.module.deserialize(de)?,
-                memory_styles: archived.memory_styles.deserialize(de)?,
-                table_styles: archived.table_styles.deserialize(de)?,
-                function_max_stack_usage: archived.function_max_stack_usage.deserialize(de)?,
-                data_initializers: if archived.data_initializers.is_empty() {
-                    DataInitializers::default()
-                } else {
-                    DataInitializers::from_mapping(mapping.clone())
-                },
-                cpu_features: archived.cpu_features.deserialize(de)?,
-                host_interrupts: archived.host_interrupts.deserialize(de)?,
-            })
-        };
-        decode()
-            .map(Self::with_segment_count)
-            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
+        use yoke::Yoke;
+
+        // Both projections retain the owner of the checked archive, including
+        // out-of-line strings and data. All other fields use the derived decoder.
+        let archive = Yoke::<&'static ArchivedCompileModuleInfo, _>::try_attach_to_cart(
+            Arc::new(bytes),
+            |bytes| Self::archive_from_slice_checked(bytes),
+        )?;
+        let mut deserializer = wasmer_types::MappedDeserializer::new(
+            archive.map_project_cloned(|m, _| m.module.get()),
+            archive.map_project_cloned(|m, _| m.data_initializers.get()),
+        );
+        rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(
+            *archive.get(),
+            &mut deserializer,
+        )
+        .map(Self::with_segment_count)
+        .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
     }
 
     /// Access archived compilation metadata without validation.
@@ -105,8 +90,8 @@ impl CompileModuleInfo {
 mod tests {
     use super::*;
     use wasmer_types::{
-        DataIndex, DataInitializerLocation, InitExpr, InitExprOp, MemoryIndex, ModuleInfo,
-        OwnedDataInitializer, entity::EntityRef,
+        DataIndex, DataInitializerLocation, DataInitializerLocationLike, InitExpr, InitExprOp,
+        MemoryIndex, ModuleInfo, OwnedDataInitializer, entity::EntityRef,
     };
 
     #[test]
@@ -116,14 +101,15 @@ mod tests {
             .custom_sections_data
             .push(Bytes::from_static(b"custom"));
         let named = wasmer_types::FunctionIndex::new(8);
-        module
-            .function_names
-            .insert(named, "long_function_name".into());
+        module.function_names =
+            wasmer_types::FunctionNames::from_map([(named, "long_function_name".into())].into())
+                .unwrap();
         let passive = DataIndex::new(1);
         module
             .passive_data
             .insert(passive, Bytes::from_static(b"passive"));
         module.num_active_data_segments = 1;
+        let memory_index = MemoryIndex::from_u32(0x0102_0304);
         let original = CompileModuleInfo {
             module: Arc::new(module),
             features: Default::default(),
@@ -132,7 +118,7 @@ mod tests {
             function_max_stack_usage: Default::default(),
             data_initializers: vec![OwnedDataInitializer {
                 location: DataInitializerLocation {
-                    memory_index: MemoryIndex::new(0),
+                    memory_index,
                     offset_expr: InitExpr::new([InitExprOp::I32Const(0)]),
                 },
                 data: Bytes::from_static(b"active"),
@@ -152,11 +138,15 @@ mod tests {
         assert!(!range.contains(&owned.data_initializers[0].data.as_ptr()));
         assert_eq!(owned, original);
 
-        let name = mapped.module.function_names.lookup(named).unwrap();
+        let name = mapped.module.function_names.get(named).unwrap();
         assert_eq!(name, "long_function_name");
+        let names = mapped.module.function_names.clone();
+        assert_eq!(names.get(named).unwrap().as_ptr(), name.as_ptr());
+        assert!(!range.contains(&owned.module.function_names.get(named).unwrap().as_ptr()));
         assert!(range.contains(&name.as_ptr()));
         assert_eq!(mapped.module.num_active_data_segments, 1);
         let segments = mapped.data_initializers.archived().unwrap();
+        assert_eq!((&segments[0].location).memory_index(), memory_index);
         assert!(range.contains(&segments.as_ptr().cast()));
         assert!(range.contains(&segments[0].data.as_ptr()));
         let mut edited = mapped.clone();
@@ -175,6 +165,9 @@ mod tests {
             CompileModuleInfo::deserialize(&mapped.serialize().unwrap()).unwrap(),
             original
         );
+        drop(edited);
+        drop(mapped);
+        assert_eq!(names.get(named), Some("long_function_name"));
     }
 
     #[test]

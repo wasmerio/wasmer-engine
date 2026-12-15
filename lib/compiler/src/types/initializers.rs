@@ -1,23 +1,14 @@
 //! Active data segments in an owned module or a validated native artifact.
-use super::module::ArchivedCompileModuleInfo;
-use bytes::Bytes;
 use rkyv::{Archive, Deserialize, Place, Serialize, rancor::Fallible};
 use std::{
     ops::{Deref, DerefMut},
-    sync::{Arc, OnceLock},
+    sync::OnceLock,
 };
-use wasmer_types::{ArchivedOwnedDataInitializer, MappedDeserializer, OwnedDataInitializer};
+use wasmer_types::{
+    ArchivedOwnedDataInitializer, MappedInitializers, OwnedDataInitializer, PayloadSource,
+};
 
 type Owned = Box<[OwnedDataInitializer]>;
-type ArchiveRef<'a> = &'a ArchivedCompileModuleInfo;
-
-self_cell::self_cell! {
-    pub(crate) struct MappedModule {
-        owner: Bytes,
-        #[covariant]
-        dependent: ArchiveRef,
-    }
-}
 
 /// Active segments. File loads can initialize memory directly from the archive.
 /// Access as an owned slice materializes the descriptors once, sharing their bytes.
@@ -29,21 +20,12 @@ self_cell::self_cell! {
 )]
 pub struct DataInitializers {
     owned: OnceLock<Owned>,
-    mapped: Option<Arc<MappedModule>>,
+    mapped: Option<MappedInitializers>,
 }
 
 impl DataInitializers {
-    pub(crate) fn from_mapping(module: Arc<MappedModule>) -> Self {
-        Self {
-            owned: OnceLock::new(),
-            mapped: Some(module),
-        }
-    }
-
     pub(crate) fn archived(&self) -> Option<&[ArchivedOwnedDataInitializer]> {
-        self.mapped
-            .as_ref()
-            .map(|m| m.borrow_dependent().data_initializers.get())
+        self.mapped.as_ref().map(|m| *m.get())
     }
 
     /// Number of active segments, without decoding descriptors.
@@ -75,12 +57,15 @@ impl Deref for DataInitializers {
             let Some(mapped) = &self.mapped else {
                 return Box::default();
             };
-            let mut deserializer = MappedDeserializer::new(mapped.borrow_owner().clone());
-            rkyv::api::deserialize_using::<Owned, _, rkyv::rancor::Error>(
-                &mapped.borrow_dependent().data_initializers,
-                &mut deserializer,
-            )
-            .expect("validated data initializers")
+            mapped
+                .get()
+                .iter()
+                .map(|init| OwnedDataInitializer {
+                    location: rkyv::deserialize::<_, rkyv::rancor::Error>(&init.location)
+                        .expect("validated data initializer location"),
+                    data: mapped.backing_cart().slice_ref(init.data.get()),
+                })
+                .collect()
         })
     }
 }
@@ -142,12 +127,21 @@ where
     }
 }
 
-impl<D: Fallible + ?Sized> Deserialize<DataInitializers, D>
+impl<D: Fallible + PayloadSource + ?Sized> Deserialize<DataInitializers, D>
     for rkyv::boxed::ArchivedBox<[ArchivedOwnedDataInitializer]>
 where
     Self: Deserialize<Owned, D>,
 {
     fn deserialize(&self, deserializer: &mut D) -> Result<DataInitializers, D::Error> {
+        if !self.is_empty()
+            && let Some(mapped) = deserializer.mapping()
+            && std::ptr::eq(self.get(), *mapped.initializers.get())
+        {
+            return Ok(DataInitializers {
+                owned: OnceLock::new(),
+                mapped: Some(mapped.initializers.clone()),
+            });
+        }
         Deserialize::<Owned, D>::deserialize(self, deserializer).map(Into::into)
     }
 }

@@ -37,7 +37,7 @@ leb128.workspace = true
 enum-iterator.workspace = true
 
 bytes.workspace = true
-self_cell.workspace = true
+yoke.workspace = true
 rkyv.workspace = true
 shared-buffer.workspace = true
 libc.workspace = true

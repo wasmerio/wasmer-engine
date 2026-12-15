@@ -15,7 +15,7 @@ use super::environ::ModuleEnvironment;
 use super::error::from_binaryreadererror_wasmerror;
 use super::state::ModuleTranslationState;
 use std::boxed::Box;
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::vec::Vec;
 use wasmer_types::entity::EntityRef;
 use wasmer_types::entity::packed_option::ReservedValue;
@@ -557,7 +557,7 @@ pub fn parse_name_section<'data>(
     names: NameSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    let mut functions = HashMap::new();
+    let mut functions = BTreeMap::new();
     let mut names_set = HashSet::new();
 
     for res in names {

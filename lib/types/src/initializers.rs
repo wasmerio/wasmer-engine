@@ -72,7 +72,8 @@ impl DataInitializerLocationLike for &DataInitializerLocation {
 impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
     #[inline]
     fn memory_index(&self) -> MemoryIndex {
-        MemoryIndex::from_u32(rkyv::deserialize::<_, ()>(&self.memory_index).unwrap().0)
+        // The index is a scalar. Avoid creating a deserialization pool per segment.
+        MemoryIndex::from_u32(self.memory_index.0.to_native())
     }
 
     fn offset_expr(&self) -> InitExpr {

@@ -350,7 +350,7 @@ pub struct ArchivableModuleInfo {
     #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
     passive_data: BTreeMap<DataIndex, Bytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
-    function_names: FunctionNames,
+    pub(crate) function_names: FunctionNames,
     signatures: PrimaryMap<SignatureIndex, FunctionType>,
     signature_hashes: PrimaryMap<SignatureIndex, SignatureHash>,
     m0_pass_param_enabled: bool,
@@ -783,7 +783,7 @@ impl ModuleInfo {
 
     /// Get the name of a function by its index.
     pub fn get_function_name(&self, func_index: FunctionIndex) -> String {
-        self.function_names.lookup(func_index).map_or_else(
+        self.function_names.get(func_index).map_or_else(
             || format!("function_{}", func_index.as_u32()),
             str::to_owned,
         )

@@ -1,117 +1,105 @@
-//! Function names in native artifacts are already indexed by function number.
+//! Immutable function names in the native artifact's indexed representation.
 
-use crate::{FunctionIndex, indexes::ArchivedFunctionIndex, metadata::PayloadSource};
-use bytes::Bytes;
+use crate::{
+    FunctionIndex, SerializeError, indexes::ArchivedFunctionIndex, metadata::PayloadSource,
+};
 use rkyv::{
     Archive, Deserialize, Place, Serialize,
     collections::btree_map::{ArchivedBTreeMap, BTreeMapResolver},
-    rancor::{Fallible, Source},
+    rancor::{Error, Fallible, Source},
     ser::{Allocator, Writer},
     string::ArchivedString,
+    with::{AsString, Identity, MapKV, With},
 };
 use std::{
-    collections::HashMap,
-    ops::{ControlFlow, Deref, DerefMut},
-    sync::{Arc, OnceLock},
+    collections::BTreeMap,
+    sync::{Arc, LazyLock},
 };
+use yoke::{Yoke, erased::ErasedArcCart};
 
-type Names = HashMap<FunctionIndex, String>;
 type ArchivedNames = ArchivedBTreeMap<ArchivedFunctionIndex, ArchivedString>;
-type NameTable<'a> = &'a ArchivedNames;
 
-self_cell::self_cell! {
-    struct MappedNames {
-        owner: Bytes,
-        #[covariant]
-        dependent: NameTable,
-    }
-}
-
-/// Function names held in memory or looked up directly in a mapped artifact.
-/// Use [`Self::lookup`] for individual names. Accessing the underlying hash map
-/// (for example, to edit it) materializes all names once.
-#[derive(Clone, Default)]
-#[cfg_attr(
-    feature = "enable-serde",
-    derive(serde::Deserialize),
-    serde(from = "Names")
-)]
-pub struct FunctionNames {
-    owned: OnceLock<Names>,
-    mapped: Option<Arc<MappedNames>>,
-}
+/// An immutable index of function names. Clones share the table and its strings.
+#[derive(Clone)]
+pub struct FunctionNames(Yoke<&'static ArchivedNames, ErasedArcCart>);
 
 impl FunctionNames {
-    /// Borrow one name without allocating strings for other functions.
-    pub fn lookup(&self, index: FunctionIndex) -> Option<&str> {
-        if let Some(owned) = self.owned.get() {
-            return owned.get(&index).map(String::as_str);
+    /// Freeze a name map after translating the module's name section.
+    pub fn from_map(names: BTreeMap<FunctionIndex, String>) -> Result<Self, SerializeError> {
+        if names.is_empty() {
+            return Ok(Self::default());
         }
-        let names = self.mapped.as_ref()?.borrow_dependent();
-        names
+        rkyv::to_bytes::<Error>(&names)
+            .and_then(Self::from_bytes)
+            .map_err(|e| SerializeError::Generic(e.to_string()))
+    }
+
+    fn from_bytes(bytes: rkyv::util::AlignedVec) -> Result<Self, Error> {
+        let names =
+            Yoke::<&'static ArchivedNames, _>::try_attach_to_cart(Arc::new(bytes), |bytes| {
+                rkyv::access::<ArchivedNames, Error>(bytes)
+            })?;
+        Ok(Self(names.erase_arc_cart()))
+    }
+
+    pub(crate) fn from_module(
+        module: Yoke<&'static rkyv::Archived<crate::ModuleInfo>, Arc<bytes::Bytes>>,
+    ) -> Self {
+        Self(
+            module
+                .map_project(|module, _| &module.function_names)
+                .erase_arc_cart(),
+        )
+    }
+
+    fn table(&self) -> &ArchivedNames {
+        self.0.get()
+    }
+
+    /// Borrow a name by function index.
+    pub fn get(&self, index: FunctionIndex) -> Option<&str> {
+        self.table()
             .get(&ArchivedFunctionIndex::from(index))
             .map(ArchivedString::as_str)
     }
 
     /// Number of named functions.
     pub fn len(&self) -> usize {
-        self.owned.get().map_or_else(
-            || {
-                self.mapped
-                    .as_ref()
-                    .map_or(0, |m| m.borrow_dependent().len())
-            },
-            Names::len,
-        )
+        self.table().len()
     }
 
     /// Whether all functions are anonymous.
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
-}
 
-impl From<Names> for FunctionNames {
-    fn from(names: Names) -> Self {
-        Self {
-            owned: names.into(),
-            mapped: None,
-        }
+    /// Visit named functions in ascending index order.
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (FunctionIndex, &str)> {
+        entries(self.table())
     }
 }
 
-fn collect_names(names: &ArchivedNames) -> Names {
-    let mut result = Names::with_capacity(names.len());
-    names.visit::<()>(|key, value| {
-        result.insert(FunctionIndex::from(key), value.as_str().to_owned());
-        ControlFlow::Continue(())
-    });
-    result
+fn entries(names: &ArchivedNames) -> impl ExactSizeIterator<Item = (FunctionIndex, &str)> {
+    names
+        .iter()
+        .map(|(index, name)| (FunctionIndex::from(index), name.as_str()))
 }
 
-impl Deref for FunctionNames {
-    type Target = Names;
-
-    fn deref(&self) -> &Names {
-        self.owned.get_or_init(|| {
-            self.mapped
-                .as_ref()
-                .map_or_else(Names::new, |m| collect_names(m.borrow_dependent()))
-        })
-    }
-}
-
-impl DerefMut for FunctionNames {
-    fn deref_mut(&mut self) -> &mut Names {
-        let _ = Self::deref(self);
-        self.mapped = None;
-        self.owned.get_mut().expect("initialized by Deref")
+impl Default for FunctionNames {
+    fn default() -> Self {
+        static EMPTY: LazyLock<FunctionNames> = LazyLock::new(|| {
+            let empty = BTreeMap::<FunctionIndex, String>::new();
+            rkyv::to_bytes::<Error>(&empty)
+                .and_then(FunctionNames::from_bytes)
+                .expect("valid empty name table")
+        });
+        EMPTY.clone()
     }
 }
 
 impl PartialEq for FunctionNames {
     fn eq(&self, other: &Self) -> bool {
-        self.deref() == other.deref()
+        std::ptr::eq(self.table(), other.table()) || self.iter().eq(other.iter())
     }
 }
 
@@ -119,28 +107,44 @@ impl Eq for FunctionNames {}
 
 impl std::fmt::Debug for FunctionNames {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        self.deref().fmt(f)
+        f.debug_map().entries(self.iter()).finish()
     }
 }
 
 #[cfg(feature = "enable-serde")]
 impl serde::Serialize for FunctionNames {
     fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        serde::Serialize::serialize(self.deref(), serializer)
+        serializer.collect_map(self.iter())
+    }
+}
+
+#[cfg(feature = "enable-serde")]
+impl<'de> serde::Deserialize<'de> for FunctionNames {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        Self::from_map(serde::Deserialize::deserialize(deserializer)?)
+            .map_err(serde::de::Error::custom)
     }
 }
 
 #[cfg(feature = "artifact-size")]
 impl loupe::MemoryUsage for FunctionNames {
     fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        std::mem::size_of_val(self)
-            + self.owned.get().map_or(0, |map| {
-                map.size_of_val(tracker) - std::mem::size_of_val(map)
-            })
+        let mut size = std::mem::size_of_val(self);
+        if tracker.track(std::ptr::from_ref(self.table()).cast()) {
+            // The backing bytes may cover the entire artifact. Count only the name payload.
+            size += size_of::<ArchivedNames>()
+                + self
+                    .iter()
+                    .map(|(_, name)| size_of::<FunctionIndex>() + name.len())
+                    .sum::<usize>();
+        }
+        size
     }
 }
 
-// Keep the artifact layout of BTreeMap<FunctionIndex, String>.
+// Preserve the BTreeMap<FunctionIndex, String> layout without cloning strings.
+type BorrowedNames<'a> = With<BTreeMap<FunctionIndex, &'a str>, MapKV<Identity, AsString>>;
+
 impl Archive for FunctionNames {
     type Archived = ArchivedNames;
     type Resolver = BTreeMapResolver;
@@ -155,75 +159,75 @@ where
     S::Error: Source,
 {
     fn serialize(&self, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
-        let mut entries: Vec<_> = self.iter().collect();
-        entries.sort_unstable_by_key(|(index, _)| **index);
-        ArchivedNames::serialize_from_ordered_iter::<_, _, _, FunctionIndex, String, _>(
-            entries.into_iter(),
-            serializer,
-        )
+        BorrowedNames::cast(&self.iter().collect()).serialize(serializer)
     }
 }
 
-impl<D: Fallible + PayloadSource + ?Sized> Deserialize<FunctionNames, D> for ArchivedNames {
+impl<D: Fallible + PayloadSource + ?Sized> Deserialize<FunctionNames, D> for ArchivedNames
+where
+    D::Error: Source,
+{
     fn deserialize(&self, deserializer: &mut D) -> Result<FunctionNames, D::Error> {
         if self.is_empty() {
             return Ok(FunctionNames::default());
         }
-        // The archive owner must also cover out-of-line strings and tree
-        // nodes before the root. Bind a checked view to that exact owner.
-        if let Some(bytes) = deserializer.archive()
-            && let Some(pos) =
-                (std::ptr::from_ref(self) as usize).checked_sub(bytes.as_ptr() as usize)
-            && pos < bytes.len()
-            && let Ok(table) = MappedNames::try_new(bytes.clone(), |owner| {
-                rkyv::api::high::access_pos::<ArchivedNames, rkyv::rancor::Error>(owner, pos)
-            })
+        if let Some(mapped) = deserializer.mapping()
+            && std::ptr::eq(self, mapped.names.table())
         {
-            return Ok(FunctionNames {
-                owned: OnceLock::new(),
-                mapped: Some(Arc::new(table)),
-            });
+            return Ok(mapped.names.clone());
         }
-        Ok(collect_names(self).into())
+        // Borrowed input can disappear immediately after deserialization.
+        let names = entries(self).collect();
+        rkyv::to_bytes::<Error>(BorrowedNames::cast(&names))
+            .and_then(FunctionNames::from_bytes)
+            .map_err(D::Error::new)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::MappedDeserializer;
-    use rkyv::rancor::Error;
-    use std::collections::BTreeMap;
+    use bytes::Bytes;
 
     #[test]
-    fn mapped_name_lookup_preserves_the_original_archive_layout() {
-        let names = (0..64)
+    fn immutable_names_preserve_the_original_archive_layout() {
+        let mut names = (0..64)
             .map(|i| (FunctionIndex::from_u32(3 * i), format!("name_{i}")))
             .collect::<BTreeMap<_, _>>();
-        let bytes = Bytes::from(rkyv::to_bytes::<Error>(&names).unwrap().into_vec());
-        let archived = rkyv::access::<ArchivedNames, Error>(&bytes).unwrap();
-        let mut deserializer = MappedDeserializer::new(bytes.clone());
-        let mapped =
-            rkyv::api::deserialize_using::<FunctionNames, _, Error>(archived, &mut deserializer)
-                .unwrap();
-        drop(deserializer);
-        drop(bytes);
-
-        assert_eq!(mapped.len(), names.len());
-        for (index, name) in &names {
-            assert_eq!(mapped.lookup(*index), Some(name.as_str()));
-        }
-        assert_eq!(mapped.lookup(FunctionIndex::from_u32(1)), None);
-        assert!(mapped.owned.get().is_none());
-
-        let mut edited = mapped.clone();
         let first = FunctionIndex::from_u32(0);
-        edited.insert(first, "changed".to_owned());
-        assert_eq!(edited.lookup(first), Some("changed"));
-        assert_eq!(mapped.lookup(first), Some("name_0"));
-
-        let encoded = rkyv::to_bytes::<Error>(&mapped).unwrap();
+        names.insert(first, "long_function_name_λ".into());
+        let compiled = FunctionNames::from_map(names.clone()).unwrap();
+        let bytes = Bytes::from(rkyv::to_bytes::<Error>(&names).unwrap().into_vec());
+        let range = bytes.as_ptr_range();
+        let owned = rkyv::from_bytes::<FunctionNames, Error>(&bytes).unwrap();
+        drop(bytes);
+        assert_eq!(compiled, owned);
+        assert!(!range.contains(&owned.get(first).unwrap().as_ptr()));
+        assert_eq!(owned.len(), names.len());
+        assert!(owned.iter().eq(names.iter().map(|(k, v)| (*k, v.as_str()))));
+        let cloned = owned.clone();
+        assert_eq!(
+            cloned.get(first).unwrap().as_ptr(),
+            owned.get(first).unwrap().as_ptr()
+        );
+        drop(owned);
+        for (index, name) in &names {
+            assert_eq!(cloned.get(*index), Some(name.as_str()));
+        }
+        assert_eq!(cloned.get(FunctionIndex::from_u32(1)), None);
+        let encoded = rkyv::to_bytes::<Error>(&cloned).unwrap();
         let old = rkyv::from_bytes::<BTreeMap<FunctionIndex, String>, Error>(&encoded).unwrap();
         assert_eq!(old, names);
+    }
+
+    #[test]
+    fn anonymous_modules_share_the_empty_table() {
+        let empty = FunctionNames::from_map(BTreeMap::new()).unwrap();
+        assert!(empty.is_empty());
+        assert_eq!(empty.iter().next(), None);
+        assert_eq!(empty.get(FunctionIndex::from_u32(0)), None);
+        let encoded = rkyv::to_bytes::<Error>(&empty).unwrap();
+        let decoded = rkyv::from_bytes::<FunctionNames, Error>(&encoded).unwrap();
+        assert!(std::ptr::eq(empty.table(), decoded.table()));
     }
 }

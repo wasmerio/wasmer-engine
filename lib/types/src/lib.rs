@@ -61,7 +61,7 @@ pub use crate::initializers::{
 };
 pub use crate::memory::{Memory32, Memory64, MemorySize};
 #[doc(hidden)]
-pub use crate::metadata::MappedDeserializer;
+pub use crate::metadata::{MappedDeserializer, MappedInitializers, PayloadSource};
 pub use crate::module::{
     ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,
 };

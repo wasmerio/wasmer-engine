@@ -1,5 +1,6 @@
 //! Byte payloads embedded in the native artifact's compilation metadata.
 
+use crate::{ArchivedOwnedDataInitializer, FunctionNames, ModuleInfo};
 use bytes::Bytes;
 use rkyv::{
     Place,
@@ -10,21 +11,34 @@ use rkyv::{
     ser::{Allocator, Serializer, Writer, allocator::SubAllocator, sharing::Unshare},
     with::{ArchiveWith, DeserializeWith, SerializeWith},
 };
+use std::sync::Arc;
+use yoke::Yoke;
 
-/// Pass the validated archive owner to nested rkyv deserializers.
-/// Each payload takes a checked subslice, so no borrowed pointer escapes.
+/// A validated active segment table that retains its source mapping.
+#[doc(hidden)]
+pub type MappedInitializers = Yoke<&'static [ArchivedOwnedDataInitializer], Arc<Bytes>>;
+
+/// Typed views of the two lazy fields in a validated metadata archive.
 #[doc(hidden)]
 pub struct MappedDeserializer {
     pool: Pool,
-    bytes: Bytes,
+    pub initializers: MappedInitializers,
+    pub(crate) names: FunctionNames,
 }
 
 impl MappedDeserializer {
-    /// The archive passed to the deserializer must be a subslice of `bytes`.
-    pub fn new(bytes: Bytes) -> Self {
+    pub fn new(
+        module: Yoke<&'static rkyv::Archived<ModuleInfo>, Arc<Bytes>>,
+        initializers: MappedInitializers,
+    ) -> Self {
+        debug_assert!(Arc::ptr_eq(
+            module.backing_cart(),
+            initializers.backing_cart()
+        ));
         Self {
             pool: Pool::new(),
-            bytes,
+            initializers,
+            names: FunctionNames::from_module(module),
         }
     }
 }
@@ -45,22 +59,23 @@ impl<E: Source> Pooling<E> for MappedDeserializer {
     }
 }
 
-pub(crate) trait PayloadSource {
-    fn archive(&self) -> Option<&Bytes> {
+#[doc(hidden)]
+pub trait PayloadSource {
+    fn mapping(&self) -> Option<&MappedDeserializer> {
         None
     }
 
     fn payload(&self, data: &[u8]) -> Bytes {
-        match self.archive() {
-            Some(owner) => owner.slice_ref(data),
+        match self.mapping() {
+            Some(mapped) => mapped.initializers.backing_cart().slice_ref(data),
             None => Bytes::copy_from_slice(data),
         }
     }
 }
 
 impl<E> PayloadSource for Strategy<MappedDeserializer, E> {
-    fn archive(&self) -> Option<&Bytes> {
-        Some(&self.bytes)
+    fn mapping(&self) -> Option<&MappedDeserializer> {
+        Some(self)
     }
 }
 
