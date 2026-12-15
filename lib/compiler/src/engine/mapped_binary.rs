@@ -432,7 +432,7 @@ impl MemoryMappedBinary {
         // Create a contiguous virtual address memory map that will be populated
         // per-partes with the individual protection flags.
         let map = Self::new_mmap(total_memory_size, libc::PROT_NONE, 0)
-            .map_err(|_| "Cannot create a memory map for built Artifact".to_string())?;
+            .map_err(|error| format!("Cannot create a memory map for built Artifact: {error}"))?;
 
         // Mmap individual load segments
         for load_segment in &segments {
@@ -635,12 +635,7 @@ impl MemoryMappedBinary {
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
             libc::MAP_JIT,
         )
-        .map_err(|error| {
-            format!(
-                "MAP_JIT mmap failed ({error}). Hardened runtime apps need the \
-                 com.apple.security.cs.allow-jit entitlement"
-            )
-        })?;
+        .map_err(|error| format!("MAP_JIT mmap failed ({error})"))?;
         let text_base = with_jit_write_access(|| {
             // SAFETY: the fresh mapping is exclusively owned, writable and
             // zero-filled, including any tails beyond the file data.
