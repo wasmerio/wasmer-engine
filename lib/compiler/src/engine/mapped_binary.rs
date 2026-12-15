@@ -631,7 +631,7 @@ impl MemoryMappedBinary {
             .ok_or("Invalid Mach-O image size")?;
 
         let mut map = Self::new_mmap(
-            size,
+            dbg!(size),
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
             libc::MAP_JIT,
         )
@@ -646,17 +646,18 @@ impl MemoryMappedBinary {
             map.apply_chained_fixups(image)
         })?;
 
+        // TODO: drop - not supported
         // Drop the RWX protection of the JIT mapping down to each segment's
         // own protection now that all writes are done.
-        for (offset, len, protection) in protections {
-            // SAFETY: the page-aligned range lies within the mapping.
-            if unsafe { libc::mprotect(map.base.add(offset), len, protection) } != 0 {
-                return Err(format!(
-                    "Cannot protect Mach-O segment at {offset:#x}: {}",
-                    std::io::Error::last_os_error()
-                ));
-            }
-        }
+        // for (offset, len, protection) in dbg!(protections) {
+        //     // SAFETY: the page-aligned range lies within the mapping.
+        //     if unsafe { libc::mprotect(map.base.add(offset), len, protection) } != 0 {
+        //         return Err(format!(
+        //             "Cannot protect Mach-O segment at {offset:#x}: {}",
+        //             std::io::Error::last_os_error()
+        //         ));
+        //     }
+        // }
 
         // Publish the code after restoring execution, skipping trailing data.
         unsafe { sys_icache_invalidate(map.base, code_end) };
