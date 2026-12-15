@@ -241,6 +241,23 @@ impl Artifact {
             CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?
         };
 
+        // A Wasm start function can run memory.init during Instance::new. Fault
+        // in the source pages once, before taking the engine lock, without
+        // copying the segments or touching passive data in modules without start.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if compile_info.module.start_function.is_some()
+            && !compile_info.module.passive_data.is_empty()
+        {
+            let page_size = region::page::size();
+            for data in compile_info.module.passive_data.values() {
+                for byte in page_samples(data, page_size) {
+                    // SAFETY: each byte is in the validated, live mapping. Volatile
+                    // keeps the read even though we do not use its value.
+                    unsafe { std::ptr::read_volatile(byte) };
+                }
+            }
+        }
+
         let artifact = ArtifactBuild {
             compilation: Vec::new(),
             compile_info,
@@ -1052,10 +1069,35 @@ impl TrapReader {
     }
 }
 
+/// One byte per page, including a possible unaligned first page.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn page_samples(data: &[u8], page_size: usize) -> impl Iterator<Item = &u8> {
+    let offset = data.as_ptr().align_offset(page_size);
+    let (prefix, aligned) = data.split_at(offset.min(data.len()));
+    prefix
+        .first()
+        .into_iter()
+        .chain(aligned.iter().step_by(page_size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use object::write::Object;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn page_samples_cover_only_intersecting_pages() {
+        #[repr(align(8))]
+        struct Aligned([u8; 24]);
+        let data = Aligned(std::array::from_fn(|i| i as u8));
+        let samples = |range| page_samples(&data.0[range], 8).copied().collect::<Vec<_>>();
+        assert!(samples(3..3).is_empty());
+        assert_eq!(samples(2..5), [2]);
+        assert_eq!(samples(7..17), [7, 8, 16]);
+        assert_eq!(samples(8..24), [8, 16]);
+        assert_eq!(samples(9..16), [9]);
+    }
 
     /// A host object file with the given contents of the artifact version
     /// section, or without that section.

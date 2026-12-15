@@ -335,6 +335,40 @@ fn file_backed_metadata_survives_module_drop() -> Result<(), Box<dyn std::error:
     Ok(())
 }
 
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+#[test]
+fn file_backed_start_initializes_each_instance() -> Result<(), Box<dyn std::error::Error>> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let file = tempfile::NamedTempFile::new()?;
+    let wasm = format!(
+        r#"(module
+            (memory 2)
+            (data "")
+            (data $passive "{}Z")
+            (func $init
+                i32.const 0 i32.const 0 i32.const 65537 memory.init $passive
+                data.drop $passive)
+            (start $init)
+            (func (export "last") (result i32)
+                i32.const 65536 i32.load8_u))"#,
+        "x".repeat(65536)
+    );
+    Module::new(&engine, wasm)?.serialize_to_file(file.path())?;
+
+    // SAFETY: the file is our own artifact and remains unchanged for the test.
+    let module = unsafe { Module::deserialize_from_file(&engine, file.path()) }?;
+    for _ in 0..2 {
+        let mut store = Store::new(engine.clone());
+        let instance = Instance::new(&mut store, &module, &imports! {})?;
+        let last = instance
+            .exports
+            .get_typed_function::<(), i32>(&store, "last")?;
+        assert_eq!(last.call(&mut store)?, i32::from(b'Z'));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 #[test]
 fn file_backed_trap_keeps_names_and_indices_after_module_drop()
