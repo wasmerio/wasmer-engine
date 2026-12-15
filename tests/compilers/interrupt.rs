@@ -23,8 +23,6 @@ const INFINITE_LOOP_WAT: &str = r#"
       )
     )"#;
 
-// TODO: VMOwnedMemory doesn't support memory.atomic.wait, otherwise the
-// memory here doesn't need to be shared
 const INFINITE_ATOMIC_WAIT_WAT: &str = r#"
     (module
       (memory 1 1 shared)
