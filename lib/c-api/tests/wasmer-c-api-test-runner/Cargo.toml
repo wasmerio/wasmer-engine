@@ -9,4 +9,3 @@ license.workspace = true
 cc.workspace = true
 target-lexicon.workspace = true
 regex.workspace = true
-walkdir.workspace = true
