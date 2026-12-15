@@ -241,6 +241,11 @@ pub static LIBCALLS_MACHO: phf::Map<&'static str, LibCall> = phf::phf_map! {
     "_wasmer_vm_dbg_str" => LibCall::DebugStr,
 };
 
+#[cfg(target_os = "macos")]
+unsafe extern "C" {
+    fn sys_icache_invalidate(start: *mut c_void, len: usize);
+}
+
 #[cfg(unix)]
 #[derive(Debug)]
 struct ImageSegment {
@@ -339,7 +344,8 @@ impl MemoryMappedBinary {
         Self::try_from_source(object_file, Some(data), None)
     }
 
-    /// Maps an ELF image's load segments directly from an open file.
+    /// Load an image from an open file. macOS copies Mach-O segments into
+    /// anonymous JIT memory instead of mapping the file directly.
     pub(crate) fn try_from_file<'a, R: ReadRef<'a>>(
         object_file: &object::File<'a, R>,
         file: RawFd,
@@ -358,6 +364,25 @@ impl MemoryMappedBinary {
         }
         let page_size = page_size as usize;
 
+        match object_file {
+            object::File::Elf64(_) => Self::map_elf(object_file, data, file, page_size),
+            #[cfg(target_os = "macos")]
+            object::File::MachO64(image) => Self::map_macho(image, page_size),
+            _ => Err(format!(
+                "unsupported image format {:?}",
+                object_file.format()
+            )),
+        }
+    }
+
+    /// Maps the ELF load segments one by one with their own protection, either
+    /// directly from `file` or by copying them out of `data`.
+    fn map_elf<'a, R: ReadRef<'a>>(
+        object_file: &object::File<'a, R>,
+        data: Option<&[u8]>,
+        file: Option<RawFd>,
+        page_size: usize,
+    ) -> Result<Self, String> {
         let segments = object_file
             .segments()
             .map(|segment| {
@@ -384,20 +409,11 @@ impl MemoryMappedBinary {
 
         // Create a contiguous virtual address memory map that will be populated
         // per-partes with the individual protection flags.
-        #[allow(unused_mut)]
-        let mut map = Self::new_mmap(total_memory_size)?;
-        let base = map.base();
-        let is_macho = object_file.format() == object::BinaryFormat::MachO;
+        let map = Self::new_mmap(total_memory_size, libc::PROT_NONE, 0)
+            .map_err(|_| "Cannot create a memory map for built Artifact".to_string())?;
 
         // Mmap individual load segments
         for load_segment in &segments {
-            #[cfg(target_os = "macos")]
-            if !load_segment.mem_address.is_multiple_of(page_size) {
-                return Err(format!(
-                    "Load segment virtual address 0x{:x} is not aligned to host page size 0x{:x}",
-                    load_segment.mem_address, page_size
-                ));
-            }
             if load_segment.file_address % page_size != load_segment.mem_address % page_size {
                 return Err(format!(
                     "Load segment file offset 0x{:x} and virtual address 0x{:x} have incompatible page alignment",
@@ -406,13 +422,6 @@ impl MemoryMappedBinary {
             }
 
             let protection = load_segment.protection()?;
-            // Chained fixups can live in read-only segments. Keep the image
-            // writable (and non-executable) until all fixups have been applied.
-            let protection = if is_macho && protection != libc::PROT_NONE {
-                libc::PROT_READ | libc::PROT_WRITE
-            } else {
-                protection
-            };
 
             let offset = load_segment.mem_address_page_aligned();
             let size = load_segment.file_size_page_aligned();
@@ -451,41 +460,11 @@ impl MemoryMappedBinary {
         }
 
         map.apply_elf_dynamic_relocations(object_file)?;
-
-        if let object::File::MachO64(macho) = object_file {
-            map.apply_chained_fixups(macho)?;
-
-            for segment in &segments {
-                let size = segment.mem_size_page_aligned();
-                if size != 0
-                    && unsafe {
-                        libc::mprotect(
-                            base.add(segment.mem_address_page_aligned()),
-                            size,
-                            segment.protection()?,
-                        )
-                    } != 0
-                {
-                    return Err(std::io::Error::last_os_error().to_string());
-                }
-            }
-
-            #[cfg(target_os = "macos")]
-            if let Some(section) = object_file.section_by_name("__unwind_info") {
-                let text_base = object_file
-                    .segments()
-                    .find(|segment| segment.name().ok().flatten() == Some("__TEXT"))
-                    .ok_or("Mach-O image has no __TEXT segment")?
-                    .address();
-                map.publish_unwind_info_section(text_base, section.address(), section.size())?;
-            }
-        }
-
         Ok(map)
     }
 
-    // Apply ELF dynamic relocations (relative relocations and libcall symbol
-    // bindings) once the final mapping address is known.
+    /// Applies ELF dynamic relocations: relative relocations against the
+    /// mapping base and symbol relocations against the libcalls.
     fn apply_elf_dynamic_relocations<'a, R: ReadRef<'a>>(
         &self,
         object_file: &object::File<'a, R>,
@@ -582,12 +561,78 @@ impl MemoryMappedBinary {
         Ok(())
     }
 
-    // Mach-O images use position-independent code (PIC), so relocations must be
-    // applied once the final mapping address is known.
+    /// Copies the Mach-O segments into a single anonymous `MAP_JIT` mapping,
+    /// which the hardened runtime requires for executable code.
+    #[cfg(target_os = "macos")]
+    fn map_macho<'a, R: ReadRef<'a>>(
+        image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
+        page_size: usize,
+    ) -> Result<Self, String> {
+        // MAP_FIXED would replace the JIT mapping. Read and validate the
+        // segments before making JIT memory writable on this thread.
+        let mut copies = Vec::new();
+        let mut size = 0;
+        let mut code_end = 0;
+        for segment in image.segments() {
+            let start = segment.address() as usize;
+            let (offset, file_len) = segment.file_range();
+            if !start.is_multiple_of(page_size) || !offset.is_multiple_of(page_size as u64) {
+                return Err(format!(
+                    "Unaligned Mach-O segment at address {start:#x}, file offset {offset:#x}"
+                ));
+            }
+            if file_len > segment.size() {
+                return Err("Mach-O segment file data exceeds memory size".into());
+            }
+            let end = start.saturating_add(segment.size() as usize);
+            size = size.max(end);
+            if segment.permissions().executable() {
+                code_end = code_end.max(end);
+            }
+            let data = segment.data().map_err(|e| e.to_string())?;
+            copies.push((start..start + data.len(), data));
+        }
+        let size = size
+            .checked_next_multiple_of(page_size)
+            .filter(|&size| size != 0 && size <= isize::MAX as usize)
+            .ok_or("Invalid Mach-O image size")?;
+
+        let mut map = Self::new_mmap(
+            size,
+            libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
+            libc::MAP_JIT,
+        )
+        .map_err(|error| {
+            format!(
+                "MAP_JIT mmap failed ({error}). Hardened runtime apps need the \
+                 com.apple.security.cs.allow-jit entitlement"
+            )
+        })?;
+        unsafe { libc::pthread_jit_write_protect_np(0) };
+        // SAFETY: the fresh mapping is exclusively owned, writable and
+        // zero-filled, including any tails beyond the file data.
+        let dest = unsafe { slice::from_raw_parts_mut(map.base.cast::<u8>(), size) };
+        for (range, data) in copies {
+            dest[range].copy_from_slice(data);
+        }
+        let text_base = map.apply_chained_fixups(image);
+        unsafe { libc::pthread_jit_write_protect_np(1) };
+        let text_base = text_base?;
+
+        // Publish the code after restoring execution, skipping trailing data.
+        unsafe { sys_icache_invalidate(map.base, code_end) };
+        if let Some(section) = image.section_by_name("__unwind_info") {
+            map.publish_unwind_info_section(text_base, section.address(), section.size())?;
+        }
+        Ok(map)
+    }
+
+    /// Apply relocations at the final mapping address and return the preferred
+    /// load address of `__TEXT`, also used by compact unwind info.
     fn apply_chained_fixups<'a, Mach, R>(
         &self,
         image: &object::read::macho::MachOFile<'a, Mach, R>,
-    ) -> Result<(), String>
+    ) -> Result<u64, String>
     where
         Mach: object::read::macho::MachHeader,
         R: ReadRef<'a>,
@@ -649,7 +694,7 @@ impl MemoryMappedBinary {
                 }
             }
         }
-        Ok(())
+        Ok(preferred_load_address)
     }
 
     fn write_relocation(&self, offset: u64, value: usize) -> Result<(), String> {
@@ -667,19 +712,19 @@ impl MemoryMappedBinary {
         Ok(())
     }
 
-    fn new_mmap(size: usize) -> Result<Self, String> {
+    fn new_mmap(size: usize, protection: i32, flags: i32) -> std::io::Result<Self> {
         let base = unsafe {
             libc::mmap(
                 ptr::null_mut(),
                 size,
-                libc::PROT_NONE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                protection,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | flags,
                 -1,
                 0,
             )
         };
         if base == libc::MAP_FAILED {
-            return Err("Cannot create a memory map for built Artifact".to_string());
+            return Err(std::io::Error::last_os_error());
         }
 
         Ok(Self {
@@ -806,11 +851,6 @@ impl MemoryMappedBinary {
 
     /// Maps an anonymous region at `offset` and copies `size` bytes from
     /// `data[file_offset..]` into it, then applies the final protection.
-    ///
-    /// Copying (rather than mapping the backing file directly) keeps this
-    /// portable: on macOS/Mach-O a file-backed `MAP_FIXED` mapping cannot be
-    /// created with executable protection, and here we don't need a real
-    /// file descriptor for the image at all.
     fn map_copy(
         &self,
         offset: usize,
