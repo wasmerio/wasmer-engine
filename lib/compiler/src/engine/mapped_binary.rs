@@ -282,40 +282,34 @@ struct ImageSegment {
     pub(crate) flags: SegmentFlags,
 }
 
-/// Maps segment flags to the `mmap`/`mprotect` protection bits.
-#[cfg(unix)]
-fn segment_protection(flags: SegmentFlags) -> Result<i32, String> {
-    let (read, write, exec) = match flags {
-        SegmentFlags::Elf { p_flags, .. } => (
-            p_flags.contains(elf::PF_R),
-            p_flags.contains(elf::PF_W),
-            p_flags.contains(elf::PF_X),
-        ),
-        SegmentFlags::MachO { initprot, .. } => (
-            initprot.contains(macho::VM_PROT_READ),
-            initprot.contains(macho::VM_PROT_WRITE),
-            initprot.contains(macho::VM_PROT_EXECUTE),
-        ),
-        _ => return Err(format!("unsupported segment flags: {flags:?}")),
-    };
-
-    let mut protection = 0;
-    if read {
-        protection |= libc::PROT_READ;
-    }
-    if write {
-        protection |= libc::PROT_WRITE;
-    }
-    if exec {
-        protection |= libc::PROT_EXEC;
-    }
-    Ok(protection)
-}
-
 #[cfg(unix)]
 impl ImageSegment {
     fn protection(&self) -> Result<i32, String> {
-        segment_protection(self.flags)
+        let (read, write, exec) = match self.flags {
+            SegmentFlags::Elf { p_flags, .. } => (
+                p_flags.contains(elf::PF_R),
+                p_flags.contains(elf::PF_W),
+                p_flags.contains(elf::PF_X),
+            ),
+            SegmentFlags::MachO { initprot, .. } => (
+                initprot.contains(macho::VM_PROT_READ),
+                initprot.contains(macho::VM_PROT_WRITE),
+                initprot.contains(macho::VM_PROT_EXECUTE),
+            ),
+            _ => return Err(format!("unsupported segment flags: {:?}", self.flags)),
+        };
+
+        let mut protection = 0;
+        if read {
+            protection |= libc::PROT_READ;
+        }
+        if write {
+            protection |= libc::PROT_WRITE;
+        }
+        if exec {
+            protection |= libc::PROT_EXEC;
+        }
+        Ok(protection)
     }
 
     fn mem_size_page_aligned(&self) -> usize {
@@ -602,7 +596,6 @@ impl MemoryMappedBinary {
         // MAP_FIXED would replace the JIT mapping. Read and validate the
         // segments before making JIT memory writable on this thread.
         let mut copies = Vec::new();
-        let mut protections = Vec::new();
         let mut size = 0;
         let mut code_end = 0;
         for segment in image.segments().filter(|s| !macho_file_only_segment(s)) {
@@ -623,10 +616,6 @@ impl MemoryMappedBinary {
             if segment.permissions().executable() {
                 code_end = code_end.max(end);
             }
-            let len = (segment.size() as usize).next_multiple_of(page_size);
-            if len != 0 {
-                protections.push((start, len, segment_protection(segment.flags())?));
-            }
             let data = segment.data().map_err(|e| e.to_string())?;
             let data_end = start
                 .checked_add(data.len())
@@ -640,7 +629,7 @@ impl MemoryMappedBinary {
             .ok_or("Invalid Mach-O image size")?;
 
         let mut map = Self::new_mmap(
-            dbg!(size),
+            size,
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
             libc::MAP_JIT,
         )
@@ -655,18 +644,9 @@ impl MemoryMappedBinary {
             map.apply_chained_fixups(image)
         })?;
 
-        // TODO: drop - not supported
-        // Drop the RWX protection of the JIT mapping down to each segment's
-        // own protection now that all writes are done.
-        // for (offset, len, protection) in dbg!(protections) {
-        //     // SAFETY: the page-aligned range lies within the mapping.
-        //     if unsafe { libc::mprotect(map.base.add(offset), len, protection) } != 0 {
-        //         return Err(format!(
-        //             "Cannot protect Mach-O segment at {offset:#x}: {}",
-        //             std::io::Error::last_os_error()
-        //         ));
-        //     }
-        // }
+        // The mapping stays RWX: mprotect cannot be combined with MAP_JIT
+        // (unsupported), so segments keep the mapping's protection and W^X is
+        // enforced per thread by `pthread_jit_write_protect_np` instead.
 
         // Publish the code after restoring execution, skipping trailing data.
         unsafe { sys_icache_invalidate(map.base, code_end) };
