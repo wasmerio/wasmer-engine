@@ -586,7 +586,7 @@ impl MemoryMappedBinary {
             if file_len > segment.size() {
                 return Err("Mach-O segment file data exceeds memory size".into());
             }
-            let end = start.saturating_add(segment.size());
+            let end = start.saturating_add(segment.size() as usize);
             size = size.max(end);
             if segment.permissions().executable() {
                 code_end = code_end.max(end);
@@ -610,15 +610,16 @@ impl MemoryMappedBinary {
                  com.apple.security.cs.allow-jit entitlement"
             )
         })?;
-        let text_base = with_jit_write_access(|| {
-            // SAFETY: the fresh mapping is exclusively owned, writable and
-            // zero-filled, including any tails beyond the file data.
-            let dest = unsafe { slice::from_raw_parts_mut(map.base.cast::<u8>(), size) };
-            for (range, data) in copies {
-                dest[range].copy_from_slice(data);
-            }
-            map.apply_chained_fixups(image)
-        })?;
+        unsafe { libc::pthread_jit_write_protect_np(0) };
+        // SAFETY: the fresh mapping is exclusively owned, writable and
+        // zero-filled, including any tails beyond the file data.
+        let dest = unsafe { slice::from_raw_parts_mut(map.base.cast::<u8>(), size) };
+        for (range, data) in copies {
+            dest[range].copy_from_slice(data);
+        }
+        let text_base = map.apply_chained_fixups(image);
+        unsafe { libc::pthread_jit_write_protect_np(1) };
+        let text_base = text_base?;
 
         // Publish the code after restoring execution, skipping trailing data.
         unsafe { sys_icache_invalidate(map.base, code_end) };
@@ -895,22 +896,6 @@ impl MemoryMappedBinary {
 #[cfg(target_os = "macos")]
 unsafe extern "C" {
     fn sys_icache_invalidate(start: *mut c_void, len: usize);
-}
-
-/// Keep the thread-local permission change inside a synchronous scope.
-/// On Macs without per-thread JIT protection the pthread calls are no-ops.
-#[cfg(target_os = "macos")]
-fn with_jit_write_access<T>(write: impl FnOnce() -> T) -> T {
-    struct RestoreProtection;
-    impl Drop for RestoreProtection {
-        fn drop(&mut self) {
-            unsafe { libc::pthread_jit_write_protect_np(1) };
-        }
-    }
-
-    unsafe { libc::pthread_jit_write_protect_np(0) };
-    let _restore = RestoreProtection;
-    write()
 }
 
 #[cfg(not(unix))]
