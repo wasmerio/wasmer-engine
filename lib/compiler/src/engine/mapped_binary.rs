@@ -629,6 +629,7 @@ impl MemoryMappedBinary {
 
     /// Apply relocations at the final mapping address and return the preferred
     /// load address of `__TEXT`, also used by compact unwind info.
+    #[cfg(target_os = "macos")]
     fn apply_chained_fixups<'a, Mach, R>(
         &self,
         image: &object::read::macho::MachOFile<'a, Mach, R>,
