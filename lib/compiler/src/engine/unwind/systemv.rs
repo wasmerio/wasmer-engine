@@ -4,7 +4,10 @@
 //! Module for System V ABI unwind registry.
 
 use core::sync::atomic::{AtomicBool, Ordering};
-use gimli::{BaseAddresses, CieOrFde, EhFrame, NativeEndian, UnwindSection};
+use gimli::{
+    BaseAddresses, CieOrFde, EhFrame, EhFrameOffset, EndianSlice, NativeEndian, Reader, Section,
+    UnwindSection,
+};
 use std::sync::Once;
 
 /// How the `.eh_frame` section of a registry is registered with the unwinder.
@@ -79,42 +82,79 @@ fn classify_unwind_section(eh_frame: &[u8]) -> Result<RegisteredUnwindSection, S
         );
     }
 
-    let start = eh_frame.as_ptr() as usize;
+    let start = eh_frame.as_ptr();
     let section = EhFrame::new(eh_frame, NativeEndian);
     let bases = BaseAddresses::default().set_eh_frame(start as u64);
+    let invalid_entry = |err| format!("invalid `.eh_frame` entry: {err}");
+    let libunwind = using_libunwind();
+    if (!libunwind || unsafe { wasmer_libunwind_has_eh_frame_op() })
+        && can_register_whole(&section, &bases, libunwind).map_err(invalid_entry)?
+    {
+        return Ok(if libunwind {
+            RegisteredUnwindSection::Libunwind(start)
+        } else {
+            RegisteredUnwindSection::LibGcc(start)
+        });
+    }
+
+    // Older libunwind and interleaved CIEs need individual registrations.
+    // Collect the addresses only here, before publishing any of them.
     let mut entries = section.entries(&bases);
     let mut fdes = Vec::new();
-    let mut last_cie = None;
-
-    // Note libunwind can only take a section as a whole when every FDE follows its own CIE.
-    let mut fdes_follow_cies = true;
-    let using_libunwind = using_libunwind();
-
-    while let Some(entry) = entries
-        .next()
-        .map_err(|err| format!("invalid `.eh_frame` entry: {err}"))?
-    {
-        match entry {
-            CieOrFde::Cie(cie) => last_cie = Some(cie.offset()),
-            CieOrFde::Fde(fde) => {
-                fdes_follow_cies &= last_cie == Some(fde.cie_offset().0);
-                if using_libunwind {
-                    fdes.push((start + fde.offset()) as *const u8);
-                }
-            }
+    while let Some(entry) = entries.next().map_err(invalid_entry)? {
+        if let CieOrFde::Fde(fde) = entry {
+            fdes.push(start.wrapping_add(fde.offset()));
         }
     }
+    Ok(RegisteredUnwindSection::LibunwindPerFde(fdes))
+}
 
-    let start = start as *const u8;
-    if !using_libunwind {
-        return Ok(RegisteredUnwindSection::LibGcc(start));
+/// Validate the same prefixes as `EhFrame::entries` without constructing a
+/// partial FDE for every function. Let gimli parse the CIEs.
+fn can_register_whole(
+    section: &EhFrame<EndianSlice<'_, NativeEndian>>,
+    bases: &BaseAddresses,
+    libunwind: bool,
+) -> gimli::Result<bool> {
+    let start = *section.reader();
+    let mut input = start;
+    let mut last_cie = None;
+    let mut validated_cie = None;
+    let mut has_fde = false;
+    while !input.is_empty() {
+        let offset = input.offset_from(start);
+        let (length, _) = input.read_initial_length()?;
+        if length == 0 {
+            break;
+        }
+        let mut entry = input.split(length)?;
+        // In .eh_frame even DWARF64 uses a four-byte CIE pointer, relative
+        // to the pointer field itself, immediately after the length.
+        let base = entry.offset_from(start);
+        let distance = entry.read_u32()? as usize;
+        if distance == 0 {
+            // Cranelift can repeat the same CIE before every function. Only
+            // reuse validation for identical bytes within this section, and
+            // always reparse a potentially PC-relative personality pointer.
+            let record = &start.slice()[offset..input.offset_from(start)];
+            if validated_cie != Some(record) {
+                let cie = section.cie_from_offset(bases, EhFrameOffset(offset))?;
+                validated_cie = cie.personality().is_none().then_some(record);
+            }
+            last_cie = Some(offset);
+        } else {
+            let cie = base
+                .checked_sub(distance)
+                .ok_or(gimli::Error::OffsetOutOfBounds(distance as u64))?;
+            // libunwind stops walking the section at the first FDE that
+            // refers to a CIE other than the most recent one.
+            if libunwind && last_cie != Some(cie) {
+                return Ok(false);
+            }
+            has_fde = true;
+        }
     }
-
-    if !fdes.is_empty() && fdes_follow_cies && unsafe { wasmer_libunwind_has_eh_frame_op() } {
-        Ok(RegisteredUnwindSection::Libunwind(start))
-    } else {
-        Ok(RegisteredUnwindSection::LibunwindPerFde(fdes))
-    }
+    Ok(!libunwind || has_fde)
 }
 
 impl UnwindRegistry {
@@ -234,17 +274,19 @@ impl Drop for UnwindRegistry {
     }
 }
 
-#[cfg(all(test, target_os = "linux"))]
+#[cfg(test)]
 mod tests {
     use super::*;
     use gimli::write::{
         Address, CommonInformationEntry, EhFrame, EndianVec, FrameDescriptionEntry, FrameTable,
     };
     use gimli::{Encoding, Format, Register};
+    #[cfg(target_os = "linux")]
     use std::ffi::c_void;
 
     const FUNCTION_SIZE: usize = 16;
 
+    #[cfg(target_os = "linux")]
     unsafe extern "C" {
         // Both libgcc and libunwind have it. `bases` is a `struct dwarf_eh_bases`.
         fn _Unwind_Find_FDE(pc: *const c_void, bases: *mut [usize; 3]) -> *const c_void;
@@ -282,6 +324,56 @@ mod tests {
         section
     }
 
+    fn whole(bytes: &[u8], libunwind: bool) -> gimli::Result<bool> {
+        let section = super::EhFrame::new(bytes, NativeEndian);
+        let bases = BaseAddresses::default().set_eh_frame(bytes.as_ptr() as u64);
+        can_register_whole(&section, &bases, libunwind)
+    }
+
+    #[test]
+    fn whole_section_requires_grouped_fdes_only_for_libunwind() {
+        let grouped = eh_frame(0, &[0, 0, 1]);
+        let mixed = eh_frame(0, &[0, 1, 0]);
+        assert!(whole(&grouped, true).unwrap());
+        assert!(!whole(&mixed, true).unwrap());
+        assert!(whole(&mixed, false).unwrap());
+        assert!(!whole(&[0; 4], true).unwrap());
+        assert!(whole(&[0; 4], false).unwrap());
+    }
+
+    #[test]
+    fn repeated_cies_use_the_offset_of_each_copy() {
+        let mut bytes = eh_frame(0, &[0]);
+        bytes.truncate(bytes.len() - 4);
+        let second = bytes.len();
+        bytes.extend(eh_frame(FUNCTION_SIZE, &[0]));
+        assert!(whole(&bytes, true).unwrap());
+
+        // A different version in a same-sized CIE must still be parsed.
+        bytes[second + 8] = 0;
+        assert!(classify_unwind_section(&bytes).is_err());
+    }
+
+    #[test]
+    fn invalid_unwind_records_are_rejected_before_publication() {
+        let mut missing_end = eh_frame(0, &[0]);
+        *missing_end.last_mut().unwrap() = 1;
+        assert!(classify_unwind_section(&missing_end).is_err());
+
+        for words in [
+            [3u32, 0, 0],        // too short for the CIE pointer
+            [64, 0, 0],          // truncated payload
+            [0xffff_fff0, 0, 0], // reserved length
+            [4, 5, 0],           // CIE pointer before the section
+        ] {
+            let bytes = words.map(u32::to_ne_bytes).concat();
+            assert!(whole(&bytes, true).is_err());
+            assert!(whole(&bytes, false).is_err());
+            assert!(classify_unwind_section(&bytes).is_err());
+        }
+    }
+
+    #[cfg(target_os = "linux")]
     /// Whether the unwinder finds, in `eh_frame`, the FDE of each function.
     fn found_fdes(eh_frame: &[u8], code: usize, functions: usize) -> Vec<bool> {
         (0..functions)
@@ -293,6 +385,7 @@ mod tests {
             .collect()
     }
 
+    #[cfg(target_os = "linux")]
     #[test]
     fn unwinder_finds_the_registered_fdes_until_drop() {
         // In the second section the last FDE does not follow its own CIE, so
