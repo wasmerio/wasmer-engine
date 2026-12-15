@@ -68,9 +68,6 @@ pub(crate) struct Instance {
     /// WebAssembly table data.
     tables: BoxedSlice<LocalTableIndex, InternalStoreHandle<VMTable>>,
 
-    /// Number of local table elements that may still be allocated by this instance.
-    table_allocation_room: u32,
-
     /// WebAssembly global data.
     globals: BoxedSlice<LocalGlobalIndex, InternalStoreHandle<VMGlobal>>,
 
@@ -541,18 +538,11 @@ impl Instance {
         delta: u32,
         init_value: TableElement,
     ) -> Option<u32> {
-        if delta > self.table_allocation_room {
-            return None;
-        }
         let table = *self
             .tables
             .get(table_index)
             .unwrap_or_else(|| panic!("no table for index {}", table_index.index()));
-        let result = table.get_mut(self.context_mut()).grow(delta, init_value);
-        if result.is_some() {
-            self.table_allocation_room -= delta;
-        }
-        result
+        self.context_mut().grow_table(table, delta, init_value)
     }
 
     /// Grow table by the specified amount of elements.
@@ -567,7 +557,7 @@ impl Instance {
     ) -> Option<u32> {
         let import = self.imported_table(table_index);
         let table = import.handle;
-        table.get_mut(self.context_mut()).grow(delta, init_value)
+        self.context_mut().grow_table(table, delta, init_value)
     }
 
     /// Get table element by index.
@@ -1164,7 +1154,6 @@ impl VMInstance {
         finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
         finished_memories: BoxedSlice<LocalMemoryIndex, InternalStoreHandle<VMMemory>>,
         finished_tables: BoxedSlice<LocalTableIndex, InternalStoreHandle<VMTable>>,
-        table_allocation_room: u32,
         finished_globals: BoxedSlice<LocalGlobalIndex, InternalStoreHandle<VMGlobal>>,
         tags: BoxedSlice<TagIndex, InternalStoreHandle<VMTag>>,
         imports: Imports,
@@ -1198,7 +1187,6 @@ impl VMInstance {
                     offsets,
                     memories: finished_memories,
                     tables: finished_tables,
-                    table_allocation_room,
                     tags,
                     globals: finished_globals,
                     functions: finished_functions,
@@ -1556,9 +1544,7 @@ fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
         for op in expr.ops() {
             match *op {
                 InitExprOp::I32Const(value) => stack.push(value),
-                InitExprOp::GlobalGetI32(global) => {
-                    stack.push(unsafe { get_global(global, instance).i32 })
-                }
+                InitExprOp::GlobalGetI32(global) => stack.push(get_global(global, instance).i32()),
                 InitExprOp::I32Add => {
                     let rhs = stack.pop().expect("invalid init expr stack for i32.add");
                     let lhs = stack.pop().expect("invalid init expr stack for i32.add");
@@ -1590,9 +1576,7 @@ fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
         for op in expr.ops() {
             match *op {
                 InitExprOp::I64Const(value) => stack.push(value),
-                InitExprOp::GlobalGetI64(global) => {
-                    stack.push(unsafe { get_global(global, instance).i64 })
-                }
+                InitExprOp::GlobalGetI64(global) => stack.push(get_global(global, instance).i64()),
                 InitExprOp::I64Add => {
                     let rhs = stack.pop().expect("invalid init expr stack for i64.add");
                     let lhs = stack.pop().expect("invalid init expr stack for i64.add");
@@ -1734,11 +1718,11 @@ fn initialize_globals(instance: &Instance) {
         unsafe {
             let to = instance.global_ptr(index).as_ptr();
             match initializer {
-                GlobalInit::I32Const(x) => (*to).val.i32 = *x,
-                GlobalInit::I64Const(x) => (*to).val.i64 = *x,
-                GlobalInit::F32Const(x) => (*to).val.f32 = *x,
-                GlobalInit::F64Const(x) => (*to).val.f64 = *x,
-                GlobalInit::V128Const(x) => (*to).val.bytes = *x.bytes(),
+                GlobalInit::I32Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::I64Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::F32Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::F64Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::V128Const(x) => (*to).val = RawValue::from(*x.bytes()),
                 GlobalInit::GetGlobal(x) => {
                     let from: VMGlobalDefinition =
                         if let Some(def_x) = module.local_global_index(*x) {
@@ -1748,14 +1732,14 @@ fn initialize_globals(instance: &Instance) {
                         };
                     *to = from;
                 }
-                GlobalInit::RefNullConst => (*to).val.funcref = 0,
+                GlobalInit::RefNullConst => (*to).val = RawValue::from_funcref(0),
                 GlobalInit::RefFunc(func_idx) => {
                     let funcref = instance.func_ref(*func_idx).unwrap();
                     (*to).val = funcref.into_raw();
                 }
                 GlobalInit::Expr(expr) => match eval_init_expr(expr, instance) {
-                    EvaluatedInitExpr::I32(value) => (*to).val.i32 = value,
-                    EvaluatedInitExpr::I64(value) => (*to).val.i64 = value,
+                    EvaluatedInitExpr::I32(value) => (*to).val = RawValue::from(value),
+                    EvaluatedInitExpr::I64(value) => (*to).val = RawValue::from(value),
                 },
             }
         }

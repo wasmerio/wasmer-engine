@@ -32,9 +32,7 @@ pub struct VMExternRef(pub InternalStoreHandle<VMExternObj>);
 impl VMExternRef {
     /// Converts the `VMExternRef` into a `RawValue`.
     pub fn into_raw(self) -> RawValue {
-        RawValue {
-            funcref: self.0.index(),
-        }
+        RawValue::from_externref(self.0.index())
     }
 
     /// Extracts a `VMExternRef` from a `RawValue`.
@@ -42,6 +40,6 @@ impl VMExternRef {
     /// # Safety
     /// `raw` must be a valid `VMExternRef` instance.
     pub unsafe fn from_raw(raw: RawValue) -> Option<Self> {
-        unsafe { InternalStoreHandle::from_index(raw.externref).map(Self) }
+        InternalStoreHandle::from_index(raw.externref()).map(Self)
     }
 }

@@ -1,13 +1,13 @@
 use crate::{
-    VMExceptionObj, VMExternObj, VMFunction, VMFunctionEnvironment, VMGlobal, VMInstance, VMMemory,
-    VMTable, VMTag,
+    TableElement, VMExceptionObj, VMExternObj, VMFunction, VMFunctionEnvironment, VMGlobal,
+    VMInstance, VMMemory, VMTable, VMTag,
 };
 use core::slice::Iter;
 use std::{
     any::Any, cell::UnsafeCell, fmt, marker::PhantomData, num::NonZeroUsize, ptr::NonNull,
     sync::Arc,
 };
-use wasmer_types::StoreId;
+use wasmer_types::{CompilerKind, RawValue, StoreId};
 
 /// Trait to represent an object managed by a context. This is implemented on
 /// the VM types managed by the context.
@@ -46,10 +46,28 @@ impl_context_object! {
     function_environments => VMFunctionEnvironment,
 }
 
+/// How many table elements the tables of a store may hold together, and how
+/// many they hold.
+#[derive(Debug, Clone, Copy)]
+struct TableElementBudget {
+    max: u32,
+    used: u32,
+}
+
+impl Default for TableElementBudget {
+    fn default() -> Self {
+        Self {
+            max: u32::MAX,
+            used: 0,
+        }
+    }
+}
+
 /// Set of objects managed by a context.
 #[derive(Debug, Default)]
 pub struct StoreObjects {
     id: StoreId,
+    table_elements: TableElementBudget,
     memories: Vec<VMMemory>,
     tables: Vec<VMTable>,
     globals: Vec<VMGlobal>,
@@ -61,6 +79,8 @@ pub struct StoreObjects {
     exceptions: Vec<VMExceptionObj>,
     tags: Vec<VMTag>,
     function_environments: Vec<VMFunctionEnvironment>,
+    /// The compiler of the modules instantiated in the store.
+    compiler: Option<CompilerKind>,
     /// What the objects above point into without owning it, such as the code
     /// of the modules instantiated in the store. Declared last, so that it is
     /// dropped after them.
@@ -84,6 +104,7 @@ impl StoreObjects {
     ) -> Self {
         Self {
             id,
+            table_elements: Default::default(),
             memories,
             tables,
             globals,
@@ -95,6 +116,7 @@ impl StoreObjects {
             function_environments,
             exceptions,
             tags,
+            compiler: None,
             keep_alive: Vec::new(),
         }
     }
@@ -112,6 +134,22 @@ impl StoreObjects {
         {
             self.keep_alive.push(owner);
         }
+    }
+
+    /// Records that the store runs code built by `compiler`.
+    ///
+    /// The first module instantiated in the store decides its compiler.
+    /// Returns the compiler of the store if it is another one.
+    pub fn use_compiler(&mut self, compiler: CompilerKind) -> Result<(), CompilerKind> {
+        match *self.compiler.get_or_insert(compiler) {
+            current if current == compiler => Ok(()),
+            current => Err(current),
+        }
+    }
+
+    /// The compiler of the modules instantiated in the store, if any.
+    pub fn compiler(&self) -> Option<CompilerKind> {
+        self.compiler
     }
 
     /// Returns the stable address read by compiled interrupt polls, allocating
@@ -154,6 +192,53 @@ impl StoreObjects {
         self.id = id;
     }
 
+    /// Sets how many table elements all the tables of the store may hold
+    /// together. Without a limit set, they may hold any number.
+    pub fn set_max_table_elements(&mut self, max: u32) {
+        self.table_elements.max = max;
+    }
+
+    /// Returns how many more table elements the tables of the store may hold.
+    pub(crate) fn table_elements_room(&self) -> u32 {
+        self.table_elements
+            .max
+            .saturating_sub(self.table_elements.used)
+    }
+
+    /// Charges `count` table elements to the store, for a table that is
+    /// created or grown. Returns an error, charging nothing, if the store has
+    /// no room for them.
+    pub fn reserve_table_elements(&mut self, count: u32) -> Result<(), String> {
+        let room = self.table_elements_room();
+        if count > room {
+            return Err(format!(
+                "Table elements ({count}) exceed the room left in the store ({room})"
+            ));
+        }
+        self.table_elements.used += count;
+        Ok(())
+    }
+
+    /// Grows `table` by `delta` elements, within the room the store has for
+    /// table elements.
+    ///
+    /// Returns the previous size of the table, or `None` if the table or the
+    /// store has no room for `delta` more elements.
+    pub fn grow_table(
+        &mut self,
+        table: InternalStoreHandle<VMTable>,
+        delta: u32,
+        init_value: TableElement,
+    ) -> Option<u32> {
+        self.reserve_table_elements(delta).ok()?;
+        let result = table.get_mut(self).grow(delta, init_value);
+        if result.is_none() {
+            // The table could not grow: give back what was reserved for it.
+            self.table_elements.used -= delta;
+        }
+        result
+    }
+
     /// Returns a pair of mutable references from two handles.
     ///
     /// Panics if both handles point to the same object.
@@ -178,7 +263,7 @@ impl StoreObjects {
     /// Return an vector of all globals and converted to u128
     pub fn as_u128_globals(&self) -> Vec<u128> {
         self.iter_globals()
-            .map(|v| unsafe { v.vmglobal().as_ref().val.u128 })
+            .map(|v| unsafe { v.vmglobal().as_ref().val.u128() })
             .collect()
     }
 
@@ -188,7 +273,7 @@ impl StoreObjects {
     pub fn set_global_unchecked(&self, idx: usize, val: u128) {
         assert!(idx < self.globals.len());
         unsafe {
-            self.globals[idx].vmglobal().as_mut().val.u128 = val;
+            self.globals[idx].vmglobal().as_mut().val = RawValue::from(val);
         }
     }
 }

@@ -823,6 +823,13 @@ impl Artifact {
                 )));
             }
 
+            // Checked before the store keeps anything of this module.
+            if let Some(module) = self.artifact.compile_info.module.compiler {
+                context
+                    .use_compiler(module)
+                    .map_err(|store| InstantiationError::DifferentCompilers { store, module })?;
+            }
+
             self.preinstantiate()?;
 
             // Allocate the poll page before creating store objects backed by VMContext.
@@ -883,6 +890,16 @@ impl Artifact {
                 )
                 .map_err(InstantiationError::Link)?
                 .into_boxed_slice();
+            // The local tables of the module are charged to the store, which
+            // all the tables in it, local, imported or of the host, share.
+            let initial_table_elements = module
+                .tables
+                .values()
+                .skip(module.num_imported_tables)
+                .fold(0u32, |total, ty| total.saturating_add(ty.minimum()));
+            context
+                .reserve_table_elements(initial_table_elements)
+                .map_err(|e| InstantiationError::Link(LinkError::Resource(e)))?;
             let finished_tables = tunables
                 .create_tables(
                     context,
@@ -896,15 +913,6 @@ impl Artifact {
                 .create_globals(context, &module, &global_definition_locations)
                 .map_err(InstantiationError::Link)?
                 .into_boxed_slice();
-            let initial_table_elements = module
-                .tables
-                .values()
-                .skip(module.num_imported_tables)
-                .fold(0u32, |total, ty| total.saturating_add(ty.minimum()));
-            let table_allocation_room = tunables
-                .max_table_elements()
-                .saturating_sub(initial_table_elements);
-
             let handle = VMInstance::new(
                 allocator,
                 module,
@@ -914,7 +922,6 @@ impl Artifact {
                 self.finished_function_call_trampolines().clone(),
                 finished_memories,
                 finished_tables,
-                table_allocation_room,
                 finished_globals,
                 tags,
                 imports,

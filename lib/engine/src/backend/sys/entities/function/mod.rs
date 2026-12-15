@@ -435,7 +435,7 @@ impl Function {
         }
 
         let mut values_vec: InlineValues<RawValue> =
-            smallvec![RawValue { i32: 0 }; max(params.len(), signature.results().len())];
+            smallvec![RawValue::from(0i32); max(params.len(), signature.results().len())];
 
         // Store the argument values into `values_vec`.
         let param_tys = signature.params().iter();
@@ -594,7 +594,7 @@ impl Function {
             return Err(crate::entities::function::dynamic_funcref_error());
         }
         let mut values = RawValues::from_elem(
-            RawValue { i32: 0 },
+            RawValue::from(0i32),
             max(params.len(), signature.results().len()),
         );
         for (param, slot) in params.iter().zip(&mut values) {
@@ -638,7 +638,7 @@ impl Function {
         };
         crate::entities::function::check_raw_arity(param_count, params.len())?;
         // The trampoline writes the results over the arguments.
-        params.resize(param_count.max(result_types.len()), RawValue { i32: 0 });
+        params.resize(param_count.max(result_types.len()), RawValue::from(0i32));
         self.call_wasm_raw(store, None, trampoline, &mut params)?;
         Ok(unsafe { results_from_raw(store, &result_types, &params) })
     }

@@ -80,8 +80,14 @@ impl SinglepassCompiler {
 
         let module = &compile_info.module;
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                pool,
+                module,
+                module_translation,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
         let total_function_call_trampolines = module.signatures.len() as u64;
         let total_dynamic_trampolines = module.num_imported_functions as u64;
@@ -293,8 +299,8 @@ impl SinglepassCompiler {
 }
 
 impl Compiler for SinglepassCompiler {
-    fn name(&self) -> &str {
-        "singlepass"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Singlepass
     }
 
     fn get_debugger(&self) -> Option<wasmer_compiler::Debugger> {
@@ -318,6 +324,9 @@ impl Compiler for SinglepassCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()

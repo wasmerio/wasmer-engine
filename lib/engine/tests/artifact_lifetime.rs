@@ -7,6 +7,7 @@
 ))]
 
 use std::sync::Mutex;
+use wasmer_engine::sys::NativeEngineExt;
 use wasmer_engine::*;
 use wasmer_types::TrapCode;
 
@@ -125,6 +126,52 @@ fn dropped_modules_release_their_code() -> Result<(), String> {
     assert_loads_are_released(&engine, "file-mapped", |store| {
         unsafe { Module::deserialize_from_file(store, file.path()) }.map_err(|e| format!("{e:?}"))
     })
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn mmapped_file_loads_keep_code_file_backed() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let module = Module::new(&engine, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    let file = tempfile::NamedTempFile::new().map_err(|e| format!("{e:?}"))?;
+    std::fs::write(
+        file.path(),
+        module.serialize().map_err(|e| format!("{e:?}"))?,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    drop(module);
+
+    for unchecked in [false, true] {
+        let module = unsafe {
+            if unchecked {
+                engine.deserialize_from_mmapped_file_unchecked(file.path())
+            } else {
+                engine.deserialize_from_mmapped_file(file.path())
+            }
+        }
+        .map_err(|e| format!("{e:?}"))?;
+        let maps = std::fs::read_to_string("/proc/self/maps").map_err(|e| format!("{e:?}"))?;
+        assert!(
+            maps.lines().any(|line| {
+                line.split_whitespace()
+                    .nth(1)
+                    .is_some_and(|perms| perms.contains('x'))
+                    && line.contains(file.path().to_str().unwrap())
+            }),
+            "unchecked={unchecked}: executable code is not mapped from the artifact file"
+        );
+
+        let mut store = Store::new(engine.clone());
+        let instance =
+            Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
+        let run = instance
+            .exports
+            .get_typed_function::<(), i32>(&store, "run")
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(run.call(&mut store).map_err(|e| format!("{e:?}"))?, 42);
+    }
+    Ok(())
 }
 
 #[test]

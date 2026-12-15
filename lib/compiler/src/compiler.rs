@@ -35,7 +35,7 @@ use wasmer_types::{
     error::CompileError,
     target::{CpuFeature, Target},
 };
-use wasmer_types::{FunctionType, MemoryIndex, SignatureIndex};
+use wasmer_types::{CompilerKind, FunctionType, MemoryIndex, SignatureIndex};
 use wasmer_vm::MemoryStyle;
 #[cfg(feature = "translator")]
 use wasmparser::{Validator, WasmFeatures};
@@ -49,6 +49,20 @@ pub enum Debugger {
     /// LLDB command file.
     #[strum(serialize = "LLDB")]
     Lldb,
+}
+
+/// The level of debug information emitted for compiled functions.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, strum::Display)]
+pub enum DebugInfoLevel {
+    /// Debug information maps machine code to offsets in the `.wasm` file.
+    #[default]
+    #[strum(serialize = "wasm")]
+    Wasm,
+    /// Debug information maps machine code to the original source files
+    /// used to compile the Wasm module (based on its DWARF sections), falling
+    /// back to `.wasm` offsets when no source location is available.
+    #[strum(serialize = "source")]
+    Source,
 }
 
 /// A component representing a code-generation-sensitive aspect of a compiler
@@ -88,6 +102,18 @@ pub enum DeterministicIdComponent {
     ExperimentalUnalignedMemoryAccesses,
     #[strum(serialize = "host_interrupts")]
     HostInterrupts,
+    #[strum(serialize = "debug_source")]
+    DebugInfoSource,
+}
+
+impl DeterministicIdComponent {
+    /// The component for a debug info level, if it differs from the default.
+    pub fn from_debug_info_level(level: DebugInfoLevel) -> Option<Self> {
+        match level {
+            DebugInfoLevel::Wasm => None,
+            DebugInfoLevel::Source => Some(Self::DebugInfoSource),
+        }
+    }
 }
 
 /// The compiler configuration options.
@@ -121,6 +147,11 @@ pub trait CompilerConfig {
 
     /// Enable generation of a debugger command file for JIT compiled frames.
     fn enable_debugger(&mut self, _debugger: Debugger) {
+        // By default we do nothing, each backend will need to customize this.
+    }
+
+    /// Set the level of debug information emitted for compiled functions.
+    fn debug_info_level(&mut self, _level: DebugInfoLevel) {
         // By default we do nothing, each backend will need to customize this.
     }
 
@@ -194,7 +225,13 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// Returns a descriptive name for this compiler.
     ///
     /// Note that this is an API breaking change since 3.0
-    fn name(&self) -> &str;
+    fn name(&self) -> &str {
+        self.kind().into()
+    }
+
+    /// Returns which compiler this is. A store only runs modules built by
+    /// one kind of compiler.
+    fn kind(&self) -> CompilerKind;
 
     /// Returns the deterministic id of this compiler. Same compilers with different
     /// optimizations map to different deterministic IDs.
@@ -293,7 +330,7 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
 /// A bucket containing a group of functions and their total size, used to balance compilation units for parallel compilation.
 #[derive(Default)]
 pub struct FunctionBucket<'a> {
-    functions: Vec<(LocalFunctionIndex, &'a FunctionBodyData<'a>)>,
+    pub(crate) functions: Vec<(LocalFunctionIndex, &'a FunctionBodyData<'a>)>,
     /// IR size of the bucket (in bytes).
     pub size: usize,
 }

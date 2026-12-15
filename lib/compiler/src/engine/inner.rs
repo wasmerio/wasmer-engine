@@ -9,9 +9,11 @@ use crate::{Compiler, CompilerConfig, Debugger};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_types::CompilationProgressCallback;
+#[cfg(any(feature = "compiler", not(target_arch = "wasm32")))]
+use wasmer_types::CompileError;
 #[cfg(feature = "compiler")]
 use wasmer_types::Features;
-use wasmer_types::{CompileError, target::Target};
+use wasmer_types::target::Target;
 
 #[cfg(not(target_arch = "wasm32"))]
 use shared_buffer::OwnedBuffer;
@@ -718,6 +720,10 @@ mod tests {
         impl Compiler for PausedValidation {
             fn name(&self) -> &str {
                 "paused-validation"
+            }
+
+            fn kind(&self) -> wasmer_types::CompilerKind {
+                wasmer_types::CompilerKind::Cranelift
             }
 
             fn deterministic_id(&self) -> String {

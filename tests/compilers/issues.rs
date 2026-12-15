@@ -1857,28 +1857,38 @@ fn table_huge(config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    // It's fine to create all these table per se, the failure will occur during instantiation.
+    // It's fine to compile a module with a huge table, the failure will occur during instantiation.
     let mut store = config.store();
     Module::new(&store, "(module (table 10000000 funcref))")?;
 
+    // Host tables share the limit of the store with the tables of its instances.
     Table::new(
         &mut store,
         TableType::new(Type::FuncRef, 1, Some(10_000_000)),
         Value::FuncRef(None),
     )
     .unwrap();
-    Table::new(
-        &mut store,
+    for ty in [
         TableType::new(Type::FuncRef, 10_000_000, None),
-        Value::FuncRef(None),
-    )
-    .unwrap();
-    Table::new(
-        &mut store,
         TableType::new(Type::FuncRef, 10_000_000, Some(10_000_000)),
+    ] {
+        let err = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("exceed the room left in the store")
+        );
+    }
+
+    // So does growing them.
+    let table = Table::new(
+        &mut store,
+        TableType::new(Type::FuncRef, 999_998, None),
         Value::FuncRef(None),
     )
     .unwrap();
+    assert!(table.grow(&mut store, 2, Value::FuncRef(None)).is_err());
+    assert_eq!(table.grow(&mut store, 1, Value::FuncRef(None))?, 999_998);
+    assert_eq!(table.size(&store), 999_999);
 
     Ok(())
 }
@@ -2937,5 +2947,44 @@ fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Resu
         result.is_err() || have >= want,
         "grow_at_least({want:#x}) -> {result:?}; memory size now {have:#x} bytes"
     );
+    Ok(())
+}
+
+/// A store only runs modules built by one compiler: code built by different
+/// compilers does not follow the same conventions, so a module built by
+/// another compiler than the first one instantiated in the store is rejected.
+#[cfg(all(feature = "llvm", feature = "cranelift"))]
+#[test]
+fn mixed_compilers_in_one_store_are_rejected() -> Result<()> {
+    use wasmer_compiler::EngineBuilder;
+
+    let llvm_engine: Engine = EngineBuilder::new(wasmer_compiler_llvm::LLVM::default())
+        .engine()
+        .into();
+    let cranelift_engine: Engine =
+        EngineBuilder::new(wasmer_compiler_cranelift::Cranelift::default())
+            .engine()
+            .into();
+
+    let wat = r#"(module (func (export "f") (result i32) i32.const 1))"#;
+    let llvm_module = Module::new(&llvm_engine, wat)?;
+    let cranelift_module = Module::new(&cranelift_engine, wat)?;
+
+    let mut store = Store::new(cranelift_engine);
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
+    let err = Instance::new(&mut store, &cranelift_module, &imports! {}).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            InstantiationError::DifferentCompilers {
+                store: CompilerKind::LLVM,
+                module: CompilerKind::Cranelift,
+            }
+        ),
+        "unexpected error: {err}"
+    );
+
+    // Another module built by the compiler of the store is still accepted.
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
     Ok(())
 }

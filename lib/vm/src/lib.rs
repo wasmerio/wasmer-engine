@@ -125,9 +125,7 @@ pub struct VMFuncRef(pub NonNull<VMCallerCheckedAnyfunc>);
 impl VMFuncRef {
     /// Converts the `VMFuncRef` into a `RawValue`.
     pub fn into_raw(self) -> RawValue {
-        RawValue {
-            funcref: self.0.as_ptr() as usize,
-        }
+        RawValue::from_funcref(self.0.as_ptr() as usize)
     }
 
     /// Extracts a `VMFuncRef` from a `RawValue`.
@@ -135,7 +133,7 @@ impl VMFuncRef {
     /// # Safety
     /// `raw.funcref` must be a valid pointer.
     pub unsafe fn from_raw(raw: RawValue) -> Option<Self> {
-        unsafe { NonNull::new(raw.funcref as *mut VMCallerCheckedAnyfunc).map(Self) }
+        NonNull::new(raw.funcref() as *mut VMCallerCheckedAnyfunc).map(Self)
     }
 }
 

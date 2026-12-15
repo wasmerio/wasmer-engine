@@ -12,7 +12,8 @@ use wasmer_vm::{VMMemoryDefinition, VMTableDefinition};
 /// An engine delegates the creation of memories, tables, and globals
 /// to a foreign implementor of this trait.
 pub trait Tunables {
-    /// Maximum total number of elements allowed across all of the module's local tables.
+    /// Maximum total number of elements allowed across all the tables of a store: the local
+    /// tables of its instances and the tables created by the host, however they are grown.
     /// Cap the default total local table size at ~32 MiB (each table element occupies 4 x pointers).
     fn max_table_elements(&self) -> u32 {
         DEFAULT_MAX_TABLE_ELEMENTS
