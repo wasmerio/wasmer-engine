@@ -37,6 +37,15 @@ fn with_jit_write_access<T>(write: impl FnOnce() -> T) -> T {
     write()
 }
 
+/// These segments are read through the object reader, not through JIT memory.
+#[cfg(target_os = "macos")]
+fn macho_file_only_segment<'data>(segment: &impl ObjectSegment<'data>) -> bool {
+    matches!(
+        segment.name_bytes().ok().flatten(),
+        Some(crate::MACHO_WASMER_SEGMENT_NAME | b"__LINKEDIT")
+    )
+}
+
 /// The `gimli` reader type used for DWARF sections loaded from an ELF image.
 ///
 /// Each section's bytes are copied out of the source image into their own
@@ -596,7 +605,7 @@ impl MemoryMappedBinary {
         let mut protections = Vec::new();
         let mut size = 0;
         let mut code_end = 0;
-        for segment in image.segments() {
+        for segment in image.segments().filter(|s| !macho_file_only_segment(s)) {
             let start = segment.address() as usize;
             let (offset, file_len) = segment.file_range();
             if !start.is_multiple_of(page_size) || !offset.is_multiple_of(page_size as u64) {
@@ -705,6 +714,9 @@ impl MemoryMappedBinary {
                 let source = segments
                     .get(segment.index() as usize)
                     .ok_or("Invalid Mach-O chained fixup segment index")?;
+                if macho_file_only_segment(source) {
+                    continue;
+                }
                 let data = source.data().map_err(|e| e.to_string())?;
                 for fixup in segment.fixups(endian, preferred_load_address, data) {
                     let (offset, fixup) = fixup.map_err(|e| e.to_string())?;
