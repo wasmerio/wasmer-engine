@@ -70,6 +70,7 @@ impl DataInitializerLocationLike for &DataInitializerLocation {
 }
 
 impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
+    #[inline]
     fn memory_index(&self) -> MemoryIndex {
         MemoryIndex::from_u32(rkyv::deserialize::<_, ()>(&self.memory_index).unwrap().0)
     }
@@ -78,6 +79,7 @@ impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
         rkyv::deserialize::<_, rkyv::rancor::Error>(&self.offset_expr).unwrap()
     }
 
+    #[inline]
     fn constant_offset(&self) -> Option<i32> {
         match self.offset_expr.ops.get() {
             [crate::types::ArchivedInitExprOp::I32Const(value)] => Some(value.to_native()),
@@ -184,6 +186,7 @@ impl<'a> DataInitializerLike<'a> for &'a ArchivedOwnedDataInitializer {
         &self.location
     }
 
+    #[inline]
     fn data(&self) -> &'a [u8] {
         self.data.as_ref()
     }
