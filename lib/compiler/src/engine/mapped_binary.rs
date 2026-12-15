@@ -607,7 +607,9 @@ impl MemoryMappedBinary {
             if file_len > segment.size() {
                 return Err("Mach-O segment file data exceeds memory size".into());
             }
-            let end = start.saturating_add(segment.size() as usize);
+            let end = start
+                .checked_add(segment.size() as usize)
+                .ok_or("Mach-O segment address overflows")?;
             size = size.max(end);
             if segment.permissions().executable() {
                 code_end = code_end.max(end);
@@ -617,7 +619,11 @@ impl MemoryMappedBinary {
                 protections.push((start, len, segment_protection(segment.flags())?));
             }
             let data = segment.data().map_err(|e| e.to_string())?;
-            copies.push((start..start + data.len(), data));
+            let data_end = start
+                .checked_add(data.len())
+                .filter(|&data_end| data_end <= end)
+                .ok_or("Mach-O segment data exceeds memory size")?;
+            copies.push((start..data_end, data));
         }
         let size = size
             .checked_next_multiple_of(page_size)
