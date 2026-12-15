@@ -1256,6 +1256,64 @@ fn issue_return_call_import(mut config: crate::Config) -> Result<()> {
 }
 
 #[compiler_test(issues)]
+fn arm64_leaf_with_tail_calls_and_unwind(mut config: crate::Config) -> Result<()> {
+    if config.compiler != crate::Compiler::Cranelift {
+        return Ok(());
+    }
+    let mut features = wasmer_engine::sys::Features::default();
+    features.tail_call(true).exceptions(true);
+    config.set_features(features);
+    let mut store = config.store();
+    let wasm = wat2wasm(
+        br#"
+        (module
+            (type $step (func (param i32 i32) (result i32)))
+            (tag $error (param i32))
+            (table 1 funcref)
+            (elem (i32.const 0) $direct)
+            (func $leaf (param i32) (result i32)
+                i32.const 84 local.get 0 i32.div_s)
+            (func $direct (type $step)
+                local.get 0 i32.eqz
+                if
+                    local.get 1 i32.const 0 i32.lt_s
+                    if
+                        i32.const 21 call $double throw $error
+                    end
+                    local.get 1 return_call $leaf
+                end
+                local.get 0 i32.const 1 i32.sub local.get 1
+                return_call $indirect)
+            (func $indirect (type $step)
+                local.get 0 local.get 1 i32.const 0
+                return_call_indirect (type $step))
+            (func (export "run") (param i32) (result i32)
+                (block $caught (result i32)
+                    (try_table (result i32) (catch $error $caught)
+                        i32.const 100000 local.get 0 call $direct)))
+            (func $double (param i32) (result i32)
+                local.get 0 i32.const 2 i32.mul))
+    "#,
+    )?;
+    let module = Module::new(&store, wasm)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let run: TypedFunction<i32, i32> = instance.exports.get_typed_function(&store, "run")?;
+    assert_eq!(run.call(&mut store, 3)?, 28);
+    assert_eq!(run.call(&mut store, -1)?, 42);
+    let trap = run.call(&mut store, 0).unwrap_err();
+    assert_eq!(
+        trap.trap_code(),
+        Some(wasmer_types::TrapCode::IntegerDivisionByZero)
+    );
+    // Preserve the depth and outer caller. On macOS the baseline unwinder
+    // can attribute a fault after a tail call to the caller as well.
+    assert_eq!(trap.trace().len(), 2);
+    assert_eq!(trap.trace()[1].func_index(), 3);
+    assert_eq!(run.call(&mut store, 4)?, 21);
+    Ok(())
+}
+
+#[compiler_test(issues)]
 fn issue_return_call_with_extra_stack_args(mut config: crate::Config) -> Result<()> {
     if !matches!(
         config.compiler,
