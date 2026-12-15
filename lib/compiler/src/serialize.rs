@@ -88,6 +88,10 @@ mod tests {
         let custom = module
             .custom_sections_data
             .push(b"custom".as_slice().into());
+        let named = wasmer_types::FunctionIndex::new(8);
+        module
+            .function_names
+            .insert(named, "long_function_name".into());
         let passive = DataIndex::new(1);
         module
             .passive_data
@@ -112,13 +116,17 @@ mod tests {
 
         let bytes = Bytes::from(original.serialize().unwrap());
         let mapped = CompileModuleInfo::deserialize_mapped(bytes.clone()).unwrap();
-        assert_eq!(mapped, original);
-        assert_eq!(mapped.module.num_active_data_segments, 1);
         let range = bytes.as_ptr_range();
+        let name = mapped.module.function_names.lookup(named).unwrap();
+        assert_eq!(name, "long_function_name");
+        assert!(range.contains(&name.as_ptr()));
+        assert_eq!(mapped.module.num_active_data_segments, 1);
         assert!(range.contains(&mapped.data_initializers[0].data.as_ptr()));
         assert!(range.contains(&mapped.module.custom_sections_data[custom].as_ptr()));
         assert!(range.contains(&mapped.module.passive_data[&passive].as_ptr()));
         drop(bytes);
+        assert_eq!(mapped.module.get_function_name(named), "long_function_name");
+        assert_eq!(mapped, original);
         assert_eq!(
             CompileModuleInfo::deserialize(&mapped.serialize().unwrap()).unwrap(),
             original

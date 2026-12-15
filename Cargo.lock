@@ -4909,6 +4909,7 @@ dependencies = [
  "more-asserts",
  "num_enum",
  "rkyv",
+ "self_cell",
  "serde",
  "serde_bytes",
  "sha2 0.11.3",

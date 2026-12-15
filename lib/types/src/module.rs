@@ -8,10 +8,10 @@ use crate::entity::{EntityRef, PrimaryMap};
 use crate::indexes::SignatureHash;
 use crate::{
     CustomSectionIndex, DataIndex, ElemIndex, ExportIndex, ExportType, ExternType, FunctionIndex,
-    FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType, LocalFunctionIndex,
-    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex, MemoryIndex, MemoryType,
-    MetadataBytes, ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType, TagIndex,
-    TagType, WasmError, WasmResult,
+    FunctionNames, FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType,
+    LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
+    MemoryIndex, MemoryType, MetadataBytes, ModuleHash, SignatureIndex, TableIndex,
+    TableInitializer, TableType, TagIndex, TagType, WasmError, WasmResult,
 };
 
 use indexmap::IndexMap;
@@ -195,7 +195,7 @@ pub struct ModuleInfo {
     pub global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
 
     /// WebAssembly function names.
-    pub function_names: HashMap<FunctionIndex, String>,
+    pub function_names: FunctionNames,
 
     /// WebAssembly function signatures.
     pub signatures: PrimaryMap<SignatureIndex, FunctionType>,
@@ -269,7 +269,7 @@ pub struct ArchivableModuleInfo {
     #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
     passive_data: BTreeMap<DataIndex, MetadataBytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
-    function_names: BTreeMap<FunctionIndex, String>,
+    function_names: FunctionNames,
     signatures: PrimaryMap<SignatureIndex, FunctionType>,
     signature_hashes: PrimaryMap<SignatureIndex, SignatureHash>,
     m0_pass_param_enabled: bool,
@@ -304,7 +304,7 @@ impl From<ModuleInfo> for ArchivableModuleInfo {
             passive_elements: it.passive_elements.into_iter().collect(),
             passive_data: it.passive_data,
             global_initializers: it.global_initializers,
-            function_names: it.function_names.into_iter().collect(),
+            function_names: it.function_names,
             signatures: it.signatures,
             signature_hashes: it.signature_hashes,
             functions: it.functions,
@@ -339,7 +339,7 @@ impl From<ArchivableModuleInfo> for ModuleInfo {
             passive_elements: it.passive_elements.into_iter().collect(),
             passive_data: it.passive_data,
             global_initializers: it.global_initializers,
-            function_names: it.function_names.into_iter().collect(),
+            function_names: it.function_names,
             signatures: it.signatures,
             signature_hashes: it.signature_hashes,
             functions: it.functions,
@@ -699,10 +699,10 @@ impl ModuleInfo {
 
     /// Get the name of a function by its index.
     pub fn get_function_name(&self, func_index: FunctionIndex) -> String {
-        self.function_names
-            .get(&func_index)
-            .cloned()
-            .unwrap_or_else(|| format!("function_{}", func_index.as_u32()))
+        self.function_names.lookup(func_index).map_or_else(
+            || format!("function_{}", func_index.as_u32()),
+            str::to_owned,
+        )
     }
 }
 

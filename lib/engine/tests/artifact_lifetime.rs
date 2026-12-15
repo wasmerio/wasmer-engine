@@ -334,3 +334,43 @@ fn file_backed_metadata_survives_module_drop() -> Result<(), Box<dyn std::error:
     assert_eq!(info.passive_data.values().next().unwrap().as_ref(), b"B");
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn file_backed_trap_keeps_names_and_indices_after_module_drop()
+-> Result<(), Box<dyn std::error::Error>> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let file = tempfile::NamedTempFile::new()?;
+    let original = Module::new(
+        &engine,
+        r#"(module
+            (import "host" "unused" (func))
+            (func $named_inner_function unreachable)
+            (func $caller (export "run") call $named_inner_function))"#,
+    )?;
+    original.serialize_to_file(file.path())?;
+    drop(original);
+
+    // SAFETY: our own artifact stays unchanged until the store is dropped.
+    let module = unsafe { Module::deserialize_from_file(&engine, file.path()) }?;
+    let mut store = Store::new(engine);
+    let unused = Function::new_typed(&mut store, || {});
+    let instance = Instance::new(
+        &mut store,
+        &module,
+        &imports! { "host" => { "unused" => unused } },
+    )?;
+    let run = instance
+        .exports
+        .get_typed_function::<(), ()>(&store, "run")?;
+    drop((instance, module));
+    let error = run.call(&mut store).expect_err("unreachable traps");
+    let trace = error.trace();
+    assert_eq!(trace.len(), 2);
+    assert_eq!(trace[0].func_index(), 1);
+    assert_eq!(trace[0].function_name(), Some("named_inner_function"));
+    assert_eq!(trace[1].func_index(), 2);
+    assert_eq!(trace[1].function_name(), Some("caller"));
+    Ok(())
+}

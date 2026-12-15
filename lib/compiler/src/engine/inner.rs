@@ -580,7 +580,7 @@ impl EngineInner {
 
             for (func_index, code) in finished_functions.iter() {
                 let func_index = module_info.func_index(func_index);
-                if let Some(func_name) = module_info.function_names.get(&func_index) {
+                if let Some(func_name) = module_info.function_names.lookup(func_index) {
                     let sanitized_name = func_name.replace(['\n', '\r'], "_");
                     let line = format!(
                         "{:p} {:x} {sanitized_name}\n",

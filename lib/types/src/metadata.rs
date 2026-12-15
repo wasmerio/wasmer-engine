@@ -96,11 +96,19 @@ impl<E: Source> Pooling<E> for MetadataPool {
     }
 }
 
-trait PayloadSource {
+pub(crate) trait PayloadSource {
+    fn archive(&self) -> Option<&Bytes> {
+        None
+    }
+
     fn payload(&self, data: &[u8]) -> MetadataBytes;
 }
 
 impl<E> PayloadSource for Strategy<MetadataPool, E> {
+    fn archive(&self) -> Option<&Bytes> {
+        Some(&self.bytes)
+    }
+
     fn payload(&self, data: &[u8]) -> MetadataBytes {
         MetadataBytes(self.bytes.slice_ref(data))
     }

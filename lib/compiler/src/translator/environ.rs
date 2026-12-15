@@ -472,7 +472,7 @@ impl<'data> ModuleEnvironment<'data> {
         &mut self,
         functions: HashMap<FunctionIndex, String>,
     ) -> WasmResult<()> {
-        self.module.function_names = functions;
+        self.module.function_names = functions.into();
         Ok(())
     }
 

@@ -1094,11 +1094,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             bad_signature: machine.get_label(),
             unaligned_atomic: machine.get_label(),
         };
-        let function_name = module
-            .function_names
-            .get(&func_index)
-            .map(|fname| fname.to_string())
-            .unwrap_or_else(|| format!("function_{}", func_index.as_u32()));
+        let function_name = module.get_function_name(func_index);
 
         let mut fg = FuncGen {
             module,

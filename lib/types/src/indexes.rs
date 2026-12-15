@@ -116,6 +116,18 @@ entity_impl!(LocalGlobalIndex);
 pub struct FunctionIndex(u32);
 entity_impl!(FunctionIndex);
 
+impl From<FunctionIndex> for ArchivedFunctionIndex {
+    fn from(index: FunctionIndex) -> Self {
+        Self(index.0.into())
+    }
+}
+
+impl From<&ArchivedFunctionIndex> for FunctionIndex {
+    fn from(index: &ArchivedFunctionIndex) -> Self {
+        Self(index.0.to_native())
+    }
+}
+
 /// Index type of a table (imported or local) inside the WebAssembly module.
 #[derive(
     Copy,
