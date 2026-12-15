@@ -699,10 +699,23 @@ impl MemoryMappedBinary {
                 let source = segments
                     .get(segment.index() as usize)
                     .ok_or("Invalid Mach-O chained fixup segment index")?;
+                let data = source.data().map_err(|e| e.to_string())?;
                 if macho_file_only_segment(source) {
+                    // File-only segments are read as raw bytes (e.g. `__WASMER`
+                    // holds plain section-relative offsets), so a fixup there
+                    // would be silently misread.
+                    if let Some((offset, fixup)) = segment
+                        .fixups(endian, preferred_load_address, data)
+                        .next()
+                        .map_err(|e| e.to_string())?
+                    {
+                        let name = source.name().ok().flatten().unwrap_or("<unknown>");
+                        return Err(format!(
+                            "unexpected Mach-O chained fixup in file-only segment {name} at offset {offset:#x}: {fixup:?}"
+                        ));
+                    }
                     continue;
                 }
-                let data = source.data().map_err(|e| e.to_string())?;
                 for fixup in segment.fixups(endian, preferred_load_address, data) {
                     let (offset, fixup) = fixup.map_err(|e| e.to_string())?;
                     let value = match fixup {
