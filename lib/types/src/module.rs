@@ -10,8 +10,8 @@ use crate::{
     CustomSectionIndex, DataIndex, ElemIndex, ExportIndex, ExportType, ExternType, FunctionIndex,
     FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType, LocalFunctionIndex,
     LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex, MemoryIndex, MemoryType,
-    ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType, TagIndex, TagType,
-    WasmError, WasmResult,
+    MetadataBytes, ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType, TagIndex,
+    TagType, WasmError, WasmResult,
 };
 
 use indexmap::IndexMap;
@@ -24,7 +24,6 @@ use std::collections::BTreeMap;
 use std::collections::HashMap;
 use std::fmt;
 use std::iter::ExactSizeIterator;
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 
 /// Current ABI version. Increment this any time breaking changes are made
@@ -187,12 +186,8 @@ pub struct ModuleInfo {
 
     /// WebAssembly passive data segments.
     ///
-    /// Stored as `Arc<[u8]>` so that every instance created from this module can
-    /// share the same immutable segment bytes (a cheap refcount bump) instead of
-    /// deep-copying them. `memory.init` only ever reads these bytes, and
-    /// `data.drop` is tracked per-instance, so there is no reason to clone them
-    /// per instance.
-    pub passive_data: BTreeMap<DataIndex, Arc<[u8]>>,
+    /// Instances share immutable bytes and track `data.drop` independently.
+    pub passive_data: BTreeMap<DataIndex, MetadataBytes>,
 
     /// WebAssembly global initializers: one for every global the module
     /// defines. A backend whose host compiles the module leaves this empty
@@ -235,8 +230,8 @@ pub struct ModuleInfo {
     /// Custom sections in the module.
     pub custom_sections: IndexMap<String, CustomSectionIndex>,
 
-    /// The data for each CustomSection in the module.
-    pub custom_sections_data: PrimaryMap<CustomSectionIndex, Box<[u8]>>,
+    /// Custom section bytes, shared with the artifact mapping on file loads.
+    pub custom_sections_data: PrimaryMap<CustomSectionIndex, MetadataBytes>,
 
     /// Number of imported functions in the module.
     pub num_imported_functions: usize,
@@ -271,7 +266,8 @@ pub struct ArchivableModuleInfo {
     start_function: Option<FunctionIndex>,
     table_initializers: Vec<TableInitializer>,
     passive_elements: BTreeMap<ElemIndex, Box<[FunctionIndex]>>,
-    passive_data: BTreeMap<DataIndex, Arc<[u8]>>,
+    #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
+    passive_data: BTreeMap<DataIndex, MetadataBytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
     function_names: BTreeMap<FunctionIndex, String>,
     signatures: PrimaryMap<SignatureIndex, FunctionType>,
@@ -285,7 +281,7 @@ pub struct ArchivableModuleInfo {
     globals: PrimaryMap<GlobalIndex, GlobalType>,
     tags: PrimaryMap<TagIndex, SignatureIndex>,
     custom_sections: IndexMap<String, CustomSectionIndex>,
-    custom_sections_data: PrimaryMap<CustomSectionIndex, Box<[u8]>>,
+    custom_sections_data: PrimaryMap<CustomSectionIndex, MetadataBytes>,
     num_imported_functions: usize,
     num_imported_tables: usize,
     num_imported_tags: usize,
@@ -393,6 +389,7 @@ impl<D: rkyv::de::Pooling + Fallible + ?Sized> RkyvDeserialize<ModuleInfo, D>
     for ArchivedArchivableModuleInfo
 where
     D::Error: Source + Trace,
+    Self: RkyvDeserialize<ArchivableModuleInfo, D>,
 {
     fn deserialize(&self, deserializer: &mut D) -> Result<ModuleInfo, D::Error> {
         let archived = RkyvDeserialize::<ArchivableModuleInfo, D>::deserialize(self, deserializer)?;
@@ -574,7 +571,9 @@ impl ModuleInfo {
                     if name != section_name {
                         return None;
                     }
-                    Some(self.custom_sections_data[*section_index].clone())
+                    Some(Box::from(
+                        self.custom_sections_data[*section_index].as_ref(),
+                    ))
                 }),
         )
     }

@@ -283,3 +283,54 @@ fn table_calls_into_dropped_module() -> Result<(), String> {
     assert_eq!(call.call(&mut store).map_err(|e| format!("{e:?}"))?, 7);
     Ok(())
 }
+
+#[cfg(unix)]
+#[test]
+fn file_backed_metadata_survives_module_drop() -> Result<(), Box<dyn std::error::Error>> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let file = tempfile::NamedTempFile::new()?;
+    let original = Module::new(
+        &engine,
+        r#"(module
+            (@custom "test" "metadata")
+            (memory 1)
+            (data (i32.const 0) "A")
+            (data $passive "B")
+            (func (export "run") (result i32)
+                i32.const 1 i32.const 0 i32.const 1 memory.init $passive
+                data.drop $passive
+                i32.const 0 i32.load16_u))"#,
+    )?;
+    original.serialize_to_file(file.path())?;
+    drop(original);
+
+    // SAFETY: the file is our own artifact and remains unchanged for the test.
+    let module = unsafe { Module::deserialize_from_file(&engine, file.path()) }?;
+    let info = module.info().clone();
+    assert_eq!(
+        module.custom_sections("test").next().unwrap().as_ref(),
+        b"metadata"
+    );
+    let mut store = Store::new(engine);
+    let first = Instance::new(&mut store, &module, &imports! {})?;
+    let second = Instance::new(&mut store, &module, &imports! {})?;
+    drop(module);
+    for instance in [first, second] {
+        let run = instance
+            .exports
+            .get_typed_function::<(), i32>(&store, "run")?;
+        assert_eq!(run.call(&mut store)?, 0x4241);
+        let error = run
+            .call(&mut store)
+            .expect_err("data.drop empties the segment");
+        assert_eq!(error.to_trap(), Some(TrapCode::HeapAccessOutOfBounds));
+    }
+    drop(store);
+    assert_eq!(
+        info.custom_sections("test").next().unwrap().as_ref(),
+        b"metadata"
+    );
+    assert_eq!(info.passive_data.values().next().unwrap().as_ref(), b"B");
+    Ok(())
+}

@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::convert::{TryFrom, TryInto};
 use std::ops::Range;
 use std::string::ToString;
-use std::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 use wasmer_types::FunctionType;
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
@@ -455,7 +455,7 @@ impl<'data> ModuleEnvironment<'data> {
         data_index: DataIndex,
         data: &'data [u8],
     ) -> WasmResult<()> {
-        let old = self.module.passive_data.insert(data_index, Arc::from(data));
+        let old = self.module.passive_data.insert(data_index, data.into());
         debug_assert!(
             old.is_none(),
             "a module can't have duplicate indices, this would be a wasmer-compiler bug"
@@ -495,7 +495,7 @@ impl<'data> ModuleEnvironment<'data> {
         self.module
             .custom_sections
             .insert(String::from(name), custom_section);
-        self.module.custom_sections_data.push(Box::from(data));
+        self.module.custom_sections_data.push(data.into());
         Ok(())
     }
 }

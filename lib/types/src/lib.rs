@@ -24,6 +24,7 @@ mod indexes;
 mod initializers;
 mod libcalls;
 mod memory;
+mod metadata;
 mod module;
 mod module_hash;
 mod progress;
@@ -57,6 +58,7 @@ pub use crate::initializers::{
     OwnedDataInitializer, TableInitializer,
 };
 pub use crate::memory::{Memory32, Memory64, MemorySize};
+pub use crate::metadata::{MetadataBytes, MetadataPool};
 pub use crate::module::{
     ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,
 };

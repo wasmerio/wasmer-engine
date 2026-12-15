@@ -279,7 +279,8 @@ impl Engine {
     /// # Safety
     /// See [`Artifact::deserialize`]. A native artifact is mapped from the
     /// file ([`Artifact::deserialize_file`]): the file must not be modified
-    /// while the artifact, or any store that instantiated it, is alive.
+    /// while the artifact, any store that instantiated it, or any clones of
+    /// its mapped metadata exist.
     #[cfg(not(target_arch = "wasm32"))]
     pub unsafe fn deserialize_from_file(
         &self,

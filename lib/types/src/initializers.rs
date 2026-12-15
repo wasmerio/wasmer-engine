@@ -78,8 +78,7 @@ pub struct DataInitializer<'data> {
     pub data: &'data [u8],
 }
 
-/// As `DataInitializer` but owning the data rather than
-/// holding a reference to it
+/// A data initializer that owns a handle to its bytes.
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Debug, Clone, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
@@ -88,8 +87,8 @@ pub struct OwnedDataInitializer {
     /// The location where the initialization is to be performed.
     pub location: DataInitializerLocation,
 
-    /// The initialization owned data.
-    pub data: Box<[u8]>,
+    /// Immutable data, possibly backed by the original artifact mapping.
+    pub data: crate::MetadataBytes,
 }
 
 /// Any struct that acts like a `DataInitializer`.
@@ -106,7 +105,7 @@ impl OwnedDataInitializer {
     pub fn new(borrowed: &DataInitializer<'_>) -> Self {
         Self {
             location: borrowed.location.clone(),
-            data: borrowed.data.to_vec().into_boxed_slice(),
+            data: borrowed.data.into(),
         }
     }
 }

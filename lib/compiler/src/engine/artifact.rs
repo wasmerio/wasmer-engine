@@ -226,8 +226,8 @@ impl Artifact {
     ///
     /// # Safety
     /// This function loads executable code into memory. The file must be trusted
-    /// and must not be modified while its code is mapped: as long as the
-    /// returned artifact, or any store that instantiated it, is alive.
+    /// and must stay unchanged while the artifact, any store that instantiated
+    /// it, or any clones of its file-backed metadata remain alive.
     pub unsafe fn deserialize_file(
         engine: &Engine,
         path: impl AsRef<Path>,
@@ -237,7 +237,9 @@ impl Artifact {
             let file = File::open(&path)?;
             // SAFETY: the caller guarantees the file is not modified while in use.
             let mmap = unsafe { memmap2::Mmap::map(&file)? };
-            Self::deserialize_compile_info(&mmap[..])?
+            let bytes = bytes::Bytes::from_owner(mmap);
+            let metadata = Self::compile_info_section(&bytes)?;
+            CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?
         };
 
         let artifact = ArtifactBuild {
@@ -248,7 +250,7 @@ impl Artifact {
         Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
     }
 
-    fn deserialize_compile_info(bytes: &[u8]) -> Result<CompileModuleInfo, DeserializeError> {
+    fn compile_info_section(bytes: &[u8]) -> Result<&[u8], DeserializeError> {
         if !ArtifactBuild::is_deserializable(bytes) {
             return Err(DeserializeError::Incompatible(
                 "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
@@ -270,7 +272,7 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
-        CompileModuleInfo::deserialize(module_info)
+        Ok(module_info)
     }
 
     fn check_native_image<'a, R: ReadRef<'a>>(
@@ -332,7 +334,7 @@ impl Artifact {
         bytes: OwnedBuffer,
     ) -> Result<Self, DeserializeError> {
         let bytes = bytes.as_ref();
-        let compile_info = Self::deserialize_compile_info(bytes)?;
+        let compile_info = CompileModuleInfo::deserialize(Self::compile_info_section(bytes)?)?;
         let artifact = ArtifactBuild {
             compilation: bytes.to_vec(),
             compile_info,

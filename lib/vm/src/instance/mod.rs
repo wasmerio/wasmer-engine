@@ -40,8 +40,8 @@ use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::Res
 use wasmer_types::{
     DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
     InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
-    MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex,
-    VMOffset, VMOffsets,
+    MemoryError, MemoryIndex, MetadataBytes, ModuleInfo, Pages, RawValue, SignatureIndex,
+    TableIndex, TagIndex, VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -88,11 +88,11 @@ pub(crate) struct Instance {
     ///
     /// A `None` entry (dropped) or a missing entry is treated as an empty slice.
     ///
-    /// The bytes are shared with the module via `Arc` (no per-instance copy).
+    /// The bytes are shared with the module without a per-instance copy.
     /// `data.drop` replaces an entry's value with `None` to mark the segment
     /// unusable for subsequent `memory.init` on this instance, without
     /// affecting the shared module bytes or any other instance.
-    passive_data: RefCell<HashMap<DataIndex, Option<Arc<[u8]>>>>,
+    passive_data: RefCell<HashMap<DataIndex, Option<MetadataBytes>>>,
 
     /// Mapping of function indices to their func ref backing data. `VMFuncRef`s
     /// will point to elements here for functions defined by this instance.
@@ -1133,13 +1133,12 @@ impl VMInstance {
                 .map(|m: &InternalStoreHandle<VMTag>| VMSharedTagIndex::new(m.index() as u32))
                 .collect::<PrimaryMap<TagIndex, VMSharedTagIndex>>()
                 .into_boxed_slice();
-            // Share the module's passive data bytes via `Arc` (refcount bump)
-            // rather than deep-copying them into every instance.
+            // Each instance can drop its own handle to a shared segment.
             let passive_data = RefCell::new(
                 module
                     .passive_data
                     .iter()
-                    .map(|(&idx, bytes)| (idx, Some(Arc::clone(bytes))))
+                    .map(|(&idx, bytes)| (idx, Some(bytes.clone())))
                     .collect::<HashMap<_, _>>(),
             );
 

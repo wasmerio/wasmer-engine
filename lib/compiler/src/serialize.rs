@@ -1,6 +1,7 @@
 //! Serialization of compilation metadata embedded in native artifacts.
 
 use crate::types::module::{ArchivedCompileModuleInfo, CompileModuleInfo};
+use bytes::Bytes;
 use std::sync::Arc;
 use wasmer_types::{DeserializeError, SerializeError};
 
@@ -29,6 +30,16 @@ impl CompileModuleInfo {
         Self::deserialize_from_archive(archived)
     }
 
+    /// Validate the metadata before sharing any of its payloads with the module.
+    pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
+        let archived = Self::archive_from_slice_checked(&bytes)?;
+        let mut pool = wasmer_types::MetadataPool::new(bytes.clone());
+        let info =
+            rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(archived, &mut pool)
+                .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
+        Ok(info.with_segment_count())
+    }
+
     /// Access archived compilation metadata without validation.
     ///
     /// # Safety
@@ -51,10 +62,74 @@ impl CompileModuleInfo {
     pub fn deserialize_from_archive(
         archived: &ArchivedCompileModuleInfo,
     ) -> Result<Self, DeserializeError> {
-        let mut info: Self = rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
+        let info: Self = rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
             .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
+        Ok(info.with_segment_count())
+    }
+
+    fn with_segment_count(mut self) -> Self {
         // The archive holds the segments themselves, not their number.
-        Arc::make_mut(&mut info.module).num_active_data_segments = info.data_initializers.len();
-        Ok(info)
+        Arc::make_mut(&mut self.module).num_active_data_segments = self.data_initializers.len();
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmer_types::{
+        DataIndex, DataInitializerLocation, InitExpr, InitExprOp, MemoryIndex, ModuleInfo,
+        OwnedDataInitializer, entity::EntityRef,
+    };
+
+    #[test]
+    fn mapped_payloads_share_the_validated_archive() {
+        let mut module = ModuleInfo::default();
+        let custom = module
+            .custom_sections_data
+            .push(b"custom".as_slice().into());
+        let passive = DataIndex::new(1);
+        module
+            .passive_data
+            .insert(passive, b"passive".as_slice().into());
+        module.num_active_data_segments = 1;
+        let original = CompileModuleInfo {
+            module: Arc::new(module),
+            features: Default::default(),
+            memory_styles: Default::default(),
+            table_styles: Default::default(),
+            function_max_stack_usage: Default::default(),
+            data_initializers: Box::new([OwnedDataInitializer {
+                location: DataInitializerLocation {
+                    memory_index: MemoryIndex::new(0),
+                    offset_expr: InitExpr::new([InitExprOp::I32Const(0)]),
+                },
+                data: b"active".as_slice().into(),
+            }]),
+            cpu_features: 0,
+            host_interrupts: false,
+        };
+
+        let bytes = Bytes::from(original.serialize().unwrap());
+        let mapped = CompileModuleInfo::deserialize_mapped(bytes.clone()).unwrap();
+        assert_eq!(mapped, original);
+        assert_eq!(mapped.module.num_active_data_segments, 1);
+        let range = bytes.as_ptr_range();
+        assert!(range.contains(&mapped.data_initializers[0].data.as_ptr()));
+        assert!(range.contains(&mapped.module.custom_sections_data[custom].as_ptr()));
+        assert!(range.contains(&mapped.module.passive_data[&passive].as_ptr()));
+        drop(bytes);
+        assert_eq!(
+            CompileModuleInfo::deserialize(&mapped.serialize().unwrap()).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn mapped_metadata_requires_a_valid_archive() {
+        assert!(matches!(
+            CompileModuleInfo::deserialize_mapped(Bytes::from_static(b"invalid")),
+            Err(DeserializeError::CorruptedBinary(_))
+        ));
     }
 }
