@@ -2337,7 +2337,7 @@ dependencies = [
 
 [[package]]
 name = "macro-wasmer-engine-test"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4646,7 +4646,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-c-api"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "cbindgen",
@@ -4672,7 +4672,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-c-api-imports"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "wasmer-engine",
@@ -4681,7 +4681,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-c-api-test-runner"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "cc",
  "regex",
@@ -4690,7 +4690,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-cache"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "blake3",
  "criterion",
@@ -4704,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-capi-examples-runner"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "cc",
  "regex",
@@ -4713,7 +4713,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-compiler"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "addr2line 0.27.1",
  "backtrace",
@@ -4755,7 +4755,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-compiler-cranelift"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "cranelift-codegen 0.139.0-rc.1",
  "cranelift-entity 0.139.0-rc.1",
@@ -4778,7 +4778,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-compiler-llvm"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "byteorder",
  "crossbeam-channel",
@@ -4800,7 +4800,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-compiler-singlepass"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "byteorder",
  "dynasm",
@@ -4823,7 +4823,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-derive"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "compiletest_rs",
  "proc-macro-error2",
@@ -4835,7 +4835,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-engine"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "bindgen",
@@ -4884,7 +4884,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-middlewares"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "wasmer-engine",
  "wasmer-types",
@@ -4893,7 +4893,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-types"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "blake3",
  "bytecheck",
@@ -4919,7 +4919,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-vm"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "backtrace",
  "bytesize",
@@ -4949,7 +4949,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-wast"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -4960,7 +4960,7 @@ dependencies = [
 
 [[package]]
 name = "wasmer-workspace"
-version = "8.0.0-alpha.2"
+version = "8.0.0-alpha.3"
 dependencies = [
  "anyhow",
  "build-deps",

@@ -1,5 +1,38 @@
 # Changelog
 
+## [8.0.0-alpha.3](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.2...v8.0.0-alpha.3) (2026-12-15)
+
+
+### ⚠ BREAKING CHANGES
+
+* reject modules built by different compilers in one Store ([#183](https://github.com/wasmerio/wasmer-engine/issues/183))
+
+### Features
+
+* **Compiler:** add debug_info_level option ([#189](https://github.com/wasmerio/wasmer-engine/issues/189)) ([38df90d](https://github.com/wasmerio/wasmer-engine/commit/38df90d1d5d403eb7c6c04c5ebde8fbc0c4a83bd))
+* **compiler:** link libwild only with the compiler feature ([b3f7d26](https://github.com/wasmerio/wasmer-engine/commit/b3f7d26748d46472b407c3b154ccaa6825c9ddec))
+* **compiler:** link libwild only with the compiler feature ([d9bd004](https://github.com/wasmerio/wasmer-engine/commit/d9bd004f5b1c3e42895fa325d3c863166f11e438))
+* reject modules built by different compilers in one Store ([#183](https://github.com/wasmerio/wasmer-engine/issues/183)) ([125c36e](https://github.com/wasmerio/wasmer-engine/commit/125c36efbc2e44cd68f939b05984f36638dd4192))
+* **Table:** move budget limit into Store ([#177](https://github.com/wasmerio/wasmer-engine/issues/177)) ([c7910ff](https://github.com/wasmerio/wasmer-engine/commit/c7910ff41940b352e8afb31486d787aacc770d6a))
+
+
+### Bug Fixes
+
+* **engine:** keep mmap artifact loads file backed ([b145a8b](https://github.com/wasmerio/wasmer-engine/commit/b145a8bf68bd635969d899df7138469ad0c6bc88))
+* **engine:** keep mmap artifact loads file backed ([8fb59ba](https://github.com/wasmerio/wasmer-engine/commit/8fb59ba32336cff82e451a2bb505b3b3dfe69a53))
+* **libcalls:** properly mark unsafe entry-points ([05e250b](https://github.com/wasmerio/wasmer-engine/commit/05e250b40d0e18b90cadf80eaf23bb3aec27aaf0))
+* **libcalls:** properly mark unsafe entry-points ([616a1b2](https://github.com/wasmerio/wasmer-engine/commit/616a1b2f1341581000d6bed62b7d8a06f1363479))
+* **LLVM:** ignore imported items for TBAA tags ([6d3575c](https://github.com/wasmerio/wasmer-engine/commit/6d3575c664a3b13bb6356f2449576ce70246c8fc))
+* **LLVM:** ignore imported items for TBAA types ([1dd0451](https://github.com/wasmerio/wasmer-engine/commit/1dd045196e92f61db7ff251a299b2d2f1712ebec))
+* **RawValue:** make union private ([#187](https://github.com/wasmerio/wasmer-engine/issues/187)) ([214b161](https://github.com/wasmerio/wasmer-engine/commit/214b161d90b32b438f9cd1aff86aaa7009472d4a))
+* **Table+LLVM:** assume readonly Tables only if not exported ([#160](https://github.com/wasmerio/wasmer-engine/issues/160)) ([283419e](https://github.com/wasmerio/wasmer-engine/commit/283419e9232d7c7d043b4744cb0a6885e9f29586))
+
+
+### Performance Improvements
+
+* **WasmSourceMap:** build in parallel with lower mem footprint ([5cfae54](https://github.com/wasmerio/wasmer-engine/commit/5cfae54d4f4ff1d7d216a5114d4bfbdecdfeacbb))
+* **WasmSourceMap:** build in parallel with lower mem footprint ([ba6ded0](https://github.com/wasmerio/wasmer-engine/commit/ba6ded037670ee78382a202b4527dcad07a8512b))
+
 ## [8.0.0-alpha.2](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.1...v8.0.0-alpha.2) (2026-12-11)
 
 
