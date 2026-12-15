@@ -58,7 +58,7 @@ license = "MIT"
 repository = "https://github.com/wasmerio/wasmer-runtime"
 rust-version = "1.99"
 # x-release-please-start-version
-version = "8.0.0-alpha.3"
+version = "8.0.0-alpha.4"
 # x-release-please-end
 
 [workspace.dependencies]
@@ -66,21 +66,21 @@ version = "8.0.0-alpha.3"
 # `release-please-config.json`); keep them between the markers.
 
 # x-release-please-start-version
-wasmer-engine = { path = "lib/engine", version = "=8.0.0-alpha.3", default-features = false }
+wasmer-engine = { path = "lib/engine", version = "=8.0.0-alpha.4", default-features = false }
 # Alias of `wasmer-engine` from when that crate was named `wasmer`.
-wasmer-api = { path = "lib/engine", version = "=8.0.0-alpha.3", default-features = false, package = "wasmer-engine" }
-wasmer-cache = { path = "lib/cache", version = "=8.0.0-alpha.3" }
-wasmer-c-api-imports = { path = "lib/c-api-imports", version = "=8.0.0-alpha.3", default-features = false }
-wasmer-compiler = { path = "lib/compiler", version = "=8.0.0-alpha.3", default-features = false }
-wasmer-compiler-cranelift = { path = "lib/compiler-cranelift", version = "=8.0.0-alpha.3" }
-wasmer-compiler-llvm = { path = "lib/compiler-llvm", version = "=8.0.0-alpha.3" }
-wasmer-compiler-singlepass = { path = "lib/compiler-singlepass", version = "=8.0.0-alpha.3" }
-wasmer-derive = { path = "lib/derive", version = "=8.0.0-alpha.3" }
-wasmer-middlewares = { path = "lib/middlewares", version = "=8.0.0-alpha.3" }
-wasmer-types = { path = "lib/types", version = "=8.0.0-alpha.3", default-features = false }
-wasmer-vm = { path = "lib/vm", version = "=8.0.0-alpha.3" }
-wasmer-wast = { path = "tests/lib/wast", version = "=8.0.0-alpha.3" }
-macro-wasmer-engine-test = { path = "lib/engine/macro-wasmer-engine-test", version = "8.0.0-alpha.3" }
+wasmer-api = { path = "lib/engine", version = "=8.0.0-alpha.4", default-features = false, package = "wasmer-engine" }
+wasmer-cache = { path = "lib/cache", version = "=8.0.0-alpha.4" }
+wasmer-c-api-imports = { path = "lib/c-api-imports", version = "=8.0.0-alpha.4", default-features = false }
+wasmer-compiler = { path = "lib/compiler", version = "=8.0.0-alpha.4", default-features = false }
+wasmer-compiler-cranelift = { path = "lib/compiler-cranelift", version = "=8.0.0-alpha.4" }
+wasmer-compiler-llvm = { path = "lib/compiler-llvm", version = "=8.0.0-alpha.4" }
+wasmer-compiler-singlepass = { path = "lib/compiler-singlepass", version = "=8.0.0-alpha.4" }
+wasmer-derive = { path = "lib/derive", version = "=8.0.0-alpha.4" }
+wasmer-middlewares = { path = "lib/middlewares", version = "=8.0.0-alpha.4" }
+wasmer-types = { path = "lib/types", version = "=8.0.0-alpha.4", default-features = false }
+wasmer-vm = { path = "lib/vm", version = "=8.0.0-alpha.4" }
+wasmer-wast = { path = "tests/lib/wast", version = "=8.0.0-alpha.4" }
+macro-wasmer-engine-test = { path = "lib/engine/macro-wasmer-engine-test", version = "8.0.0-alpha.4" }
 # x-release-please-end
 
 # Wasmer-owned crates

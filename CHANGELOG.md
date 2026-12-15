@@ -1,5 +1,17 @@
 # Changelog
 
+## [8.0.0-alpha.4](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.3...v8.0.0-alpha.4) (2026-12-15)
+
+
+### Features
+
+* proper error message: Table (exnref) ([#173](https://github.com/wasmerio/wasmer-engine/issues/173)) ([a0a2245](https://github.com/wasmerio/wasmer-engine/commit/a0a22454207ad5d3a8fc12da5b37a831097b8b00))
+
+
+### Bug Fixes
+
+* **Memory+LLVM:** fix size type used for large Dynamic memory ([#176](https://github.com/wasmerio/wasmer-engine/issues/176)) ([f3b9998](https://github.com/wasmerio/wasmer-engine/commit/f3b9998e7e07b625dc386cec1800396b9613191b))
+
 ## [8.0.0-alpha.3](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.2...v8.0.0-alpha.3) (2026-12-15)
 
 
