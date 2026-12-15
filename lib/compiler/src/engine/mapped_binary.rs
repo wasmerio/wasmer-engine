@@ -450,95 +450,7 @@ impl MemoryMappedBinary {
             }
         }
 
-        // Apply dynamic relocations for the libcalls
-        if let Some(dynamic_relocations) = object_file.dynamic_relocations() {
-            let dynamic_symbols = object_file.dynamic_symbol_table().unwrap();
-            let architecture = object_file.architecture();
-
-            for (offset, relocation) in dynamic_relocations {
-                let rel_flags = relocation.flags();
-                if matches!(
-                    (architecture, rel_flags),
-                    (
-                        object::Architecture::X86_64,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_X86_64_RELATIVE,
-                        },
-                    ) | (
-                        object::Architecture::Aarch64,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_AARCH64_RELATIVE,
-                        },
-                    ) | (
-                        object::Architecture::Riscv64,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_RISCV_RELATIVE,
-                        },
-                    ) | (
-                        object::Architecture::LoongArch64,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_LARCH_RELATIVE,
-                        },
-                    )
-                ) {
-                    map.write_relocation(
-                        offset,
-                        (base as usize).wrapping_add(relocation.addend() as usize),
-                    )?;
-                    continue;
-                }
-
-                let object::RelocationTarget::Symbol(symbol_index) = relocation.target() else {
-                    return Err("unsupported dynamic relocation target".to_string());
-                };
-                let symbol = dynamic_symbols.symbol_by_index(symbol_index).unwrap();
-                let symbol_name = symbol.name().unwrap();
-                let Some(&libcall) = LIBCALLS_ELF.get(symbol_name) else {
-                    return Err(format!(
-                        "unsupported dynamic relocation symbol {symbol_name}"
-                    ));
-                };
-
-                let apply_absolute_relocation = || {
-                    map.write_relocation(
-                        offset,
-                        function_pointer(libcall).wrapping_add(relocation.addend() as usize),
-                    )
-                };
-                match (architecture, relocation.kind(), rel_flags) {
-                    (_, object::RelocationKind::Absolute, _) => apply_absolute_relocation()?,
-                    (
-                        object::Architecture::X86_64,
-                        object::RelocationKind::Unknown,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_X86_64_GLOB_DAT | elf::R_X86_64_JUMP_SLOT,
-                        },
-                    ) => apply_absolute_relocation()?,
-                    (
-                        object::Architecture::Aarch64,
-                        object::RelocationKind::Unknown,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_AARCH64_GLOB_DAT | elf::R_AARCH64_JUMP_SLOT,
-                        },
-                    ) => apply_absolute_relocation()?,
-                    (
-                        object::Architecture::Riscv64,
-                        object::RelocationKind::Unknown,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_RISCV_64 | elf::R_RISCV_JUMP_SLOT,
-                        },
-                    ) => apply_absolute_relocation()?,
-                    (
-                        object::Architecture::LoongArch64,
-                        object::RelocationKind::Unknown,
-                        object::RelocationFlags::Elf {
-                            r_type: elf::R_LARCH_64 | elf::R_LARCH_JUMP_SLOT,
-                        },
-                    ) => apply_absolute_relocation()?,
-                    kind => return Err(format!("unsupported dynamic relocation kind {kind:?}")),
-                }
-            }
-        }
+        map.apply_elf_dynamic_relocations(object_file)?;
 
         if let object::File::MachO64(macho) = object_file {
             map.apply_chained_fixups(macho)?;
@@ -570,6 +482,104 @@ impl MemoryMappedBinary {
         }
 
         Ok(map)
+    }
+
+    // Apply ELF dynamic relocations (relative relocations and libcall symbol
+    // bindings) once the final mapping address is known.
+    fn apply_elf_dynamic_relocations<'a, R: ReadRef<'a>>(
+        &self,
+        object_file: &object::File<'a, R>,
+    ) -> Result<(), String> {
+        let Some(dynamic_relocations) = object_file.dynamic_relocations() else {
+            return Ok(());
+        };
+        let dynamic_symbols = object_file.dynamic_symbol_table().unwrap();
+        let architecture = object_file.architecture();
+
+        for (offset, relocation) in dynamic_relocations {
+            let rel_flags = relocation.flags();
+            if matches!(
+                (architecture, rel_flags),
+                (
+                    object::Architecture::X86_64,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_X86_64_RELATIVE,
+                    },
+                ) | (
+                    object::Architecture::Aarch64,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_AARCH64_RELATIVE,
+                    },
+                ) | (
+                    object::Architecture::Riscv64,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_RISCV_RELATIVE,
+                    },
+                ) | (
+                    object::Architecture::LoongArch64,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_LARCH_RELATIVE,
+                    },
+                )
+            ) {
+                self.write_relocation(
+                    offset,
+                    (self.base as usize).wrapping_add(relocation.addend() as usize),
+                )?;
+                continue;
+            }
+
+            let object::RelocationTarget::Symbol(symbol_index) = relocation.target() else {
+                return Err("unsupported dynamic relocation target".to_string());
+            };
+            let symbol = dynamic_symbols.symbol_by_index(symbol_index).unwrap();
+            let symbol_name = symbol.name().unwrap();
+            let Some(&libcall) = LIBCALLS_ELF.get(symbol_name) else {
+                return Err(format!(
+                    "unsupported dynamic relocation symbol {symbol_name}"
+                ));
+            };
+
+            let apply_absolute_relocation = || {
+                self.write_relocation(
+                    offset,
+                    function_pointer(libcall).wrapping_add(relocation.addend() as usize),
+                )
+            };
+            match (architecture, relocation.kind(), rel_flags) {
+                (_, object::RelocationKind::Absolute, _) => apply_absolute_relocation()?,
+                (
+                    object::Architecture::X86_64,
+                    object::RelocationKind::Unknown,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_X86_64_GLOB_DAT | elf::R_X86_64_JUMP_SLOT,
+                    },
+                ) => apply_absolute_relocation()?,
+                (
+                    object::Architecture::Aarch64,
+                    object::RelocationKind::Unknown,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_AARCH64_GLOB_DAT | elf::R_AARCH64_JUMP_SLOT,
+                    },
+                ) => apply_absolute_relocation()?,
+                (
+                    object::Architecture::Riscv64,
+                    object::RelocationKind::Unknown,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_RISCV_64 | elf::R_RISCV_JUMP_SLOT,
+                    },
+                ) => apply_absolute_relocation()?,
+                (
+                    object::Architecture::LoongArch64,
+                    object::RelocationKind::Unknown,
+                    object::RelocationFlags::Elf {
+                        r_type: elf::R_LARCH_64 | elf::R_LARCH_JUMP_SLOT,
+                    },
+                ) => apply_absolute_relocation()?,
+                kind => return Err(format!("unsupported dynamic relocation kind {kind:?}")),
+            }
+        }
+        Ok(())
     }
 
     // Mach-O images use position-independent code (PIC), so relocations must be
