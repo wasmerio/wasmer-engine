@@ -438,8 +438,18 @@ impl Artifact {
         let file = File::open(path)?;
         let fd = file.as_raw_fd();
         let debug_file = file.try_clone()?;
-        let cache = ReadCache::new(BufReader::new(file));
-        let image = object::File::parse(&cache)
+
+        // Mach-O needs the full loadable segments for MAP_JIT. Borrow their
+        // bytes from the file mapping instead of buffering them in ReadCache.
+        #[cfg(target_os = "macos")]
+        // SAFETY: deserialize_file requires the artifact to remain unchanged.
+        let mapping = unsafe { memmap2::Mmap::map(&file)? };
+        #[cfg(target_os = "macos")]
+        let source = &mapping[..];
+        #[cfg(not(target_os = "macos"))]
+        let source = &ReadCache::new(BufReader::new(file));
+
+        let image = object::File::parse(source)
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
         if !matches!(
             image.format(),

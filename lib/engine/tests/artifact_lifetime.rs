@@ -7,6 +7,7 @@
 ))]
 
 use std::sync::Mutex;
+#[cfg(target_os = "linux")]
 use wasmer_engine::sys::NativeEngineExt;
 use wasmer_engine::*;
 use wasmer_types::TrapCode;
@@ -174,11 +175,37 @@ fn mmapped_file_loads_keep_code_file_backed() -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn file_loaded_module_keeps_code_and_traps_after_source_mapping_is_dropped() -> Result<(), String> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let store = Store::new(sys_engine());
+    let file = tempfile::NamedTempFile::new().map_err(|e| format!("{e:?}"))?;
+    let module = Module::new(&store, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    module
+        .serialize_to_file(file.path())
+        .map_err(|e| format!("{e:?}"))?;
+    drop(module);
+
+    // SAFETY: the file contains our own artifact and stays unchanged until
+    // the store and its instance are gone.
+    let module = unsafe { Module::deserialize_from_file(&store, file.path()) }
+        .map_err(|e| format!("{e:?}"))?;
+    assert_instance_runs_after_module_is_dropped(store, module)
+}
+
 #[test]
 fn instance_runs_after_module_is_dropped() -> Result<(), String> {
     let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
-    let mut store = Store::new(sys_engine());
+    let store = Store::new(sys_engine());
     let module = Module::new(&store, RUN_WAT).map_err(|e| format!("{e:?}"))?;
+    assert_instance_runs_after_module_is_dropped(store, module)
+}
+
+fn assert_instance_runs_after_module_is_dropped(
+    mut store: Store,
+    module: Module,
+) -> Result<(), String> {
     let instance =
         Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
     let run = instance

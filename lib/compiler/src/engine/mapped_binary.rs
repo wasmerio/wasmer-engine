@@ -369,8 +369,8 @@ impl MemoryMappedBinary {
         Self::try_from_source(object_file, Some(data), None)
     }
 
-    /// Load an image from an open file. macOS copies Mach-O segments into
-    /// anonymous JIT memory instead of mapping the file directly.
+    /// Load an image from an open file, using MAP_JIT on macOS if the
+    /// file-backed mapping cannot be made executable.
     pub(crate) fn try_from_file<'a, R: ReadRef<'a>>(
         object_file: &object::File<'a, R>,
         file: RawFd,
@@ -392,7 +392,7 @@ impl MemoryMappedBinary {
         match object_file {
             object::File::Elf64(_) => Self::map_elf(object_file, data, file, page_size),
             #[cfg(target_os = "macos")]
-            object::File::MachO64(image) => Self::map_macho(image, page_size),
+            object::File::MachO64(image) => Self::map_macho(image, file, page_size),
             _ => Err(format!(
                 "unsupported image format {:?}",
                 object_file.format()
@@ -586,16 +586,16 @@ impl MemoryMappedBinary {
         Ok(())
     }
 
-    /// Copies the Mach-O segments into a single anonymous `MAP_JIT` mapping,
-    /// which the hardened runtime requires for executable code.
+    /// Prefer demand-paged Mach-O code. Byte-backed images and files denied
+    /// executable protection use a single anonymous `MAP_JIT` mapping.
     #[cfg(target_os = "macos")]
     fn map_macho<'a, R: ReadRef<'a>>(
         image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
+        file: Option<RawFd>,
         page_size: usize,
     ) -> Result<Self, String> {
-        // MAP_FIXED would replace the JIT mapping. Read and validate the
-        // segments before making JIT memory writable on this thread.
-        let mut copies = Vec::new();
+        // Validate the source and destination ranges once for both paths.
+        let mut segments = Vec::new();
         let mut size = 0;
         let mut code_end = 0;
         for segment in image.segments().filter(|s| !macho_file_only_segment(s)) {
@@ -617,23 +617,113 @@ impl MemoryMappedBinary {
                 code_end = code_end.max(end);
             }
             let data = segment.data().map_err(|e| e.to_string())?;
-            let data_end = start
-                .checked_add(data.len())
-                .filter(|&data_end| data_end <= end)
-                .ok_or("Mach-O segment data exceeds memory size")?;
-            copies.push((start..data_end, data));
+            if data.len() as u64 != file_len {
+                return Err("Invalid Mach-O segment data length".into());
+            }
+            segments.push((
+                ImageSegment {
+                    mem_address: start,
+                    mem_size: segment.size() as usize,
+                    file_address: offset as usize,
+                    file_size: data.len(),
+                    page_size,
+                    flags: segment.flags(),
+                },
+                data,
+            ));
         }
         let size = size
             .checked_next_multiple_of(page_size)
             .filter(|&size| size != 0 && size <= isize::MAX as usize)
             .ok_or("Invalid Mach-O image size")?;
 
+        let mapped = match file {
+            Some(fd) => Self::map_macho_file(image, fd, &segments, size)?,
+            None => None,
+        };
+        let (mut map, text_base) = match mapped {
+            Some(mapped) => mapped,
+            None => Self::map_macho_jit(image, &segments, size, code_end)?,
+        };
+        if let Some(section) = image.section_by_name("__unwind_info") {
+            map.publish_unwind_info_section(text_base, section.address(), section.size())?;
+        }
+        Ok(map)
+    }
+
+    /// Return None only when macOS denies executable protection. Drop the
+    /// private mapping before retrying fixups at the new JIT base address.
+    #[cfg(target_os = "macos")]
+    fn map_macho_file<'a, R: ReadRef<'a>>(
+        image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
+        file: RawFd,
+        segments: &[(ImageSegment, &[u8])],
+        size: usize,
+    ) -> Result<Option<(Self, u64)>, String> {
+        // Keep all segments writable and non-executable until fixups are done.
+        // The anonymous reservation supplies zero-filled pages for BSS.
+        let rw = libc::PROT_READ | libc::PROT_WRITE;
+        let map = Self::new_mmap(size, rw, 0).map_err(|e| e.to_string())?;
+        for (segment, _) in segments {
+            if segment.file_size == 0 {
+                continue;
+            }
+            map.map_file(
+                segment.mem_address,
+                segment.file_size,
+                rw,
+                file,
+                segment.file_address,
+            )?;
+            // mmap rounds up to a page. Clear any BSS sharing the last file page.
+            let end = segment.file_size_page_aligned().min(segment.mem_size);
+            if end > segment.file_size {
+                // SAFETY: this tail lies in the validated, private writable segment.
+                unsafe {
+                    ptr::write_bytes(
+                        map.base
+                            .cast::<u8>()
+                            .add(segment.mem_address + segment.file_size),
+                        0,
+                        end - segment.file_size,
+                    );
+                }
+            }
+        }
+        let text_base = map.apply_chained_fixups(image)?;
+        for (segment, _) in segments {
+            if segment.mem_size == 0 {
+                continue;
+            }
+            let protection = segment.protection()?;
+            // SAFETY: the segment starts on a page boundary inside this mapping.
+            let start = unsafe { map.base.add(segment.mem_address) };
+            if unsafe { libc::mprotect(start, segment.mem_size, protection) } != 0 {
+                let error = std::io::Error::last_os_error();
+                if protection & libc::PROT_EXEC != 0
+                    && matches!(error.raw_os_error(), Some(libc::EACCES | libc::EPERM))
+                {
+                    return Ok(None);
+                }
+                return Err(format!("Mach-O mprotect failed: {error}"));
+            }
+        }
+        Ok(Some((map, text_base)))
+    }
+
+    #[cfg(target_os = "macos")]
+    fn map_macho_jit<'a, R: ReadRef<'a>>(
+        image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
+        segments: &[(ImageSegment, &[u8])],
+        size: usize,
+        code_end: usize,
+    ) -> Result<(Self, u64), String> {
         // Apple's "Porting just-in-time compilers to Apple silicon" guide
         // (https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
         // says a process can create only a single `MAP_JIT` region. In
         // practice that is not the case: each loaded module gets its own
         // `MAP_JIT` mapping, and several of them coexist in one process.
-        let mut map = Self::new_mmap(
+        let map = Self::new_mmap(
             size,
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
             libc::MAP_JIT,
@@ -643,8 +733,9 @@ impl MemoryMappedBinary {
             // SAFETY: the fresh mapping is exclusively owned, writable and
             // zero-filled, including any tails beyond the file data.
             let dest = unsafe { slice::from_raw_parts_mut(map.base.cast::<u8>(), size) };
-            for (range, data) in copies {
-                dest[range].copy_from_slice(data);
+            for (segment, data) in segments {
+                let start = segment.mem_address;
+                dest[start..start + data.len()].copy_from_slice(data);
             }
             map.apply_chained_fixups(image)
         })?;
@@ -655,10 +746,7 @@ impl MemoryMappedBinary {
 
         // Publish the code after restoring execution, skipping trailing data.
         unsafe { sys_icache_invalidate(map.base, code_end) };
-        if let Some(section) = image.section_by_name("__unwind_info") {
-            map.publish_unwind_info_section(text_base, section.address(), section.size())?;
-        }
-        Ok(map)
+        Ok((map, text_base))
     }
 
     /// Apply relocations at the final mapping address and return the preferred
