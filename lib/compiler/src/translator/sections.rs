@@ -59,6 +59,16 @@ pub fn wpreftype_to_type(ty: wasmparser::RefType) -> WasmResult<Type> {
     }
 }
 
+/// Converts a wasmparser table element type to a Wasm Type.
+fn wptabletype_to_type(ty: wasmparser::RefType) -> WasmResult<Type> {
+    match wpreftype_to_type(ty)? {
+        Type::ExceptionRef => Err(wasm_unsupported!(
+            "tables of exnref elements are not supported yet"
+        )),
+        ty => Ok(ty),
+    }
+}
+
 /// Converts a wasmparser heap type to a Wasm Type.
 pub fn wpheaptype_to_type(ty: wasmparser::HeapType) -> WasmResult<Type> {
     match ty {
@@ -179,7 +189,7 @@ pub fn parse_import_section<'data>(
             TypeRef::Table(ref tab) => {
                 environ.declare_table_import(
                     TableType::new(
-                        wpreftype_to_type(tab.element_type)?,
+                        wptabletype_to_type(tab.element_type)?,
                         tab.initial as u32,
                         tab.maximum.map(|v| v as u32),
                     ),
@@ -228,7 +238,7 @@ pub fn parse_table_section(
             unimplemented!("64bit tables are not implemented yet");
         }
         environ.declare_table(TableType::new(
-            wpreftype_to_type(table.ty.element_type).unwrap(),
+            wptabletype_to_type(table.ty.element_type)?,
             table.ty.initial as u32,
             table.ty.maximum.map(|v| v as u32),
         ))?;
