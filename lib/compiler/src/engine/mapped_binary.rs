@@ -628,6 +628,11 @@ impl MemoryMappedBinary {
             .filter(|&size| size != 0 && size <= isize::MAX as usize)
             .ok_or("Invalid Mach-O image size")?;
 
+        // Apple's "Porting just-in-time compilers to Apple silicon" guide
+        // (https://developer.apple.com/documentation/apple-silicon/porting-just-in-time-compilers-to-apple-silicon)
+        // says a process can create only a single `MAP_JIT` region. In
+        // practice that is not the case: each loaded module gets its own
+        // `MAP_JIT` mapping, and several of them coexist in one process.
         let mut map = Self::new_mmap(
             size,
             libc::PROT_READ | libc::PROT_WRITE | libc::PROT_EXEC,
