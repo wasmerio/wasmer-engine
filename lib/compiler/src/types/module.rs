@@ -10,8 +10,8 @@ use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 use serde::{Deserialize, Serialize};
 use std::sync::Arc;
 use wasmer_types::{
-    Features, LocalFunctionIndex, MemoryIndex, MemoryStyle, ModuleInfo, OwnedDataInitializer,
-    TableIndex, TableStyle, entity::PrimaryMap,
+    Features, LocalFunctionIndex, MemoryIndex, MemoryStyle, ModuleInfo, TableIndex, TableStyle,
+    entity::PrimaryMap,
 };
 
 /// The required info for compiling a module.
@@ -26,7 +26,8 @@ use wasmer_types::{
 pub struct CompileModuleInfo {
     /// The features used for compiling the module
     pub features: Features,
-    /// The module information
+    /// The module occurs once in this archive. Sharing starts at runtime.
+    #[rkyv(with = rkyv::with::Unshare)]
     pub module: Arc<ModuleInfo>,
     /// The memory styles used for compiling.
     ///
@@ -39,7 +40,7 @@ pub struct CompileModuleInfo {
     /// if tracked (does not include any potential function calls).
     pub function_max_stack_usage: PrimaryMap<LocalFunctionIndex, Option<usize>>,
     /// Data initializers
-    pub data_initializers: Box<[OwnedDataInitializer]>,
+    pub data_initializers: super::initializers::DataInitializers,
     /// CPU feature flags used for this compilation
     pub cpu_features: u64,
     /// Whether compiled code polls the store's host interrupt page.

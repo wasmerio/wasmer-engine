@@ -35,9 +35,8 @@ use shared_buffer::OwnedBuffer;
 use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
-    CompileError, DataInitializer, DataInitializerLike, DeserializeError, FunctionIndex,
-    LocalFunctionIndex, MemoryIndex, ModuleInfo, SerializeError, SignatureIndex, TableIndex,
-    TrapCode, TrapInformation,
+    CompileError, DeserializeError, FunctionIndex, LocalFunctionIndex, MemoryIndex, ModuleInfo,
+    SerializeError, SignatureIndex, TableIndex, TrapCode, TrapInformation,
     entity::{BoxedSlice, EntityRef, PrimaryMap},
     target::{CpuFeature, Target},
 };
@@ -226,8 +225,8 @@ impl Artifact {
     ///
     /// # Safety
     /// This function loads executable code into memory. The file must be trusted
-    /// and must not be modified while its code is mapped: as long as the
-    /// returned artifact, or any store that instantiated it, is alive.
+    /// and must stay unchanged while the artifact, any store that instantiated
+    /// it, or any clones of its file-backed metadata remain alive.
     pub unsafe fn deserialize_file(
         engine: &Engine,
         path: impl AsRef<Path>,
@@ -237,8 +236,27 @@ impl Artifact {
             let file = File::open(&path)?;
             // SAFETY: the caller guarantees the file is not modified while in use.
             let mmap = unsafe { memmap2::Mmap::map(&file)? };
-            Self::deserialize_compile_info(&mmap[..])?
+            let bytes = bytes::Bytes::from_owner(mmap);
+            let metadata = Self::compile_info_section(&bytes)?;
+            CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?
         };
+
+        // A Wasm start function can run memory.init during Instance::new. Fault
+        // in the source pages once, before taking the engine lock, without
+        // copying the segments or touching passive data in modules without start.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if compile_info.module.start_function.is_some()
+            && !compile_info.module.passive_data.is_empty()
+        {
+            let page_size = region::page::size();
+            for data in compile_info.module.passive_data.values() {
+                for byte in page_samples(data, page_size) {
+                    // SAFETY: each byte is in the validated, live mapping. Volatile
+                    // keeps the read even though we do not use its value.
+                    unsafe { std::ptr::read_volatile(byte) };
+                }
+            }
+        }
 
         let artifact = ArtifactBuild {
             compilation: Vec::new(),
@@ -248,7 +266,7 @@ impl Artifact {
         Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
     }
 
-    fn deserialize_compile_info(bytes: &[u8]) -> Result<CompileModuleInfo, DeserializeError> {
+    fn compile_info_section(bytes: &[u8]) -> Result<&[u8], DeserializeError> {
         if !ArtifactBuild::is_deserializable(bytes) {
             return Err(DeserializeError::Incompatible(
                 "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
@@ -270,7 +288,7 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
-        CompileModuleInfo::deserialize(module_info)
+        Ok(module_info)
     }
 
     fn check_native_image<'a, R: ReadRef<'a>>(
@@ -332,7 +350,7 @@ impl Artifact {
         bytes: OwnedBuffer,
     ) -> Result<Self, DeserializeError> {
         let bytes = bytes.as_ref();
-        let compile_info = Self::deserialize_compile_info(bytes)?;
+        let compile_info = CompileModuleInfo::deserialize(Self::compile_info_section(bytes)?)?;
         let artifact = ArtifactBuild {
             compilation: bytes.to_vec(),
             compile_info,
@@ -665,10 +683,6 @@ impl std::fmt::Debug for Artifact {
 }
 
 impl<'a> ArtifactCreate<'a> for Artifact {
-    type OwnedDataInitializer = <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializer;
-    type OwnedDataInitializerIterator =
-        <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializerIterator;
-
     fn create_module_info(&self) -> Arc<ModuleInfo> {
         self.artifact.create_module_info()
     }
@@ -685,7 +699,7 @@ impl<'a> ArtifactCreate<'a> for Artifact {
         self.artifact.cpu_features()
     }
 
-    fn data_initializers(&'a self) -> Self::OwnedDataInitializerIterator {
+    fn data_initializers(&self) -> &wasmer_types::DataInitializers {
         self.artifact.data_initializers()
     }
 
@@ -946,15 +960,8 @@ impl Artifact {
         handle: &mut VMInstance,
     ) -> Result<(), InstantiationError> {
         unsafe {
-            let data_initializers = self
-                .data_initializers()
-                .map(|init| DataInitializer {
-                    location: init.location().clone(),
-                    data: init.data(),
-                })
-                .collect::<Vec<_>>();
             handle
-                .finish_instantiation(config, trap_handler, &data_initializers)
+                .finish_instantiation(config, trap_handler, self.data_initializers())
                 .map_err(InstantiationError::Start)
         }
     }
@@ -1055,10 +1062,35 @@ impl TrapReader {
     }
 }
 
+/// One byte per page, including a possible unaligned first page.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn page_samples(data: &[u8], page_size: usize) -> impl Iterator<Item = &u8> {
+    let offset = data.as_ptr().align_offset(page_size);
+    let (prefix, aligned) = data.split_at(offset.min(data.len()));
+    prefix
+        .first()
+        .into_iter()
+        .chain(aligned.iter().step_by(page_size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use object::write::Object;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn page_samples_cover_only_intersecting_pages() {
+        #[repr(align(8))]
+        struct Aligned([u8; 24]);
+        let data = Aligned(std::array::from_fn(|i| i as u8));
+        let samples = |range| page_samples(&data.0[range], 8).copied().collect::<Vec<_>>();
+        assert!(samples(3..3).is_empty());
+        assert_eq!(samples(2..5), [2]);
+        assert_eq!(samples(7..17), [7, 8, 16]);
+        assert_eq!(samples(8..24), [8, 16]);
+        assert_eq!(samples(9..16), [9]);
+    }
 
     /// A host object file with the given contents of the artifact version
     /// section, or without that section.

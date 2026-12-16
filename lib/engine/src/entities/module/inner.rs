@@ -403,8 +403,8 @@ impl BackendModule {
     /// # Safety
     ///
     /// See [`Self::deserialize`]. On the `sys` backend a native artifact is
-    /// mapped from the file, which must not be modified while the module, or
-    /// any store that instantiated it, is alive.
+    /// mapped from the file. Keep the file unchanged while the module, any
+    /// store that instantiated it, or any clones of its mapped metadata exist.
     #[inline]
     pub unsafe fn deserialize_from_file(
         engine: &impl AsEngineRef,

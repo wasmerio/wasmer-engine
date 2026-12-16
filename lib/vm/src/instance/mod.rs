@@ -34,11 +34,10 @@ use std::convert::TryFrom;
 use std::fmt;
 use std::mem;
 use std::ptr::{self, NonNull};
-use std::slice;
 use std::sync::Arc;
 use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::ReservedValue};
 use wasmer_types::{
-    DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
+    DataIndex, DataInitializers, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
     InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
     MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex,
     VMOffset, VMOffsets,
@@ -88,11 +87,11 @@ pub(crate) struct Instance {
     ///
     /// A `None` entry (dropped) or a missing entry is treated as an empty slice.
     ///
-    /// The bytes are shared with the module via `Arc` (no per-instance copy).
+    /// The bytes are shared with the module without a per-instance copy.
     /// `data.drop` replaces an entry's value with `None` to mark the segment
     /// unusable for subsequent `memory.init` on this instance, without
     /// affecting the shared module bytes or any other instance.
-    passive_data: RefCell<HashMap<DataIndex, Option<Arc<[u8]>>>>,
+    passive_data: RefCell<HashMap<DataIndex, Option<bytes::Bytes>>>,
 
     /// Mapping of function indices to their func ref backing data. `VMFuncRef`s
     /// will point to elements here for functions defined by this instance.
@@ -1133,13 +1132,12 @@ impl VMInstance {
                 .map(|m: &InternalStoreHandle<VMTag>| VMSharedTagIndex::new(m.index() as u32))
                 .collect::<PrimaryMap<TagIndex, VMSharedTagIndex>>()
                 .into_boxed_slice();
-            // Share the module's passive data bytes via `Arc` (refcount bump)
-            // rather than deep-copying them into every instance.
+            // Each instance can drop its own handle to a shared segment.
             let passive_data = RefCell::new(
                 module
                     .passive_data
                     .iter()
-                    .map(|(&idx, bytes)| (idx, Some(Arc::clone(bytes))))
+                    .map(|(&idx, bytes)| (idx, Some(bytes.clone())))
                     .collect::<HashMap<_, _>>(),
             );
 
@@ -1278,7 +1276,7 @@ impl VMInstance {
         &mut self,
         config: &VMConfig,
         trap_handler: Option<*const TrapHandlerFn<'static>>,
-        data_initializers: &[DataInitializer<'_>],
+        data_initializers: &DataInitializers,
     ) -> Result<(), Trap> {
         let instance = self.instance_mut();
 
@@ -1465,27 +1463,6 @@ impl VMInstance {
     }
 }
 
-#[allow(clippy::mut_from_ref)]
-#[allow(dead_code)]
-/// Return a byte-slice view of a memory's data.
-unsafe fn get_memory_slice<'instance>(
-    init: &DataInitializer<'_>,
-    instance: &'instance Instance,
-) -> &'instance mut [u8] {
-    unsafe {
-        let memory = if let Some(local_memory_index) = instance
-            .module
-            .local_memory_index(init.location.memory_index)
-        {
-            instance.memory(local_memory_index)
-        } else {
-            let import = instance.imported_memory(init.location.memory_index);
-            VMMemoryDefinition::load(import.definition)
-        };
-        slice::from_raw_parts_mut(memory.base, memory.current_length)
-    }
-}
-
 fn get_global(index: GlobalIndex, instance: &Instance) -> RawValue {
     unsafe {
         if let Some(local_global_index) = instance.module.local_global_index(index) {
@@ -1501,15 +1478,22 @@ enum EvaluatedInitExpr {
     I64(i64),
 }
 
+#[inline]
 fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
-    if expr
-        .ops()
+    match expr {
+        InitExpr::I32Const(value) => EvaluatedInitExpr::I32(*value),
+        InitExpr::Ops(ops) => eval_init_ops(ops, instance),
+    }
+}
+
+fn eval_init_ops(ops: &[InitExprOp], instance: &Instance) -> EvaluatedInitExpr {
+    if ops
         .first()
         .expect("missing expression")
         .is_32bit_expression()
     {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I32Const(value) => stack.push(value),
                 InitExprOp::GlobalGetI32(global) => stack.push(get_global(global, instance).i32()),
@@ -1540,8 +1524,8 @@ fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
                 .expect("invalid init expr stack shape"),
         )
     } else {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I64Const(value) => stack.push(value),
                 InitExprOp::GlobalGetI64(global) => stack.push(get_global(global, instance).i64()),
@@ -1649,16 +1633,14 @@ fn initialize_passive_elements(instance: &Instance) {
     ));
 }
 
-/// Initialize the table memory from the provided initializers.
+/// Apply active segments in module order, borrowing their data until copied.
 fn initialize_memories(
     instance: &mut Instance,
-    data_initializers: &[DataInitializer<'_>],
+    data_initializers: &DataInitializers,
 ) -> Result<(), Trap> {
-    for init in data_initializers {
-        let memory = instance.get_vmmemory(init.location.memory_index);
-
-        let EvaluatedInitExpr::I32(start) = eval_init_expr(&init.location.offset_expr, instance)
-        else {
+    for (segment, data) in data_initializers.iter() {
+        let memory = instance.get_vmmemory(segment.memory_index);
+        let EvaluatedInitExpr::I32(start) = eval_init_expr(&segment.offset, instance) else {
             panic!("unexpected expression type, expected i32");
         };
         if start < 0 {
@@ -1668,12 +1650,12 @@ fn initialize_memories(
         unsafe {
             let current_length = VMMemoryDefinition::load_current_length(memory.vmmemory());
             if start
-                .checked_add(init.data.len())
+                .checked_add(data.len())
                 .is_none_or(|end| end > current_length)
             {
                 return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
             }
-            memory.initialize_with_data(start, init.data)?;
+            memory.initialize_with_data(start, data)?;
         }
     }
 

@@ -1,6 +1,7 @@
 //! Serialization of compilation metadata embedded in native artifacts.
 
 use crate::types::module::{ArchivedCompileModuleInfo, CompileModuleInfo};
+use bytes::Bytes;
 use std::sync::Arc;
 use wasmer_types::{DeserializeError, SerializeError};
 
@@ -25,8 +26,18 @@ impl CompileModuleInfo {
 
     /// Deserialize compilation metadata, validating the archive first.
     pub fn deserialize(metadata_slice: &[u8]) -> Result<Self, DeserializeError> {
-        let archived = Self::archive_from_slice_checked(metadata_slice)?;
-        Self::deserialize_from_archive(archived)
+        // Keep an aligned copy alive for shared byte slices.
+        let mut bytes = rkyv::util::AlignedVec::<16>::with_capacity(metadata_slice.len());
+        bytes.extend_from_slice(metadata_slice);
+        Self::deserialize_mapped(Bytes::from_owner(bytes))
+    }
+
+    /// Validate the metadata before sharing any of its payloads with the module.
+    pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
+        let archive = Self::archive_from_slice_checked(&bytes)?;
+        rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(archive, &mut &bytes)
+            .map(Self::with_segment_count)
+            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
     }
 
     /// Access archived compilation metadata without validation.
@@ -51,10 +62,165 @@ impl CompileModuleInfo {
     pub fn deserialize_from_archive(
         archived: &ArchivedCompileModuleInfo,
     ) -> Result<Self, DeserializeError> {
-        let mut info: Self = rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
+        let info: Self = rkyv::deserialize::<_, rkyv::rancor::Error>(archived)
             .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
+        Ok(info.with_segment_count())
+    }
+
+    fn with_segment_count(mut self) -> Self {
         // The archive holds the segments themselves, not their number.
-        Arc::make_mut(&mut info.module).num_active_data_segments = info.data_initializers.len();
-        Ok(info)
+        Arc::make_mut(&mut self.module).num_active_data_segments = self.data_initializers.len();
+        self
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::types::initializers::DataInitializers;
+    use wasmer_types::{
+        DataIndex, DataInitializer, FunctionIndex, InitExpr, InitExprOp, MemoryIndex, ModuleInfo,
+        entity::EntityRef,
+    };
+
+    #[test]
+    fn mapped_payloads_share_the_validated_archive() {
+        let mut module = ModuleInfo::default();
+        let custom = module
+            .custom_sections_data
+            .push(Bytes::from_static(b"custom"));
+        let named = FunctionIndex::new(1);
+        module.function_names[named] = "long_function_name_λ".into();
+        let passive = DataIndex::new(1);
+        module
+            .passive_data
+            .insert(passive, Bytes::from_static(b"passive"));
+        module.num_active_data_segments = 1;
+        let memory_index = MemoryIndex::from_u32(0x0102_0304);
+        let original = CompileModuleInfo {
+            module: Arc::new(module),
+            features: Default::default(),
+            memory_styles: Default::default(),
+            table_styles: Default::default(),
+            function_max_stack_usage: Default::default(),
+            data_initializers: DataInitializers::new(
+                Box::new([DataInitializer {
+                    memory_index,
+                    offset: InitExpr::I32Const(0),
+                    length: 6,
+                }]),
+                Bytes::from_static(b"active"),
+            )
+            .unwrap(),
+            cpu_features: 0,
+            host_interrupts: false,
+        };
+
+        let bytes = Bytes::from(original.serialize().unwrap());
+        let mapped = CompileModuleInfo::deserialize_mapped(bytes.clone()).unwrap();
+        let range = bytes.as_ptr_range();
+        let owned = CompileModuleInfo::deserialize(&bytes).unwrap();
+        assert!(!range.contains(&owned.module.custom_sections_data[custom].as_ptr()));
+        assert!(!range.contains(&owned.module.passive_data[&passive].as_ptr()));
+        assert!(!range.contains(&owned.data_initializers.iter().next().unwrap().1.as_ptr()));
+        assert_eq!(owned, original);
+        let archive = CompileModuleInfo::archive_from_slice_checked(&bytes).unwrap();
+        assert_eq!(
+            CompileModuleInfo::deserialize_from_archive(archive).unwrap(),
+            original
+        );
+
+        assert_eq!(
+            mapped.module.function_name(named),
+            Some("long_function_name_λ")
+        );
+        assert_eq!(mapped.module.function_name(FunctionIndex::new(0)), None);
+        assert_eq!(mapped.module.function_name(FunctionIndex::new(2)), None);
+        assert_eq!(mapped.module.num_active_data_segments, 1);
+        let segments = mapped.data_initializers.clone();
+        let (segment, payload) = segments.iter().next().unwrap();
+        assert_eq!(segment.memory_index, memory_index);
+        assert!(range.contains(&payload.as_ptr()));
+        assert_eq!(
+            mapped.data_initializers.iter().next().unwrap().1.as_ptr(),
+            payload.as_ptr()
+        );
+        let custom_bytes = mapped.module.custom_sections_data[custom].clone();
+        let passive_bytes = mapped.module.passive_data[&passive].clone();
+        assert!(range.contains(&custom_bytes.as_ptr()));
+        assert!(range.contains(&passive_bytes.as_ptr()));
+        drop(bytes);
+        assert_eq!(
+            mapped.module.get_function_name(named),
+            "long_function_name_λ"
+        );
+        assert_eq!(mapped, original);
+        assert_eq!(
+            CompileModuleInfo::deserialize(&mapped.serialize().unwrap()).unwrap(),
+            original
+        );
+        drop(mapped);
+        assert_eq!(custom_bytes.as_ref(), b"custom");
+        assert_eq!(passive_bytes.as_ref(), b"passive");
+        assert_eq!(segments.iter().next().unwrap().1, b"active");
+        assert_eq!(owned.data_initializers, segments);
+    }
+
+    #[test]
+    fn data_offsets_round_trip() {
+        use rkyv::rancor::Error;
+        use wasmer_types::GlobalIndex;
+        let offset = InitExpr::new([
+            InitExprOp::GlobalGetI32(GlobalIndex::from_u32(3)),
+            InitExprOp::I32Const(7),
+            InitExprOp::I32Add,
+        ]);
+        let descriptors = [5, 0, 4].map(|length| DataInitializer {
+            memory_index: MemoryIndex::from_u32(2),
+            offset: offset.clone(),
+            length,
+        });
+        let owned =
+            DataInitializers::new(Box::new(descriptors), Bytes::from_static(b"firstlast")).unwrap();
+        let original = rkyv::to_bytes::<Error>(&owned).unwrap();
+        let decoded = rkyv::from_bytes::<DataInitializers, Error>(&original).unwrap();
+        drop(original);
+        assert_eq!(decoded, owned);
+        assert_eq!(
+            decoded.iter().map(|(_, data)| data).collect::<Vec<_>>(),
+            [b"first".as_slice(), b"", b"last"]
+        );
+        assert_eq!(decoded.iter().nth(2).unwrap().1, b"last");
+
+        let empty = DataInitializers::default();
+        let encoded = rkyv::to_bytes::<Error>(&empty).unwrap();
+        assert!(
+            rkyv::from_bytes::<DataInitializers, Error>(&encoded)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn passive_slices_with_the_same_start_keep_their_lengths() {
+        let mut module = ModuleInfo::default();
+        let bytes = Bytes::from_static(b"prefix and suffix");
+        module
+            .passive_data
+            .insert(DataIndex::new(0), bytes.slice(..6));
+        module.passive_data.insert(DataIndex::new(1), bytes);
+        module.passive_data.insert(DataIndex::new(2), Bytes::new());
+
+        let encoded = rkyv::to_bytes::<rkyv::rancor::Error>(&module).unwrap();
+        let decoded = rkyv::from_bytes::<ModuleInfo, rkyv::rancor::Error>(&encoded).unwrap();
+        assert_eq!(decoded.passive_data, module.passive_data);
+    }
+
+    #[test]
+    fn mapped_metadata_requires_a_valid_archive() {
+        assert!(matches!(
+            CompileModuleInfo::deserialize_mapped(Bytes::from_static(b"invalid")),
+            Err(DeserializeError::CorruptedBinary(_))
+        ));
     }
 }

@@ -92,18 +92,20 @@ impl ArtifactBuild {
         module.compiler = Some(compiler.kind());
         module.hash = Some(ModuleHash::new(data));
         let cpu_features = compiler.get_cpu_features_used(target.cpu_features());
+        // Only materialize the payload when building an artifact. Translation
+        // for memory/table style selection can keep borrowing the Wasm input.
+        let (segments, payloads): (Vec<_>, Vec<_>) =
+            translation.data_initializers.into_iter().unzip();
+        let data_initializers =
+            DataInitializers::new(segments.into_boxed_slice(), payloads.concat().into())
+                .map_err(|e| CompileError::Codegen(e.to_string()))?;
         let mut compile_info = CompileModuleInfo {
             module: Arc::new(module),
             features,
             memory_styles,
             table_styles,
             function_max_stack_usage: PrimaryMap::new(),
-            data_initializers: translation
-                .data_initializers
-                .iter()
-                .map(OwnedDataInitializer::new)
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
+            data_initializers,
             cpu_features: cpu_features.as_u64(),
             host_interrupts: compiler.host_interrupts_enabled(),
         };
@@ -150,9 +152,6 @@ impl ArtifactBuild {
 }
 
 impl<'a> ArtifactCreate<'a> for ArtifactBuild {
-    type OwnedDataInitializer = &'a OwnedDataInitializer;
-    type OwnedDataInitializerIterator = core::slice::Iter<'a, OwnedDataInitializer>;
-
     fn create_module_info(&self) -> Arc<ModuleInfo> {
         self.compile_info.module.clone()
     }
@@ -169,8 +168,8 @@ impl<'a> ArtifactCreate<'a> for ArtifactBuild {
         EnumSet::from_u64(self.compile_info.cpu_features)
     }
 
-    fn data_initializers(&'a self) -> Self::OwnedDataInitializerIterator {
-        self.compile_info.data_initializers.iter()
+    fn data_initializers(&self) -> &DataInitializers {
+        &self.compile_info.data_initializers
     }
 
     fn memory_styles(&self) -> &PrimaryMap<MemoryIndex, MemoryStyle> {

@@ -159,7 +159,6 @@ symbolic-demangle = { version = "13", default-features = false, features = [
   "msvc",
 ] }
 scopeguard = "1.1.0"
-self_cell = "1.0"
 serde = { version = "1", default-features = false }
 serde-wasm-bindgen = "0.6.5"
 serde_bytes = { version = "0.11" }

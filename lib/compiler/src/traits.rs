@@ -7,7 +7,7 @@ use std::sync::Arc;
 use wasmer_types::SerializeError;
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
-    DataInitializerLike, MemoryIndex, MemoryStyle, ModuleInfo, TableIndex, TableStyle,
+    DataInitializers, MemoryIndex, MemoryStyle, ModuleInfo, TableIndex, TableStyle,
     target::CpuFeature,
 };
 
@@ -18,11 +18,6 @@ use wasmer_types::{
 /// module as well as extra information needed to run the
 /// module at runtime, such as [`ModuleInfo`] and [`Features`].
 pub trait ArtifactCreate<'a>: Send + Sync + Upcastable {
-    /// Type of `OwnedDataInitializer` returned by the `data_initializers` method
-    type OwnedDataInitializer: DataInitializerLike<'a> + 'a;
-    /// Type of iterator returned by the `data_initializers` method
-    type OwnedDataInitializerIterator: Iterator<Item = Self::OwnedDataInitializer>;
-
     /// Create a `ModuleInfo` for instantiation
     fn create_module_info(&'a self) -> Arc<ModuleInfo>;
 
@@ -41,8 +36,8 @@ pub trait ArtifactCreate<'a>: Send + Sync + Upcastable {
     /// Returns the table plans associated with this `Artifact`.
     fn table_styles(&'a self) -> &'a PrimaryMap<TableIndex, TableStyle>;
 
-    /// Returns data initializers to pass to `VMInstance::initialize`
-    fn data_initializers(&'a self) -> Self::OwnedDataInitializerIterator;
+    /// Returns active writes in module order.
+    fn data_initializers(&self) -> &DataInitializers;
 
     /// Serializes an artifact into bytes
     fn serialize(&'a self) -> Result<Vec<u8>, SerializeError>;
@@ -74,9 +69,7 @@ impl<T: Any + Send + Sync + 'static> Upcastable for T {
     }
 }
 
-impl<'a, O, I>
-    dyn ArtifactCreate<'a, OwnedDataInitializer = O, OwnedDataInitializerIterator = I> + 'static
-{
+impl<'a> dyn ArtifactCreate<'a> + 'static {
     /// Try to downcast the artifact into a given type.
     #[inline]
     pub fn downcast_ref<T: 'static>(&'a self) -> Option<&'a T> {

@@ -115,7 +115,8 @@ pub trait NativeEngineExt {
     ///
     /// # Safety
     /// See [`Artifact::deserialize_file`]. The file must not be modified while
-    /// the module or any store that instantiated it is alive.
+    /// the module, any store that instantiated it, or any clones of its mapped
+    /// metadata exist.
     unsafe fn deserialize_from_mmapped_file_unchecked(
         &self,
         file_ref: &Path,
@@ -126,7 +127,8 @@ pub trait NativeEngineExt {
     ///
     /// # Safety
     /// See [`Artifact::deserialize_file`]. The file must not be modified while
-    /// the module or any store that instantiated it is alive.
+    /// the module, any store that instantiated it, or any clones of its mapped
+    /// metadata exist.
     unsafe fn deserialize_from_mmapped_file(
         &self,
         file_ref: &Path,

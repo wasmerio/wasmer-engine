@@ -518,6 +518,9 @@ fn parse_init_expr(
     loop {
         match reader.read().map_err(transform_err)? {
             Operator::End => break,
+            Operator::I32Const { value } if operations.is_empty() && reader.is_end_then_eof() => {
+                return Ok(InitExpr::I32Const(value));
+            }
             Operator::I32Const { value } => operations.push(InitExprOp::I32Const(value)),
             Operator::I64Const { value } => operations.push(InitExprOp::I64Const(value)),
             Operator::GlobalGet { global_index } => {
@@ -545,7 +548,7 @@ fn parse_init_expr(
             }
         }
     }
-    Ok(InitExpr::new(operations.into_boxed_slice()))
+    Ok(InitExpr::Ops(operations.into_boxed_slice()))
 }
 
 /// Helper function translating wasmparser types to Wasm Type.
