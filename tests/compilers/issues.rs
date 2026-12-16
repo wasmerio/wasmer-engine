@@ -3082,6 +3082,11 @@ fn issue_41_chained_throw_ref_on_exhausted_stack(config: crate::Config) -> Resul
 /// huge `br_table` (`T` targets) must compile and instantiate.
 #[compiler_test(issues)]
 fn huge_value_stack_and_br_table(mut config: crate::Config) -> Result<()> {
+    // V8 rejects the module (exceeds its implementation limits).
+    if config.compiler == crate::Compiler::V8 {
+        return Ok(());
+    }
+
     const N: usize = 60_000;
     const T: usize = 120_000;
 
