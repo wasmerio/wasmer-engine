@@ -3077,3 +3077,34 @@ fn issue_41_chained_throw_ref_on_exhausted_stack(config: crate::Config) -> Resul
     }
     Ok(())
 }
+
+/// A function with a very deep value stack (`N` pushed constants) followed by a
+/// huge `br_table` (`T` targets) must compile and instantiate.
+#[compiler_test(issues)]
+fn huge_value_stack_and_br_table(mut config: crate::Config) -> Result<()> {
+    const N: usize = 60_000;
+    const T: usize = 120_000;
+
+    let pushes = "i32.const 0\n".repeat(N);
+    let targets = "0 ".repeat(T);
+    let wat = format!(
+        r#"
+        (module
+          (memory (export "memory") 1)
+          (func (export "allocate") (param i32) (result i32) i32.const 0)
+          (func (export "deallocate") (param i32))
+          (func (export "interface_version_8"))
+          (func $adv
+            {pushes}
+            i32.const 0
+            br_table {targets}0
+          )
+        )
+        "#
+    );
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat2wasm(wat.as_bytes())?)?;
+    Instance::new(&mut store, &module, &imports! {})?;
+    Ok(())
+}

@@ -15,7 +15,7 @@ use itertools::Itertools;
 use smallvec::{SmallVec, smallvec};
 use std::{
     cmp, iter,
-    ops::{AddAssign, Neg, SubAssign},
+    ops::{AddAssign, SubAssign},
 };
 use target_lexicon::Architecture;
 
@@ -220,6 +220,8 @@ struct ControlFrame<M: Machine> {
     pub return_types: SmallVec<[WpType; 1]>,
     /// Value stack depth at the beginning of the frame (including params and results).
     value_stack_depth: usize,
+    /// Stack offset (in bytes) to restore when branching to this frame.
+    stack_offset_after_release: usize,
 }
 
 impl<M: Machine> ControlFrame<M> {
@@ -233,12 +235,6 @@ impl<M: Machine> ControlFrame<M> {
         }
 
         depth
-    }
-
-    /// Returns the value stack depth at which resources should be deallocated.
-    /// For loops, this preserves PHI arguments by excluding them from deallocation.
-    fn value_stack_depth_for_release(&self) -> usize {
-        self.value_stack_depth - self.param_types.len()
     }
 }
 
@@ -353,7 +349,6 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         let old_adjust = self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT);
         for (loc, _) in locs.iter().rev() {
             if let Location::Memory(..) = *loc {
-                self.check_location_on_stack(loc, self.stack_offset.get())?;
                 self.stack_offset -= REG_BYTES;
             }
         }
@@ -369,19 +364,10 @@ impl<'a, M: Machine> FuncGen<'a, M> {
 
     fn release_stack_locations_keep_stack_offset(
         &mut self,
-        stack_depth: usize,
+        target_stack_offset: usize,
     ) -> Result<(), CompileError> {
-        let mut stack_offset = self.stack_offset.get();
-        let old_adjust = stack_offset.next_multiple_of(M::STACK_ALIGNMENT);
-        let locs = &self.value_stack[stack_depth..];
-
-        for (loc, _) in locs.iter().rev() {
-            if let Location::Memory(..) = *loc {
-                self.check_location_on_stack(loc, stack_offset)?;
-                stack_offset -= REG_BYTES;
-            }
-        }
-        let stack_diff = old_adjust - stack_offset.next_multiple_of(M::STACK_ALIGNMENT);
+        let old_adjust = self.stack_offset.get().next_multiple_of(M::STACK_ALIGNMENT);
+        let stack_diff = old_adjust - target_stack_offset.next_multiple_of(M::STACK_ALIGNMENT);
         // It's important to emit a stack release instruction just once as we might be releasing
         // potentially a big number of slots.
         if stack_diff > 0 {
@@ -391,28 +377,13 @@ impl<'a, M: Machine> FuncGen<'a, M> {
         Ok(())
     }
 
-    fn check_location_on_stack(
-        &self,
-        loc: &Location<M::GPR, M::SIMD>,
-        expected_stack_offset: usize,
-    ) -> Result<(), CompileError> {
-        let Location::Memory(reg, offset) = loc else {
-            codegen_error!("Expected stack memory location");
-        };
-        if reg != &self.machine.local_pointer() {
-            codegen_error!("Expected location pointer for value on stack");
-        }
-        if *offset >= 0 {
-            codegen_error!("Invalid memory offset {offset}");
-        }
-        let offset = offset.neg() as usize;
-        if offset != expected_stack_offset {
-            codegen_error!(
-                "Invalid memory offset {offset}!={}",
-                self.stack_offset.get()
-            );
-        }
-        Ok(())
+    /// Returns the stack offset after releasing all `Location::Memory` values in `locs`.
+    fn stack_offset_without(&self, locs: &[LocationWithCanonicalization<M>]) -> usize {
+        let memory_slots = locs
+            .iter()
+            .filter(|(loc, _)| matches!(loc, Location::Memory(..)))
+            .count();
+        self.stack_offset.get() - memory_slots * REG_BYTES
     }
 
     /// Allocate return slots for block operands (Block, If, Loop) and swap them with
@@ -1029,6 +1000,7 @@ impl<'a, M: Machine> FuncGen<'a, M> {
             state: ControlState::Function,
             label: self.machine.get_label(),
             value_stack_depth: return_types.len(),
+            stack_offset_after_release: self.stack_offset.get(),
             param_types: smallvec![],
             return_types,
         });
@@ -2743,6 +2715,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                         ),
                     },
                     label: label_end,
+                    stack_offset_after_release: self.stack_offset_without(
+                        &self.value_stack[self.value_stack.len() - param_types.len()..],
+                    ),
                     param_types,
                     return_types,
                     value_stack_depth: self.value_stack.len(),
@@ -2802,6 +2777,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                 let frame = ControlFrame {
                     state: ControlState::Block,
                     label: self.machine.get_label(),
+                    stack_offset_after_release: self.stack_offset_without(
+                        &self.value_stack[self.value_stack.len() - param_types.len()..],
+                    ),
                     param_types,
                     return_types,
                     value_stack_depth: self.value_stack.len(),
@@ -2827,6 +2805,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     param_types: param_types.clone(),
                     return_types: return_types.clone(),
                     value_stack_depth: self.value_stack.len(),
+                    stack_offset_after_release: self.stack_offset_without(
+                        &self.value_stack[self.value_stack.len() - params_count..],
+                    ),
                 });
 
                 // For proper PHI implementation, we must copy pre-loop params to PHI params.
@@ -3714,9 +3695,8 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )?;
                 }
                 let frame = &self.control_stack[0];
-                let frame_depth = frame.value_stack_depth_for_release();
                 let label = frame.label;
-                self.release_stack_locations_keep_stack_offset(frame_depth)?;
+                self.release_stack_locations_keep_stack_offset(frame.stack_offset_after_release)?;
                 self.machine.jmp_unconditional(label)?;
                 self.unreachable_depth = 1;
             }
@@ -3736,11 +3716,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )?;
                 }
                 let stack_len = self.control_stack.len();
-                let frame = &mut self.control_stack[stack_len - 1 - (relative_depth as usize)];
-                let frame_depth = frame.value_stack_depth_for_release();
+                let frame = &self.control_stack[stack_len - 1 - (relative_depth as usize)];
                 let label = frame.label;
-
-                self.release_stack_locations_keep_stack_offset(frame_depth)?;
+                self.release_stack_locations_keep_stack_offset(frame.stack_offset_after_release)?;
                 self.machine.jmp_unconditional(label)?;
                 self.unreachable_depth = 1;
             }
@@ -3770,10 +3748,9 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     )?;
                 }
                 let stack_len = self.control_stack.len();
-                let frame = &mut self.control_stack[stack_len - 1 - (relative_depth as usize)];
-                let stack_depth = frame.value_stack_depth_for_release();
+                let frame = &self.control_stack[stack_len - 1 - (relative_depth as usize)];
                 let label = frame.label;
-                self.release_stack_locations_keep_stack_offset(stack_depth)?;
+                self.release_stack_locations_keep_stack_offset(frame.stack_offset_after_release)?;
                 self.machine.jmp_unconditional(label)?;
 
                 self.machine.emit_label(after)?;
@@ -3818,9 +3795,10 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                     let frame =
                         &self.control_stack[self.control_stack.len() - 1 - (*target as usize)];
-                    let stack_depth = frame.value_stack_depth_for_release();
                     let label = frame.label;
-                    self.release_stack_locations_keep_stack_offset(stack_depth)?;
+                    self.release_stack_locations_keep_stack_offset(
+                        frame.stack_offset_after_release,
+                    )?;
                     self.machine.jmp_unconditional(label)?;
                     self.ensure_output_size_within_limit()?;
                 }
@@ -3843,9 +3821,10 @@ impl<'a, M: Machine> FuncGen<'a, M> {
                     }
                     let frame = &self.control_stack
                         [self.control_stack.len() - 1 - (default_target as usize)];
-                    let stack_depth = frame.value_stack_depth_for_release();
                     let label = frame.label;
-                    self.release_stack_locations_keep_stack_offset(stack_depth)?;
+                    self.release_stack_locations_keep_stack_offset(
+                        frame.stack_offset_after_release,
+                    )?;
                     self.machine.jmp_unconditional(label)?;
                 }
 
