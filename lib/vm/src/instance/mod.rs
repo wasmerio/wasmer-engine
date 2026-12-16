@@ -37,10 +37,10 @@ use std::ptr::{self, NonNull};
 use std::sync::Arc;
 use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::ReservedValue};
 use wasmer_types::{
-    DataIndex, DataInitializers, DataOffset, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex,
-    GlobalInit, InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex,
-    LocalTableIndex, MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex,
-    TableIndex, TagIndex, VMOffset, VMOffsets,
+    DataIndex, DataInitializers, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
+    InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
+    MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex,
+    VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -1478,15 +1478,22 @@ enum EvaluatedInitExpr {
     I64(i64),
 }
 
+#[inline]
 fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
-    if expr
-        .ops()
+    match expr {
+        InitExpr::I32Const(value) => EvaluatedInitExpr::I32(*value),
+        InitExpr::Ops(ops) => eval_init_ops(ops, instance),
+    }
+}
+
+fn eval_init_ops(ops: &[InitExprOp], instance: &Instance) -> EvaluatedInitExpr {
+    if ops
         .first()
         .expect("missing expression")
         .is_32bit_expression()
     {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I32Const(value) => stack.push(value),
                 InitExprOp::GlobalGetI32(global) => stack.push(get_global(global, instance).i32()),
@@ -1517,8 +1524,8 @@ fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
                 .expect("invalid init expr stack shape"),
         )
     } else {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I64Const(value) => stack.push(value),
                 InitExprOp::GlobalGetI64(global) => stack.push(get_global(global, instance).i64()),
@@ -1633,14 +1640,8 @@ fn initialize_memories(
 ) -> Result<(), Trap> {
     for (segment, data) in data_initializers.iter() {
         let memory = instance.get_vmmemory(segment.memory_index);
-        let start = match &segment.offset {
-            DataOffset::Constant(value) => *value,
-            DataOffset::Expression(expr) => {
-                let EvaluatedInitExpr::I32(value) = eval_init_expr(expr, instance) else {
-                    panic!("unexpected expression type, expected i32");
-                };
-                value
-            }
+        let EvaluatedInitExpr::I32(start) = eval_init_expr(&segment.offset, instance) else {
+            panic!("unexpected expression type, expected i32");
         };
         if start < 0 {
             return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));

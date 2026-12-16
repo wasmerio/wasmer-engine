@@ -57,7 +57,7 @@ impl GlobalFrameInfo {
         let module = self.module_info(pc)?;
         let func = module.function_info(pc)?;
         let func_index = module.module.func_index(func.local_index);
-        let wasm_name = module.module.function_names.get(func_index);
+        let wasm_name = module.module.function_name(func_index);
 
         // Resolve DWARF line info using offsets into the original ELF image.
         let get_line = |context: &addr2line::Context<crate::engine::mapped_binary::DwarfReader>,

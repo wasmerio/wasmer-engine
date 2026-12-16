@@ -469,3 +469,50 @@ fn active_segments_use_each_instances_globals_in_order() -> Result<(), Box<dyn s
     }
     Ok(())
 }
+
+#[test]
+fn table_offsets_survive_serialization() -> Result<(), Box<dyn std::error::Error>> {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
+    let engine = sys_engine();
+    let original = Module::new(
+        &engine,
+        r#"(module
+            (import "env" "base" (global $base i32))
+            (type $t (func (result i32)))
+            (table 2 funcref)
+            (func $a (result i32) i32.const 7)
+            (func $b (result i32) i32.const 9)
+            (elem (i32.const 0) $a)
+            (elem (i32.add (global.get $base) (i32.const 1)) $b)
+            (func (export "call") (result i32) i32.const 0 call_indirect (type $t)))"#,
+    )?;
+    // SAFETY: the artifact was just produced by this engine.
+    let module = unsafe { Module::deserialize(&engine, original.serialize()?) }?;
+    assert_eq!(
+        module.info().table_initializers[0].offset_expr,
+        wasmer_types::InitExpr::I32Const(0)
+    );
+    for base in [-1, 0, 1] {
+        let mut store = Store::new(engine.clone());
+        let global = Global::new(&mut store, Value::I32(base))?;
+        let result = Instance::new(
+            &mut store,
+            &module,
+            &imports! { "env" => { "base" => global } },
+        );
+        if base == 1 {
+            let Err(InstantiationError::Start(error)) = result else {
+                panic!("expected a table bounds trap");
+            };
+            assert_eq!(error.to_trap(), Some(TrapCode::TableAccessOutOfBounds));
+            continue;
+        }
+        let instance = result?;
+        let call = instance
+            .exports
+            .get_typed_function::<(), i32>(&store, "call")?;
+        // A base of -1 puts the second initializer at zero, overwriting the first.
+        assert_eq!(call.call(&mut store)?, if base == -1 { 9 } else { 7 });
+    }
+    Ok(())
+}

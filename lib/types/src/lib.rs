@@ -20,7 +20,6 @@
 pub mod error;
 mod exception;
 mod features;
-mod function_names;
 mod indexes;
 mod initializers;
 mod libcalls;
@@ -48,13 +47,12 @@ pub use error::{
 /// The entity module, with common helpers for Rust structures
 pub mod entity;
 pub use crate::features::{Features, WasmFeature};
-pub use crate::function_names::FunctionNames;
 pub use crate::indexes::{
     CustomSectionIndex, DataIndex, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, ImportIndex,
     LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
     MemoryIndex, SignatureHash, SignatureIndex, TableIndex, Tag, TagIndex,
 };
-pub use crate::initializers::{DataInitializer, DataInitializers, DataOffset, TableInitializer};
+pub use crate::initializers::{DataInitializer, DataInitializers, TableInitializer};
 pub use crate::memory::{Memory32, Memory64, MemorySize};
 #[doc(hidden)]
 pub use crate::metadata::{MappedDeserializer, PayloadSource};

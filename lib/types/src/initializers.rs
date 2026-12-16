@@ -27,18 +27,6 @@ pub struct TableInitializer {
     pub elements: Box<[FunctionIndex]>,
 }
 
-/// Most active segments have a single i32.const. Keep it in the descriptor.
-#[derive(Clone, Debug, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[rkyv(derive(Debug, PartialEq, Eq))]
-pub enum DataOffset {
-    /// A signed i32.const, checked against the target memory at instantiation.
-    Constant(i32),
-    /// An expression evaluated for each instance, possibly using imported globals.
-    Expression(InitExpr),
-}
-
 /// One active write, in module order. Its bytes follow the previous write's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
@@ -48,7 +36,7 @@ pub struct DataInitializer {
     /// Target linear memory.
     pub memory_index: MemoryIndex,
     /// Destination within that memory.
-    pub offset: DataOffset,
+    pub offset: InitExpr,
     /// Number of bytes consumed from the shared payload.
     pub length: u32,
 }
@@ -149,7 +137,7 @@ mod tests {
             let invalid = DataInitializers {
                 segments: Box::new([DataInitializer {
                     memory_index: MemoryIndex::from_u32(0),
-                    offset: DataOffset::Constant(0),
+                    offset: InitExpr::I32Const(0),
                     length,
                 }]),
                 data: Bytes::from_static(b"x"),

@@ -200,7 +200,6 @@ wat = "1.264.0"
 which = "8.0.0"
 windows-sys = { version = "0.101.0", default-features = false }
 xz = "0.1.0"
-yoke = "0.8.4"
 libwild = { version = "0.11.0", default-features = false, features = ["macho"] }
 
 [build-dependencies]

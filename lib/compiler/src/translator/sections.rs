@@ -19,11 +19,11 @@ use std::boxed::Box;
 use std::collections::HashMap;
 use std::vec::Vec;
 use wasmer_types::entity::packed_option::ReservedValue;
-use wasmer_types::entity::{EntityRef, PrimaryMap};
+use wasmer_types::entity::{EntityRef, SecondaryMap};
 use wasmer_types::{
-    DataIndex, DataInitializer, DataOffset, ElemIndex, FunctionIndex, FunctionType, GlobalIndex,
-    GlobalInit, GlobalType, InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages,
-    SignatureIndex, TableIndex, TableType, TagIndex, Type, V128,
+    DataIndex, DataInitializer, ElemIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalInit,
+    GlobalType, InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureIndex,
+    TableIndex, TableType, TagIndex, Type, V128,
 };
 use wasmer_types::{WasmError, WasmResult};
 use wasmparser::{
@@ -278,7 +278,7 @@ pub fn parse_tag_section(
     Ok(())
 }
 
-fn parse_serialized_init_expr(
+fn parse_init_expr(
     expr: &wasmparser::ConstExpr<'_>,
     section_name: &str,
     module: &ModuleInfo,
@@ -289,6 +289,9 @@ fn parse_serialized_init_expr(
         let op = reader.read().map_err(from_binaryreadererror_wasmerror)?;
         match op {
             Operator::End => break,
+            Operator::I32Const { value } if ops.is_empty() && reader.is_end_then_eof() => {
+                return Ok(InitExpr::I32Const(value));
+            }
             Operator::I32Const { value } => ops.push(InitExprOp::I32Const(value)),
             Operator::I64Const { value } => ops.push(InitExprOp::I64Const(value)),
             Operator::GlobalGet { global_index } => {
@@ -325,7 +328,7 @@ fn parse_serialized_init_expr(
         return Err(wasm_unsupported!("empty init expr in {section_name}"));
     }
 
-    Ok(InitExpr::new(ops.into_boxed_slice()))
+    Ok(InitExpr::Ops(ops.into_boxed_slice()))
 }
 
 fn parse_global_initializer(
@@ -363,7 +366,7 @@ fn parse_global_initializer(
         };
     }
 
-    let expr = parse_serialized_init_expr(init_expr, "global section", module)?;
+    let expr = parse_init_expr(init_expr, "global section", module)?;
     Ok(GlobalInit::Expr(expr))
 }
 
@@ -503,7 +506,7 @@ pub fn parse_element_section(
                 let segments = read_elems(&items)?;
                 let table_index = TableIndex::from_u32(table_index.unwrap_or(0));
                 let offset_expr =
-                    parse_serialized_init_expr(&offset_expr, "element section", &environ.module)?;
+                    parse_init_expr(&offset_expr, "element section", &environ.module)?;
                 environ.declare_table_initializers(table_index, offset_expr, segments)?
             }
             ElementKind::Passive => {
@@ -515,24 +518,6 @@ pub fn parse_element_section(
         }
     }
     Ok(())
-}
-
-// Avoid building a boxed operator list for the common i32.const ... end form.
-fn parse_data_offset(
-    expr: &wasmparser::ConstExpr<'_>,
-    module: &ModuleInfo,
-) -> WasmResult<DataOffset> {
-    let mut reader = expr.get_operators_reader();
-    if let Operator::I32Const { value } = reader.read().map_err(from_binaryreadererror_wasmerror)?
-        && matches!(
-            reader.read().map_err(from_binaryreadererror_wasmerror)?,
-            Operator::End
-        )
-        && reader.eof()
-    {
-        return Ok(DataOffset::Constant(value));
-    }
-    parse_serialized_init_expr(expr, "data section", module).map(DataOffset::Expression)
 }
 
 /// Parses the Data section of the wasm module.
@@ -558,7 +543,7 @@ pub fn parse_data_section<'data>(
                 environ.data_initializers.push((
                     DataInitializer {
                         memory_index: MemoryIndex::from_u32(memory_index),
-                        offset: parse_data_offset(&offset_expr, &environ.module)?,
+                        offset: parse_init_expr(&offset_expr, "data section", &environ.module)?,
                         length: u32::try_from(data.len())
                             .map_err(|_| wasm_unsupported!("active segment exceeds u32"))?,
                     },
@@ -581,7 +566,7 @@ pub fn parse_name_section<'data>(
     names: NameSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    let mut functions = PrimaryMap::new();
+    let mut functions = SecondaryMap::new();
     let mut suffixes = HashMap::<Cow<'_, str>, usize>::new();
 
     for subsection in names.into_iter().flatten() {
@@ -589,12 +574,10 @@ pub fn parse_name_section<'data>(
             wasmparser::Name::Module { name, .. } => environ.declare_module_name(name)?,
             wasmparser::Name::Function(entries) => {
                 for naming in entries.into_iter().flatten() {
-                    // A custom section can refer to a nonexistent function.
-                    if naming.index as usize >= environ.module.functions.len() {
+                    if naming.name.is_empty()
+                        || naming.index as usize >= environ.module.functions.len()
+                    {
                         continue;
-                    }
-                    if functions.is_empty() {
-                        functions = environ.module.functions.values().map(|_| None).collect();
                     }
                     // Borrow unique names from the section while assigning duplicate suffixes.
                     let name = match suffixes.get_mut(naming.name) {
@@ -609,15 +592,14 @@ pub fn parse_name_section<'data>(
                             naming.name.to_owned()
                         }
                     };
-                    functions[FunctionIndex::from_u32(naming.index)] = Some(name);
+                    functions[FunctionIndex::from_u32(naming.index)] = name;
                 }
             }
             _ => {}
         }
     }
 
-    environ.module.function_names = wasmer_types::FunctionNames::from_map(functions)
-        .map_err(|e| WasmError::Generic(e.to_string()))?;
+    environ.module.function_names = functions;
     Ok(())
 }
 
@@ -626,23 +608,23 @@ mod tests {
     use super::*;
 
     #[test]
-    fn data_offset_requires_a_single_i32_constant() {
+    fn only_single_i32_constants_are_inline() {
         let parse = |bytes: &[u8]| {
             let expr = wasmparser::ConstExpr::new(wasmparser::BinaryReader::new(bytes, 0));
-            parse_data_offset(&expr, &ModuleInfo::default()).unwrap()
+            parse_init_expr(&expr, "data section", &ModuleInfo::default()).unwrap()
         };
-        assert_eq!(parse(b"\x41\x7f\x0b"), DataOffset::Constant(-1));
+        assert_eq!(parse(b"\x41\x7f\x0b"), InitExpr::I32Const(-1));
         assert_eq!(
             parse(b"\x41\x01\x41\x02\x6a\x0b"),
-            DataOffset::Expression(InitExpr::new([
+            InitExpr::new([
                 InitExprOp::I32Const(1),
                 InitExprOp::I32Const(2),
                 InitExprOp::I32Add,
-            ]))
+            ])
         );
         assert_eq!(
             parse(b"\x42\x01\x0b"),
-            DataOffset::Expression(InitExpr::new([InitExprOp::I64Const(1)]))
+            InitExpr::new([InitExprOp::I64Const(1)])
         );
     }
 }

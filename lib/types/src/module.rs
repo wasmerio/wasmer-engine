@@ -4,14 +4,14 @@
 //! Data structure for representing WebAssembly modules in a
 //! `wasmer_engine::Module`.
 
-use crate::entity::{EntityRef, PrimaryMap};
+use crate::entity::{EntityRef, PrimaryMap, SecondaryMap};
 use crate::indexes::SignatureHash;
 use crate::{
     CustomSectionIndex, DataIndex, ElemIndex, ExportIndex, ExportType, ExternType, FunctionIndex,
-    FunctionNames, FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType,
-    LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
-    MemoryIndex, MemoryType, ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType,
-    TagIndex, TagType, WasmError, WasmResult,
+    FunctionType, GlobalIndex, GlobalInit, GlobalType, ImportIndex, ImportType, LocalFunctionIndex,
+    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex, MemoryIndex, MemoryType,
+    ModuleHash, SignatureIndex, TableIndex, TableInitializer, TableType, TagIndex, TagType,
+    WasmError, WasmResult,
 };
 
 use bytes::Bytes;
@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 ///
 /// It is stored in every native artifact, and an artifact with another
 /// version, or none, fails to load.
-pub const ARTIFACT_VERSION: u32 = 36;
+pub const ARTIFACT_VERSION: u32 = 39;
 
 #[derive(Debug, Clone, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
@@ -236,8 +236,8 @@ pub struct ModuleInfo {
     /// when one of them is outside what [`GlobalInit`] expresses.
     pub global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
 
-    /// WebAssembly function names.
-    pub function_names: FunctionNames,
+    /// Function names by Wasm index. Unnamed functions default to an empty string.
+    pub function_names: SecondaryMap<FunctionIndex, String>,
 
     /// WebAssembly function signatures.
     pub signatures: PrimaryMap<SignatureIndex, FunctionType>,
@@ -350,7 +350,7 @@ pub struct ArchivableModuleInfo {
     #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
     passive_data: BTreeMap<DataIndex, Bytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
-    pub(crate) function_names: FunctionNames,
+    function_names: SecondaryMap<FunctionIndex, String>,
     signatures: PrimaryMap<SignatureIndex, FunctionType>,
     signature_hashes: PrimaryMap<SignatureIndex, SignatureHash>,
     m0_pass_param_enabled: bool,
@@ -781,9 +781,15 @@ impl ModuleInfo {
             .map(move |sig_index| self.signatures[*sig_index].clone())
     }
 
+    /// Borrow a nonempty name, if the function has one.
+    pub fn function_name(&self, index: FunctionIndex) -> Option<&str> {
+        let name = self.function_names.get(index)?;
+        (!name.is_empty()).then_some(name.as_str())
+    }
+
     /// Get the name of a function by its index.
     pub fn get_function_name(&self, func_index: FunctionIndex) -> String {
-        self.function_names.get(func_index).map_or_else(
+        self.function_name(func_index).map_or_else(
             || format!("function_{}", func_index.as_u32()),
             str::to_owned,
         )

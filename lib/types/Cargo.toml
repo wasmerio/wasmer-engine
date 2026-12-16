@@ -14,7 +14,6 @@ version.workspace = true
 
 [dependencies]
 bytes.workspace = true
-yoke.workspace = true
 serde = { workspace = true, features = ["derive", "rc"], optional = true }
 serde_bytes = { workspace = true, optional = true }
 thiserror.workspace = true

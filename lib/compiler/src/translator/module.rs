@@ -19,8 +19,7 @@ use itertools::Itertools;
 use rayon::iter::{IntoParallelRefIterator, ParallelIterator};
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
-    ExportIndex, InitExpr, InitExprOp, LocalFunctionIndex, ModuleInfo, TableIndex, WasmError,
-    WasmResult,
+    ExportIndex, InitExpr, LocalFunctionIndex, ModuleInfo, TableIndex, WasmError, WasmResult,
 };
 use wasmparser::{BinaryReader, NameSectionReader, Parser, Payload};
 
@@ -100,7 +99,7 @@ pub(crate) fn analyze_readonly_funcref_table(
     };
 
     // We're expecting all table elements are initialized except the first one (null pointer).
-    if table_initializer.offset_expr != InitExpr::new([InitExprOp::I32Const(1)])
+    if table_initializer.offset_expr != InitExpr::I32Const(1)
         || table_initializer.elements.len() as u32 != table.minimum().saturating_sub(1)
     {
         return Ok(None);
@@ -253,17 +252,27 @@ mod tests {
     #[test]
     fn early_names_respect_function_indices() {
         // Four functions. Name the first and third "dup", the fourth "",
-        // and add a malformed entry at index u32::MAX - 1.
+        // repeat the empty entry, and append invalid indices u32::MAX - 1 and u32::MAX.
         let wasm = b"\0asm\x01\0\0\0\
-            \x00\x1b\x04name\x01\x14\x04\x00\x03dup\x02\x03dup\x03\x00\xfe\xff\xff\xff\x0f\x01x\
+            \x00\x24\x04name\x01\x1d\x06\x00\x03dup\x02\x03dup\x03\x00\x03\x00\xfe\xff\xff\xff\x0f\x01x\xff\xff\xff\xff\x0f\x01y\
             \x01\x04\x01\x60\x00\x00\x03\x05\x04\x00\x00\x00\x00\
             \x0a\x0d\x04\x02\x00\x0b\x02\x00\x0b\x02\x00\x0b\x02\x00\x0b";
         let module = ModuleEnvironment::new().translate(wasm).unwrap().module;
-        let names = &module.function_names;
-        assert_eq!(names.len(), 3);
-        assert_eq!(names.get(FunctionIndex::from_u32(0)), Some("dup"));
-        assert_eq!(names.get(FunctionIndex::from_u32(1)), None);
-        assert_eq!(names.get(FunctionIndex::from_u32(2)), Some("dup.0"));
-        assert_eq!(names.get(FunctionIndex::from_u32(3)), Some(""));
+        assert_eq!(module.function_names.get(FunctionIndex::from_u32(3)), None);
+        assert_eq!(module.function_names[FunctionIndex::from_u32(3)], "");
+        assert_eq!(
+            module.function_name(FunctionIndex::from_u32(0)),
+            Some("dup")
+        );
+        assert_eq!(module.function_name(FunctionIndex::from_u32(1)), None);
+        assert_eq!(
+            module.function_name(FunctionIndex::from_u32(2)),
+            Some("dup.0")
+        );
+        assert_eq!(module.function_name(FunctionIndex::from_u32(3)), None);
+        assert_eq!(
+            module.get_function_name(FunctionIndex::from_u32(1)),
+            "function_1"
+        );
     }
 }

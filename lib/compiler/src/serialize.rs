@@ -26,7 +26,7 @@ impl CompileModuleInfo {
 
     /// Deserialize compilation metadata, validating the archive first.
     pub fn deserialize(metadata_slice: &[u8]) -> Result<Self, DeserializeError> {
-        // Keep an aligned copy alive for names and byte slices.
+        // Keep an aligned copy alive for shared byte slices.
         let mut bytes = rkyv::util::AlignedVec::<16>::with_capacity(metadata_slice.len());
         bytes.extend_from_slice(metadata_slice);
         Self::deserialize_mapped(Bytes::from_owner(bytes))
@@ -34,22 +34,15 @@ impl CompileModuleInfo {
 
     /// Validate the metadata before sharing any of its payloads with the module.
     pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
-        use yoke::Yoke;
-
-        // The name table and payload slices share the checked archive.
-        let archive = Yoke::<&'static ArchivedCompileModuleInfo, _>::try_attach_to_cart(
-            Arc::new(bytes),
-            |bytes| Self::archive_from_slice_checked(bytes),
-        )?;
-        let mut deserializer = wasmer_types::MappedDeserializer::new(
-            archive.map_project_cloned(|m, _| m.module.get()),
-        );
-        rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(
-            *archive.get(),
-            &mut deserializer,
+        let archive = Self::archive_from_slice_checked(&bytes)?;
+        // Release the pool's Arc before restoring the count, so Arc::make_mut
+        // does not clone the module and all its function names.
+        let info = rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(
+            archive,
+            &mut wasmer_types::MappedDeserializer::new(&bytes),
         )
-        .map(Self::with_segment_count)
-        .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
+        .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
+        Ok(info.with_segment_count())
     }
 
     /// Access archived compilation metadata without validation.
@@ -91,7 +84,7 @@ mod tests {
     use super::*;
     use crate::types::initializers::DataInitializers;
     use wasmer_types::{
-        DataIndex, DataInitializer, DataOffset, InitExpr, InitExprOp, MemoryIndex, ModuleInfo,
+        DataIndex, DataInitializer, FunctionIndex, InitExpr, InitExprOp, MemoryIndex, ModuleInfo,
         entity::EntityRef,
     };
 
@@ -101,13 +94,8 @@ mod tests {
         let custom = module
             .custom_sections_data
             .push(Bytes::from_static(b"custom"));
-        let named = wasmer_types::FunctionIndex::new(1);
-        module.function_names = wasmer_types::FunctionNames::from_map(
-            [None, Some("long_function_name".into())]
-                .into_iter()
-                .collect(),
-        )
-        .unwrap();
+        let named = FunctionIndex::new(1);
+        module.function_names[named] = "long_function_name_λ".into();
         let passive = DataIndex::new(1);
         module
             .passive_data
@@ -123,7 +111,7 @@ mod tests {
             data_initializers: DataInitializers::new(
                 Box::new([DataInitializer {
                     memory_index,
-                    offset: DataOffset::Constant(0),
+                    offset: InitExpr::I32Const(0),
                     length: 6,
                 }]),
                 Bytes::from_static(b"active"),
@@ -147,12 +135,12 @@ mod tests {
             original
         );
 
-        let name = mapped.module.function_names.get(named).unwrap();
-        assert_eq!(name, "long_function_name");
-        let names = mapped.module.function_names.clone();
-        assert_eq!(names.get(named).unwrap().as_ptr(), name.as_ptr());
-        assert!(!range.contains(&owned.module.function_names.get(named).unwrap().as_ptr()));
-        assert!(range.contains(&name.as_ptr()));
+        assert_eq!(
+            mapped.module.function_name(named),
+            Some("long_function_name_λ")
+        );
+        assert_eq!(mapped.module.function_name(FunctionIndex::new(0)), None);
+        assert_eq!(mapped.module.function_name(FunctionIndex::new(2)), None);
         assert_eq!(mapped.module.num_active_data_segments, 1);
         let segments = mapped.data_initializers.clone();
         let (segment, payload) = segments.iter().next().unwrap();
@@ -165,7 +153,10 @@ mod tests {
         assert!(range.contains(&mapped.module.custom_sections_data[custom].as_ptr()));
         assert!(range.contains(&mapped.module.passive_data[&passive].as_ptr()));
         drop(bytes);
-        assert_eq!(mapped.module.get_function_name(named), "long_function_name");
+        assert_eq!(
+            mapped.module.get_function_name(named),
+            "long_function_name_λ"
+        );
         assert_eq!(mapped, original);
         assert_eq!(
             CompileModuleInfo::deserialize(&mapped.serialize().unwrap()).unwrap(),
@@ -174,18 +165,17 @@ mod tests {
         drop(mapped);
         assert_eq!(segments.iter().next().unwrap().1, b"active");
         assert_eq!(owned.data_initializers, segments);
-        assert_eq!(names.get(named), Some("long_function_name"));
     }
 
     #[test]
     fn data_offsets_round_trip() {
         use rkyv::rancor::Error;
         use wasmer_types::GlobalIndex;
-        let offset = DataOffset::Expression(InitExpr::new([
+        let offset = InitExpr::new([
             InitExprOp::GlobalGetI32(GlobalIndex::from_u32(3)),
             InitExprOp::I32Const(7),
             InitExprOp::I32Add,
-        ]));
+        ]);
         let descriptors = [5, 0, 4].map(|length| DataInitializer {
             memory_index: MemoryIndex::from_u32(2),
             offset: offset.clone(),

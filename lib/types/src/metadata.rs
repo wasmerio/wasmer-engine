@@ -1,6 +1,5 @@
 //! Byte payloads embedded in the native artifact's compilation metadata.
 
-use crate::{FunctionNames, ModuleInfo};
 use bytes::Bytes;
 use rkyv::{
     Place,
@@ -11,26 +10,24 @@ use rkyv::{
     ser::{Allocator, Serializer, Writer, allocator::SubAllocator, sharing::Unshare},
     with::{ArchiveWith, DeserializeWith, SerializeWith},
 };
-use std::sync::Arc;
-use yoke::Yoke;
 
-/// Shares names and payloads from the validated metadata archive.
+/// Shares byte slices from the validated metadata archive.
 #[doc(hidden)]
-pub struct MappedDeserializer {
+pub struct MappedDeserializer<'a> {
     pool: Pool,
-    pub(crate) names: FunctionNames,
+    bytes: &'a Bytes,
 }
 
-impl MappedDeserializer {
-    pub fn new(module: Yoke<&'static rkyv::Archived<ModuleInfo>, Arc<Bytes>>) -> Self {
+impl<'a> MappedDeserializer<'a> {
+    pub fn new(bytes: &'a Bytes) -> Self {
         Self {
             pool: Pool::new(),
-            names: FunctionNames(module.map_project(|m, _| &m.function_names)),
+            bytes,
         }
     }
 }
 
-impl<E: Source> Pooling<E> for MappedDeserializer {
+impl<E: Source> Pooling<E> for MappedDeserializer<'_> {
     fn start_pooling(&mut self, address: usize) -> PoolingState {
         <Pool as Pooling<E>>::start_pooling(&mut self.pool, address)
     }
@@ -48,21 +45,14 @@ impl<E: Source> Pooling<E> for MappedDeserializer {
 
 #[doc(hidden)]
 pub trait PayloadSource {
-    fn mapping(&self) -> Option<&MappedDeserializer> {
-        None
-    }
-
     fn payload(&self, data: &[u8]) -> Bytes {
-        match self.mapping() {
-            Some(mapped) => mapped.names.0.backing_cart().slice_ref(data),
-            None => Bytes::copy_from_slice(data),
-        }
+        Bytes::copy_from_slice(data)
     }
 }
 
-impl<E> PayloadSource for Strategy<MappedDeserializer, E> {
-    fn mapping(&self) -> Option<&MappedDeserializer> {
-        Some(self)
+impl<E> PayloadSource for Strategy<MappedDeserializer<'_>, E> {
+    fn payload(&self, data: &[u8]) -> Bytes {
+        self.bytes.slice_ref(data)
     }
 }
 
