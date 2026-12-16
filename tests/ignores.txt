@@ -104,6 +104,7 @@ cranelift+riscv64 wasmer::simd
 
 # https://github.com/bytecodealliance/wasmtime/pull/15706
 cranelift+riscv64 issues::issue_41_chained_throw_ref_on_exhausted_stack::cranelift
+cranelift+riscv64 issues::issue_37_recursive_try_table_throw
 
 # loongarch64 support is still early, function call ABI needs some work
 llvm+loongarch64  static_function::llvm
