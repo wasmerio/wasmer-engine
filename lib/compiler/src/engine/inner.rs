@@ -279,7 +279,8 @@ impl Engine {
     /// # Safety
     /// See [`Artifact::deserialize`]. A native artifact is mapped from the
     /// file ([`Artifact::deserialize_file`]): the file must not be modified
-    /// while the artifact, or any store that instantiated it, is alive.
+    /// while the artifact, any store that instantiated it, or any clones of
+    /// its mapped metadata exist.
     #[cfg(not(target_arch = "wasm32"))]
     pub unsafe fn deserialize_from_file(
         &self,
@@ -579,7 +580,7 @@ impl EngineInner {
 
             for (func_index, code) in finished_functions.iter() {
                 let func_index = module_info.func_index(func_index);
-                if let Some(func_name) = module_info.function_names.get(&func_index) {
+                if let Some(func_name) = module_info.function_name(func_index) {
                     let sanitized_name = func_name.replace(['\n', '\r'], "_");
                     let line = format!(
                         "{:p} {:x} {sanitized_name}\n",

@@ -62,8 +62,12 @@ fn evaluate_i32_init_expr(
     expression: &InitExpr,
     globals: &HashMap<GlobalIndex, i64>,
 ) -> Option<u32> {
+    let ops = match expression {
+        InitExpr::I32Const(value) => return u32::try_from(*value).ok(),
+        InitExpr::Ops(ops) => ops,
+    };
     let mut stack = Vec::<i64>::new();
-    for operation in expression.ops() {
+    for operation in ops.iter() {
         match operation {
             InitExprOp::GlobalGetI32(index) | InitExprOp::GlobalGetI64(index) => {
                 stack.push(*globals.get(index)?);

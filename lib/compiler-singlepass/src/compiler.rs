@@ -402,7 +402,7 @@ mod tests {
             memory_styles: PrimaryMap::<MemoryIndex, MemoryStyle>::new(),
             table_styles: PrimaryMap::<TableIndex, TableStyle>::new(),
             function_max_stack_usage: PrimaryMap::new(),
-            data_initializers: Vec::new().into_boxed_slice(),
+            data_initializers: Default::default(),
             cpu_features: 0,
             host_interrupts: false,
         };

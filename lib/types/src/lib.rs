@@ -24,6 +24,7 @@ mod indexes;
 mod initializers;
 mod libcalls;
 mod memory;
+mod metadata;
 mod module;
 mod module_hash;
 mod progress;
@@ -51,11 +52,7 @@ pub use crate::indexes::{
     LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
     MemoryIndex, SignatureHash, SignatureIndex, TableIndex, Tag, TagIndex,
 };
-pub use crate::initializers::{
-    ArchivedDataInitializerLocation, ArchivedOwnedDataInitializer, DataInitializer,
-    DataInitializerLike, DataInitializerLocation, DataInitializerLocationLike,
-    OwnedDataInitializer, TableInitializer,
-};
+pub use crate::initializers::{DataInitializer, DataInitializers, TableInitializer};
 pub use crate::memory::{Memory32, Memory64, MemorySize};
 pub use crate::module::{
     ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,

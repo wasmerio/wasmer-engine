@@ -178,7 +178,7 @@ entity_impl!(TagIndex);
 )]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialOrd, PartialEq))]
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialOrd, PartialEq))]
 pub struct GlobalIndex(u32);
 entity_impl!(GlobalIndex);
 
@@ -198,7 +198,7 @@ entity_impl!(GlobalIndex);
 )]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialOrd, PartialEq))]
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialOrd, PartialEq))]
 pub struct MemoryIndex(pub(crate) u32);
 entity_impl!(MemoryIndex);
 

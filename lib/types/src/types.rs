@@ -443,29 +443,26 @@ impl fmt::Display for GlobalType {
     }
 }
 
-/// A serializable sequence of operators for init expressions in globals,
-/// element offsets and data offsets.
+/// An initializer expression for globals, element offsets and data offsets.
 #[derive(Debug, Clone, PartialEq, Eq, Hash, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialEq))]
-pub struct InitExpr {
-    /// Operators in stack-machine order, excluding the terminating `end`.
-    pub ops: Box<[InitExprOp]>,
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialEq))]
+pub enum InitExpr {
+    /// The common single i32.const offset, stored without an operator allocation.
+    I32Const(i32),
+    /// Operators in stack-machine order, excluding the terminating end.
+    Ops(Box<[InitExprOp]>),
 }
 
 impl InitExpr {
-    /// Creates a new init expression.
-    pub fn new<Ops>(ops: Ops) -> Self
-    where
-        Ops: Into<Box<[InitExprOp]>>,
-    {
-        Self { ops: ops.into() }
-    }
-
-    /// Returns the operators that form this expression.
-    pub fn ops(&self) -> &[InitExprOp] {
-        &self.ops
+    /// Creates an initializer from its operators.
+    pub fn new(ops: impl Into<Box<[InitExprOp]>>) -> Self {
+        let ops = ops.into();
+        match &*ops {
+            [InitExprOp::I32Const(value)] => Self::I32Const(*value),
+            _ => Self::Ops(ops),
+        }
     }
 }
 
@@ -473,7 +470,7 @@ impl InitExpr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialEq))]
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialEq))]
 #[repr(u8)]
 pub enum InitExprOp {
     /// A `global.get` of an `i32` global.

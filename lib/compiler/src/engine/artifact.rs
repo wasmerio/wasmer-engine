@@ -35,9 +35,8 @@ use shared_buffer::OwnedBuffer;
 use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
-    CompileError, DataInitializer, DataInitializerLike, DeserializeError, FunctionIndex,
-    LocalFunctionIndex, MemoryIndex, ModuleInfo, SerializeError, SignatureIndex, TableIndex,
-    TrapCode, TrapInformation,
+    CompileError, DeserializeError, FunctionIndex, LocalFunctionIndex, MemoryIndex, ModuleInfo,
+    SerializeError, SignatureIndex, TableIndex, TrapCode, TrapInformation,
     entity::{BoxedSlice, EntityRef, PrimaryMap},
     target::{CpuFeature, Target},
 };
@@ -226,8 +225,8 @@ impl Artifact {
     ///
     /// # Safety
     /// This function loads executable code into memory. The file must be trusted
-    /// and must not be modified while its code is mapped: as long as the
-    /// returned artifact, or any store that instantiated it, is alive.
+    /// and must stay unchanged while the artifact, any store that instantiated
+    /// it, or any clones of its file-backed metadata remain alive.
     pub unsafe fn deserialize_file(
         engine: &Engine,
         path: impl AsRef<Path>,
@@ -237,8 +236,27 @@ impl Artifact {
             let file = File::open(&path)?;
             // SAFETY: the caller guarantees the file is not modified while in use.
             let mmap = unsafe { memmap2::Mmap::map(&file)? };
-            Self::deserialize_compile_info(&mmap[..])?
+            let bytes = bytes::Bytes::from_owner(mmap);
+            let metadata = Self::compile_info_section(&bytes)?;
+            CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?
         };
+
+        // A Wasm start function can run memory.init during Instance::new. Fault
+        // in the source pages once, before taking the engine lock, without
+        // copying the segments or touching passive data in modules without start.
+        #[cfg(any(target_os = "macos", target_os = "linux"))]
+        if compile_info.module.start_function.is_some()
+            && !compile_info.module.passive_data.is_empty()
+        {
+            let page_size = region::page::size();
+            for data in compile_info.module.passive_data.values() {
+                for byte in page_samples(data, page_size) {
+                    // SAFETY: each byte is in the validated, live mapping. Volatile
+                    // keeps the read even though we do not use its value.
+                    unsafe { std::ptr::read_volatile(byte) };
+                }
+            }
+        }
 
         let artifact = ArtifactBuild {
             compilation: Vec::new(),
@@ -248,7 +266,7 @@ impl Artifact {
         Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
     }
 
-    fn deserialize_compile_info(bytes: &[u8]) -> Result<CompileModuleInfo, DeserializeError> {
+    fn compile_info_section(bytes: &[u8]) -> Result<&[u8], DeserializeError> {
         if !ArtifactBuild::is_deserializable(bytes) {
             return Err(DeserializeError::Incompatible(
                 "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
@@ -270,7 +288,7 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
-        CompileModuleInfo::deserialize(module_info)
+        Ok(module_info)
     }
 
     fn check_native_image<'a, R: ReadRef<'a>>(
@@ -332,7 +350,7 @@ impl Artifact {
         bytes: OwnedBuffer,
     ) -> Result<Self, DeserializeError> {
         let bytes = bytes.as_ref();
-        let compile_info = Self::deserialize_compile_info(bytes)?;
+        let compile_info = CompileModuleInfo::deserialize(Self::compile_info_section(bytes)?)?;
         let artifact = ArtifactBuild {
             compilation: bytes.to_vec(),
             compile_info,
@@ -438,8 +456,18 @@ impl Artifact {
         let file = File::open(path)?;
         let fd = file.as_raw_fd();
         let debug_file = file.try_clone()?;
-        let cache = ReadCache::new(BufReader::new(file));
-        let image = object::File::parse(&cache)
+
+        // Mach-O needs the full loadable segments for MAP_JIT. Borrow their
+        // bytes from the file mapping instead of buffering them in ReadCache.
+        #[cfg(target_os = "macos")]
+        // SAFETY: deserialize_file requires the artifact to remain unchanged.
+        let mapping = unsafe { memmap2::Mmap::map(&file)? };
+        #[cfg(target_os = "macos")]
+        let source = &mapping[..];
+        #[cfg(not(target_os = "macos"))]
+        let source = &ReadCache::new(BufReader::new(file));
+
+        let image = object::File::parse(source)
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
         if !matches!(
             image.format(),
@@ -500,29 +528,20 @@ impl Artifact {
                     })?;
 
                     function_offsets = Some(if is_macho {
-                        // Mach-O stores chained pointers here, not plain offsets.
-                        // Read the pointers after the mapper has applied the fixups.
-                        let invalid_range = || {
+                        let invalid_offset = || {
                             DeserializeError::CorruptedBinary(
-                                "Function offset section exceeds allocated range".to_string(),
+                                "Function offset points outside the mapped image".to_string(),
                             )
-                        };
-                        let address =
-                            usize::try_from(section.address()).map_err(|_| invalid_range())?;
-                        if address
-                            .checked_add(data.len())
-                            .is_none_or(|end| end > map_size)
-                        {
-                            return Err(invalid_range());
-                        }
-                        let data = unsafe {
-                            std::slice::from_raw_parts(base.cast::<u8>().add(address), data.len())
                         };
                         data.as_chunks::<FN_OFFSET_SIZE>()
                             .0
                             .iter()
-                            .map(|chunk| usize::from_le_bytes(*chunk).wrapping_sub(base as usize))
-                            .collect_vec()
+                            .map(|&chunk| {
+                                section_relative_address(section.address(), chunk)
+                                    .filter(|&address| address < map_size)
+                                    .ok_or_else(invalid_offset)
+                            })
+                            .collect::<Result<Vec<_>, _>>()?
                     } else {
                         data.as_chunks::<FN_OFFSET_SIZE>()
                             .0
@@ -664,10 +683,6 @@ impl std::fmt::Debug for Artifact {
 }
 
 impl<'a> ArtifactCreate<'a> for Artifact {
-    type OwnedDataInitializer = <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializer;
-    type OwnedDataInitializerIterator =
-        <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializerIterator;
-
     fn create_module_info(&self) -> Arc<ModuleInfo> {
         self.artifact.create_module_info()
     }
@@ -684,7 +699,7 @@ impl<'a> ArtifactCreate<'a> for Artifact {
         self.artifact.cpu_features()
     }
 
-    fn data_initializers(&'a self) -> Self::OwnedDataInitializerIterator {
+    fn data_initializers(&self) -> &wasmer_types::DataInitializers {
         self.artifact.data_initializers()
     }
 
@@ -945,32 +960,30 @@ impl Artifact {
         handle: &mut VMInstance,
     ) -> Result<(), InstantiationError> {
         unsafe {
-            let data_initializers = self
-                .data_initializers()
-                .map(|init| DataInitializer {
-                    location: init.location().clone(),
-                    data: init.data(),
-                })
-                .collect::<Vec<_>>();
             handle
-                .finish_instantiation(config, trap_handler, &data_initializers)
+                .finish_instantiation(config, trap_handler, self.data_initializers())
                 .map_err(InstantiationError::Start)
         }
     }
 }
 
-/// On-demand reader of per-function trap information from an ELF artifact.
+fn section_relative_address(address: u64, offset: [u8; size_of::<usize>()]) -> Option<usize> {
+    usize::try_from(address)
+        .ok()?
+        .checked_add_signed(isize::from_le_bytes(offset))
+}
+
+/// On-demand reader of per-function trap information from a native artifact.
 ///
-/// Trap lookups only happen when a trap fires, so the ELF trap sections are
+/// Trap lookups only happen when a trap fires, so the trap sections are
 /// parsed lazily instead of duplicating all trap tables in memory.
 pub(crate) struct TrapReader {
     source: DebugInfoSource,
-    image_base: usize,
 }
 
 impl TrapReader {
-    pub(crate) fn new(source: DebugInfoSource, image_base: usize) -> Self {
-        Self { source, image_base }
+    pub(crate) fn new(source: DebugInfoSource) -> Self {
+        Self { source }
     }
 
     /// Looks up the trap information for `local_index` at `rel_pos`, the offset
@@ -1005,17 +1018,12 @@ impl TrapReader {
             image.section_by_name_bytes(WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME)?;
         let trap_offsets = offsets_section.data().ok()?;
         let slot = local_index.index().checked_mul(size_of::<usize>())?;
-        let offset_bytes = trap_offsets.get(slot..slot + size_of::<usize>())?;
+        let offset_bytes = trap_offsets.get(slot..)?.first_chunk()?;
 
-        // Mach-O slots contain chained pointers on disk. Read the mapped slot after fixups.
         let trap_address = if image.format() == object::BinaryFormat::MachO {
-            let address = self
-                .image_base
-                .checked_add(offsets_section.address() as usize)?
-                .checked_add(slot)?;
-            unsafe { (address as *const usize).read_unaligned() }.checked_sub(self.image_base)?
+            section_relative_address(offsets_section.address(), *offset_bytes)?
         } else {
-            usize::from_le_bytes(offset_bytes.try_into().ok()?)
+            usize::from_le_bytes(*offset_bytes)
         };
         let trap_offset = trap_address.checked_sub(traps_section.address() as usize)?;
         let traps = Self::parse_function_traps(traps_section.data().ok()?, trap_offset)?;
@@ -1054,10 +1062,35 @@ impl TrapReader {
     }
 }
 
+/// One byte per page, including a possible unaligned first page.
+#[cfg(any(target_os = "macos", target_os = "linux"))]
+fn page_samples(data: &[u8], page_size: usize) -> impl Iterator<Item = &u8> {
+    let offset = data.as_ptr().align_offset(page_size);
+    let (prefix, aligned) = data.split_at(offset.min(data.len()));
+    prefix
+        .first()
+        .into_iter()
+        .chain(aligned.iter().step_by(page_size))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use object::write::Object;
+
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn page_samples_cover_only_intersecting_pages() {
+        #[repr(align(8))]
+        struct Aligned([u8; 24]);
+        let data = Aligned(std::array::from_fn(|i| i as u8));
+        let samples = |range| page_samples(&data.0[range], 8).copied().collect::<Vec<_>>();
+        assert!(samples(3..3).is_empty());
+        assert_eq!(samples(2..5), [2]);
+        assert_eq!(samples(7..17), [7, 8, 16]);
+        assert_eq!(samples(8..24), [8, 16]);
+        assert_eq!(samples(9..16), [9]);
+    }
 
     /// A host object file with the given contents of the artifact version
     /// section, or without that section.
