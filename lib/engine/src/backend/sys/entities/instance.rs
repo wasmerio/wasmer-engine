@@ -19,6 +19,9 @@ impl From<wasmer_compiler::InstantiationError> for InstantiationError {
             wasmer_compiler::InstantiationError::Link(e) => Self::Link(e.into()),
             wasmer_compiler::InstantiationError::Start(e) => Self::Start(e.into()),
             wasmer_compiler::InstantiationError::CpuFeature(e) => Self::CpuFeature(e),
+            wasmer_compiler::InstantiationError::DifferentCompilers { store, module } => {
+                Self::DifferentCompilers { store, module }
+            }
         }
     }
 }

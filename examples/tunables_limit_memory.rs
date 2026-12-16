@@ -35,23 +35,21 @@ impl<T: Tunables> LimitingTunables<T> {
     /// valid. However, this can produce invalid types, such that
     /// validate_memory must be called before creating the memory.
     fn adjust_memory(&self, requested: &MemoryType) -> MemoryType {
-        let mut adjusted = *requested;
-        if requested.maximum.is_none() {
-            adjusted.maximum = Some(self.limit);
-        }
+        let maximum = requested.maximum().or(Some(self.limit));
+        let Ok(adjusted) = MemoryType::new(requested.minimum(), maximum, requested.is_shared());
         adjusted
     }
 
     /// Ensures the a given memory type does not exceed the memory limit.
     /// Call this after adjusting the memory.
     fn validate_memory(&self, ty: &MemoryType) -> Result<(), MemoryError> {
-        if ty.minimum > self.limit {
+        if ty.minimum() > self.limit {
             return Err(MemoryError::Generic(
                 "Minimum exceeds the allowed memory limit".to_string(),
             ));
         }
 
-        if let Some(max) = ty.maximum {
+        if let Some(max) = ty.maximum() {
             if max > self.limit {
                 return Err(MemoryError::Generic(
                     "Maximum exceeds the allowed memory limit".to_string(),
@@ -145,7 +143,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Here is where the fun begins
     let base = BaseTunables::new();
-    let tunables = LimitingTunables::new(base, Pages(24));
+    let limit = Pages::try_from_pages(24)?;
+    let tunables = LimitingTunables::new(base, limit);
     let mut engine: Engine = compiler.into();
     engine.set_tunables(tunables);
 
@@ -172,7 +171,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let first_memory = memories.pop().unwrap();
     println!("Memory of this instance: {first_memory:?}");
-    assert_eq!(first_memory.ty(&store).maximum.unwrap(), Pages(24));
+    assert_eq!(first_memory.ty(&store).maximum(), Some(limit));
 
     Ok(())
 }

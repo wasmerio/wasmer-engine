@@ -410,9 +410,11 @@ impl DwarfState {
             .dwarf
             .unit
             .line_program
-            .add_directory(LineString::String(location.directory.as_bytes().to_vec()));
+            .add_directory(LineString::String(
+                source_map.directory(location.directory).as_bytes().to_vec(),
+            ));
         let file = self.dwarf.unit.line_program.add_file(
-            LineString::String(location.file.as_bytes().to_vec()),
+            LineString::String(source_map.file(location.file).as_bytes().to_vec()),
             directory,
             None,
         );

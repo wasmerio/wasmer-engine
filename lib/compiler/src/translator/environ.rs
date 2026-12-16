@@ -3,18 +3,16 @@
 use super::state::ModuleTranslationState;
 use crate::translate_module;
 use crate::wasmparser::{Operator, ValType};
-use std::collections::HashMap;
 use std::convert::{TryFrom, TryInto};
 use std::ops::Range;
 use std::string::ToString;
-use std::{boxed::Box, string::String, sync::Arc, vec::Vec};
+use std::{boxed::Box, string::String, vec::Vec};
 use wasmer_types::FunctionType;
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
-    CustomSectionIndex, DataIndex, DataInitializer, DataInitializerLocation, ElemIndex,
-    ExportIndex, FunctionIndex, GlobalIndex, GlobalInit, GlobalType, ImportIndex, InitExpr,
-    LocalFunctionIndex, MemoryIndex, MemoryType, ModuleInfo, SignatureHash, SignatureIndex,
-    TableIndex, TableInitializer, TableType,
+    CustomSectionIndex, DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex,
+    GlobalIndex, GlobalInit, GlobalType, ImportIndex, InitExpr, LocalFunctionIndex, MemoryIndex,
+    MemoryType, ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TableInitializer, TableType,
 };
 use wasmer_types::{TagIndex, WasmResult};
 
@@ -59,6 +57,7 @@ pub trait FunctionBinaryReader<'a> {
 /// yet translated, and data initializers have not yet been copied out of the
 /// original buffer.
 /// The function bodies will be translated by a specific compiler backend.
+#[derive(Default)]
 pub struct ModuleEnvironment<'data> {
     /// ModuleInfo information.
     pub module: ModuleInfo,
@@ -66,8 +65,8 @@ pub struct ModuleEnvironment<'data> {
     /// References to the function bodies.
     pub function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'data>>,
 
-    /// References to the data initializers.
-    pub data_initializers: Vec<DataInitializer<'data>>,
+    /// Active memory initializers.
+    pub data_initializers: Vec<(DataInitializer, &'data [u8])>,
 
     /// The decoded Wasm types for the module.
     pub module_translation_state: Option<ModuleTranslationState>,
@@ -420,29 +419,6 @@ impl<'data> ModuleEnvironment<'data> {
         Ok(())
     }
 
-    pub(crate) fn reserve_data_initializers(&mut self, num: u32) -> WasmResult<()> {
-        self.data_initializers
-            .reserve_exact(usize::try_from(num).unwrap());
-        Ok(())
-    }
-
-    pub(crate) fn declare_data_initialization(
-        &mut self,
-        memory_index: MemoryIndex,
-        offset_expr: InitExpr,
-        data: &'data [u8],
-    ) -> WasmResult<()> {
-        self.data_initializers.push(DataInitializer {
-            location: DataInitializerLocation {
-                memory_index,
-                offset_expr,
-            },
-            data,
-        });
-        self.module.num_active_data_segments += 1;
-        Ok(())
-    }
-
     pub(crate) fn reserve_passive_data(&mut self, _count: u32) -> WasmResult<()> {
         // `passive_data` is a `BTreeMap`, which does not require reserving
         // capacity before insertion.
@@ -454,7 +430,10 @@ impl<'data> ModuleEnvironment<'data> {
         data_index: DataIndex,
         data: &'data [u8],
     ) -> WasmResult<()> {
-        let old = self.module.passive_data.insert(data_index, Arc::from(data));
+        let old = self
+            .module
+            .passive_data
+            .insert(data_index, bytes::Bytes::copy_from_slice(data));
         debug_assert!(
             old.is_none(),
             "a module can't have duplicate indices, this would be a wasmer-compiler bug"
@@ -464,14 +443,6 @@ impl<'data> ModuleEnvironment<'data> {
 
     pub(crate) fn declare_module_name(&mut self, name: &'data str) -> WasmResult<()> {
         self.module.name = Some(name.to_string());
-        Ok(())
-    }
-
-    pub(crate) fn declare_function_names(
-        &mut self,
-        functions: HashMap<FunctionIndex, String>,
-    ) -> WasmResult<()> {
-        self.module.function_names = functions;
         Ok(())
     }
 
@@ -494,7 +465,9 @@ impl<'data> ModuleEnvironment<'data> {
         self.module
             .custom_sections
             .insert(String::from(name), custom_section);
-        self.module.custom_sections_data.push(Box::from(data));
+        self.module
+            .custom_sections_data
+            .push(bytes::Bytes::copy_from_slice(data));
         Ok(())
     }
 }

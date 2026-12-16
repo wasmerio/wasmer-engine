@@ -13,7 +13,7 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
-wasmer-api = { version = "=7.5.0", path = "../engine", default-features = false, package = "wasmer-engine" }
+wasmer-api = { workspace = true, default-features = false }
 
 [dev-dependencies]
 wat.workspace = true

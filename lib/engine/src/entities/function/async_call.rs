@@ -347,7 +347,7 @@ fn typed<'a, A: AsRef<[RawValue]>, Rets: WasmTypeList + 'static>(
             // With room for the results, which the trampoline writes over them.
             let args = args.as_ref();
             let mut values = sys::RawValues::from_slice(args);
-            values.resize(args.len().max(Rets::size() as usize), RawValue { i32: 0 });
+            values.resize(args.len().max(Rets::size() as usize), RawValue::from(0i32));
             (values, None)
         }
         Err(refused) => (sys::RawValues::new(), Some(refused)),

@@ -94,9 +94,7 @@ fn typed_call(c: &mut Criterion) {
         assert_eq!(swap.call(&mut store, 1, 2).unwrap(), (2, 1));
 
         let mut group = c.benchmark_group(format!("typed_call/{name}"));
-        group.bench_function("noop", |b| {
-            b.iter(|| black_box(noop.call(&mut store).unwrap()))
-        });
+        group.bench_function("noop", |b| b.iter(|| noop.call(&mut store).unwrap()));
         group.bench_function("lit", |b| {
             b.iter(|| black_box(lit.call(&mut store).unwrap()))
         });

@@ -1,6 +1,7 @@
 use crate::{
-    AsStoreMut, AsStoreRef, BackendTable, RuntimeError, TypedFunction, Value, WasmTypeList,
-    entities::table::typed_element,
+    AsStoreMut, AsStoreRef, BackendTable, RuntimeError, TableError, TypedFunction, Value,
+    WasmTypeList,
+    entities::table::{range_end, typed_element},
     js::vm::{VMFunction, VMTable},
     vm::{VMExtern, VMExternTable},
 };
@@ -16,16 +17,19 @@ pub struct Table {
 // https://developer.mozilla.org/en-US/docs/Web/API/structuredClone
 // unsafe impl Send for Table {}
 
-fn set_table_item(table: &VMTable, item_index: u32, item: &JsValue) -> Result<(), RuntimeError> {
-    table
-        .table
-        .set_raw(item_index, item)
-        .map_err(|e| e.into())
+/// The error of an exception that JavaScript threw.
+fn js_error(exception: JsValue) -> TableError {
+    TableError::Generic(RuntimeError::from(exception).message())
 }
 
-fn get_table_item(store: &mut impl AsStoreMut, val: Value) -> Result<JsValue, RuntimeError> {
+fn set_table_item(table: &VMTable, item_index: u32, item: &JsValue) -> Result<(), TableError> {
+    range_end(item_index, 1, table.table.length())?;
+    table.table.set_raw(item_index, item).map_err(js_error)
+}
+
+fn get_table_item(store: &mut impl AsStoreMut, val: Value) -> Result<JsValue, TableError> {
     if !val.is_from_store(store) {
-        return Err(RuntimeError::new("cannot pass Value across contexts"));
+        return Err(TableError::DifferentStores);
     }
     match val {
         Value::FuncRef(Some(ref func)) => Ok(func.as_js().handle.function.clone().into_inner().into()),
@@ -33,8 +37,8 @@ fn get_table_item(store: &mut impl AsStoreMut, val: Value) -> Result<JsValue, Ru
         Value::ExternRef(Some(ref reference)) => match &reference.0 {
             crate::BackendExternRef::Js(reference) => Ok(reference.as_js_value()),
             #[allow(unreachable_patterns)]
-            _ => Err(RuntimeError::new(
-                "cannot pass an externref across backends",
+            _ => Err(TableError::Unsupported(
+                "cannot pass an externref across backends".to_owned(),
             )),
         },
         _ => unimplemented!("The {val:?} is not yet supported"),
@@ -63,26 +67,28 @@ impl Table {
         store: &mut impl AsStoreMut,
         ty: TableType,
         init: Value,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TableError> {
         let mut store = store;
         let descriptor = js_sys::Object::new();
-        js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum.into())?;
-        if let Some(max) = ty.maximum {
-            js_sys::Reflect::set(&descriptor, &"maximum".into(), &max.into())?;
+        js_sys::Reflect::set(&descriptor, &"initial".into(), &ty.minimum().into())
+            .map_err(js_error)?;
+        if let Some(max) = ty.maximum() {
+            js_sys::Reflect::set(&descriptor, &"maximum".into(), &max.into()).map_err(js_error)?;
         }
-        let element = match ty.ty {
+        let element = match ty.ty() {
             Type::FuncRef => "anyfunc",
             Type::ExternRef => "externref",
             other => {
-                return Err(RuntimeError::new(format!(
+                return Err(TableError::Unsupported(format!(
                     "{other:?} is not a valid JavaScript table element type"
                 )));
             }
         };
-        js_sys::Reflect::set(&descriptor, &"element".into(), &element.into())?;
+        js_sys::Reflect::set(&descriptor, &"element".into(), &element.into()).map_err(js_error)?;
 
         let initial_value = get_table_item(&mut store, init)?;
-        let js_table = js_sys::WebAssembly::Table::new_with_value(&descriptor, initial_value)?;
+        let js_table = js_sys::WebAssembly::Table::new_with_value(&descriptor, initial_value)
+            .map_err(js_error)?;
         let table = VMTable::new(js_table, ty);
 
         Ok(Self { handle: table })
@@ -99,13 +105,13 @@ impl Table {
     pub fn get(&self, store: &mut impl AsStoreMut, index: u32) -> Option<Value> {
         let value = self.handle.table.get_raw(index).ok()?;
         if value.is_null() {
-            return Some(match self.handle.ty.ty {
+            return Some(match self.handle.ty.ty() {
                 Type::FuncRef => Value::FuncRef(None),
                 Type::ExternRef => Value::ExternRef(None),
                 _ => return None,
             });
         }
-        match self.handle.ty.ty {
+        match self.handle.ty.ty() {
             Type::FuncRef => {
                 let func = value.dyn_into::<js_sys::Function>().ok()?;
                 let vm_function = match VMFunction::type_from_js(&func) {
@@ -134,7 +140,7 @@ impl Table {
         &self,
         store: &mut impl AsStoreMut,
         index: u32,
-    ) -> Result<TypedFunction<Args, Rets>, RuntimeError>
+    ) -> Result<TypedFunction<Args, Rets>, TableError>
     where
         Args: WasmTypeList,
         Rets: WasmTypeList,
@@ -143,11 +149,11 @@ impl Table {
         if let Some(Value::FuncRef(Some(function))) = &element
             && !has_known_signature(function)
         {
-            return Err(RuntimeError::new(format!(
+            return Err(TableError::Unsupported(format!(
                 "the signature of the function at table index {index} is unknown"
             )));
         }
-        typed_element(store, index, element)
+        typed_element(store, self.ty(store), self.size(store), index, element)
     }
 
     pub fn set(
@@ -155,7 +161,7 @@ impl Table {
         store: &mut impl AsStoreMut,
         index: u32,
         val: Value,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         let item = get_table_item(store, val)?;
         set_table_item(&self.handle, index, &item)
     }
@@ -169,12 +175,36 @@ impl Table {
         store: &mut impl AsStoreMut,
         delta: u32,
         init: Value,
-    ) -> Result<u32, RuntimeError> {
+    ) -> Result<u32, TableError> {
         let initial_value = get_table_item(store, init)?;
+        let current = self.handle.table.length();
+        // JavaScript throws a `RangeError` for a table that cannot grow, and
+        // a `TypeError` for a value that the table cannot hold.
         self.handle
             .table
             .grow_with_value(delta, initial_value)
-            .map_err(Into::into)
+            .map_err(|exception| {
+                if exception.is_instance_of::<js_sys::RangeError>() {
+                    TableError::CouldNotGrow { current, delta }
+                } else {
+                    js_error(exception)
+                }
+            })
+    }
+
+    pub fn fill(
+        &self,
+        store: &mut impl AsStoreMut,
+        dst_index: u32,
+        val: Value,
+        len: u32,
+    ) -> Result<(), TableError> {
+        let end = range_end(dst_index, len, self.size(store))?;
+        let item = get_table_item(store, val)?;
+        for index in dst_index..end {
+            set_table_item(&self.handle, index, &item)?;
+        }
+        Ok(())
     }
 
     pub fn copy(
@@ -184,7 +214,7 @@ impl Table {
         _src_table: &Self,
         _src_index: u32,
         _len: u32,
-    ) -> Result<(), RuntimeError> {
+    ) -> Result<(), TableError> {
         unimplemented!("Table.copy is not natively supported in Javascript");
     }
 

@@ -45,8 +45,8 @@ impl LLVMCompiler {
 }
 
 impl Compiler for LLVMCompiler {
-    fn name(&self) -> &str {
-        "llvm"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::LLVM
     }
 
     fn get_perfmap_enabled(&self) -> bool {
@@ -89,6 +89,9 @@ impl Compiler for LLVMCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()
@@ -154,8 +157,14 @@ impl Compiler for LLVMCompiler {
             .map_err(|e| CompileError::Resource(e.to_string()))?;
 
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                &pool,
+                module,
+                module_translation,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
         let buckets =
             build_function_buckets(&function_body_inputs, WASM_LARGE_FUNCTION_THRESHOLD / 3);
@@ -224,8 +233,7 @@ impl Compiler for LLVMCompiler {
                 .map_init(
                     || {
                         let target_machine = self.config().target_machine(target);
-                        FuncTrampoline::new(target_machine, target.triple().clone(), binary_format)
-                            .unwrap()
+                        FuncTrampoline::new(target_machine, target.triple().clone()).unwrap()
                     },
                     |func_trampoline, (sig_index, sig)| {
                         let kind = wasmer_compiler::misc::CompiledKind::FunctionCallTrampoline(
@@ -251,8 +259,7 @@ impl Compiler for LLVMCompiler {
             let progress = progress.clone();
             let target_machine = self.config().target_machine(target);
             let func_trampoline =
-                FuncTrampoline::new(target_machine, target.triple().clone(), binary_format)
-                    .unwrap();
+                FuncTrampoline::new(target_machine, target.triple().clone()).unwrap();
             module
                 .imported_function_types()
                 .collect::<Vec<_>>()
@@ -267,7 +274,6 @@ impl Compiler for LLVMCompiler {
                         &func_type,
                         self.config(),
                         &kind,
-                        index as u32,
                         &module_hash,
                     )?;
                     if let Some(progress) = progress.as_ref() {

@@ -14,8 +14,8 @@ use std::{fmt::Debug, num::NonZero};
 use target_lexicon::BinaryFormat;
 use wasmer_compiler::misc::{CompiledKind, function_kind_to_filename};
 use wasmer_compiler::{
-    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, Debugger, Engine, EngineBuilder,
-    ModuleMiddleware,
+    Compiler, CompilerConfig, DEFAULT_MAX_TABLE_ELEMENTS, DebugInfoLevel, Debugger, Engine,
+    EngineBuilder, ModuleMiddleware,
 };
 use wasmer_types::{
     Features,
@@ -118,6 +118,7 @@ pub struct LLVM {
     pub(crate) host_interrupts: bool,
     pub(crate) enable_perfmap: bool,
     pub(crate) debugger: Option<Debugger>,
+    pub(crate) debug_info_level: DebugInfoLevel,
     pub(crate) opt_level: LLVMOptLevel,
     pub(crate) is_pic: bool,
     pub(crate) max_table_elements: u32,
@@ -148,6 +149,7 @@ impl LLVM {
             host_interrupts: false,
             enable_perfmap: false,
             debugger: None,
+            debug_info_level: DebugInfoLevel::default(),
             opt_level: LLVMOptLevel::Aggressive,
             is_pic: true,
             max_table_elements: DEFAULT_MAX_TABLE_ELEMENTS,
@@ -179,10 +181,6 @@ impl LLVM {
         self.verbose_asm = verbose_asm;
         self
     }
-
-    /// Compiler IR verification is always enabled for LLVM.
-    #[deprecated(note = "LLVM compiler IR verification is always enabled")]
-    pub fn enable_verifier(&mut self) {}
 
     /// Callbacks that will triggered in the different compilation
     /// phases in LLVM.
@@ -402,6 +400,10 @@ impl CompilerConfig for LLVM {
 
     fn enable_debugger(&mut self, debugger: Debugger) {
         self.debugger = Some(debugger)
+    }
+
+    fn debug_info_level(&mut self, level: DebugInfoLevel) {
+        self.debug_info_level = level;
     }
 
     /// For the LLVM compiler, we can use non-volatile memory operations which lead to a better performance

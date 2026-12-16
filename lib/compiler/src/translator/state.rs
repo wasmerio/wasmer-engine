@@ -15,7 +15,7 @@ pub(crate) type WasmTypes =
 /// This is only for data that is maintained by `wasmer-compiler` itself, as
 /// opposed to being maintained by the embedder. Data that is maintained by the
 /// embedder is represented with `ModuleEnvironment`.
-#[derive(Debug)]
+#[derive(Debug, Default)]
 pub struct ModuleTranslationState {
     /// Offset of the code-section payload in the original Wasm file.
     pub(crate) code_section_offset: Option<u64>,

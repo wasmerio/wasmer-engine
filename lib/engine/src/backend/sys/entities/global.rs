@@ -1,7 +1,7 @@
 //! Data types, functions and traits for `sys` runtime's `Global` implementation.
 
 use crate::{
-    error::RuntimeError,
+    error::GlobalError,
     store::{AsStoreMut, AsStoreRef},
     value::Value,
     vm::{VMExtern, VMExternGlobal},
@@ -22,12 +22,14 @@ impl Global {
         store: &mut impl AsStoreMut,
         val: Value,
         mutability: Mutability,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, GlobalError> {
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(GlobalError::DifferentStores);
         }
         if !val.is_funcref_usable(store) {
-            return Err(crate::entities::function::dynamic_funcref_error());
+            return Err(GlobalError::Unsupported(
+                crate::entities::function::DYNAMIC_FUNCREF.to_string(),
+            ));
         }
         let global = VMGlobal::new(GlobalType {
             mutability,
@@ -58,23 +60,24 @@ impl Global {
         }
     }
 
-    pub(crate) fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), RuntimeError> {
+    pub(crate) fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), GlobalError> {
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(GlobalError::DifferentStores);
         }
         if !val.is_funcref_usable(store) {
-            return Err(crate::entities::function::dynamic_funcref_error());
+            return Err(GlobalError::Unsupported(
+                crate::entities::function::DYNAMIC_FUNCREF.to_string(),
+            ));
         }
         let global = self.handle.get_mut(store.objects_mut().as_sys_mut());
         if global.ty().mutability != Mutability::Var {
-            return Err(RuntimeError::new("Attempted to set an immutable global"));
+            return Err(GlobalError::Immutable);
         }
         if val.ty() != global.ty().ty {
-            return Err(RuntimeError::new(format!(
-                "Attempted to operate on a global of type {expected} as a global of type {found}",
-                expected = global.ty().ty,
-                found = val.ty(),
-            )));
+            return Err(GlobalError::TypeMismatch {
+                expected: global.ty().ty,
+                found: val.ty(),
+            });
         }
         unsafe {
             let mut dest = global.vmglobal();

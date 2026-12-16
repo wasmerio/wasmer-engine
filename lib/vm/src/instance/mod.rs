@@ -34,14 +34,13 @@ use std::convert::TryFrom;
 use std::fmt;
 use std::mem;
 use std::ptr::{self, NonNull};
-use std::slice;
 use std::sync::Arc;
 use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::ReservedValue};
 use wasmer_types::{
-    DataIndex, DataInitializer, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
+    DataIndex, DataInitializers, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex, GlobalInit,
     InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex,
     MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex, TableIndex, TagIndex,
-    VMOffsets,
+    VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -68,9 +67,6 @@ pub(crate) struct Instance {
     /// WebAssembly table data.
     tables: BoxedSlice<LocalTableIndex, InternalStoreHandle<VMTable>>,
 
-    /// Number of local table elements that may still be allocated by this instance.
-    table_allocation_room: u32,
-
     /// WebAssembly global data.
     globals: BoxedSlice<LocalGlobalIndex, InternalStoreHandle<VMGlobal>>,
 
@@ -91,11 +87,11 @@ pub(crate) struct Instance {
     ///
     /// A `None` entry (dropped) or a missing entry is treated as an empty slice.
     ///
-    /// The bytes are shared with the module via `Arc` (no per-instance copy).
+    /// The bytes are shared with the module without a per-instance copy.
     /// `data.drop` replaces an entry's value with `None` to mark the segment
     /// unusable for subsequent `memory.init` on this instance, without
     /// affecting the shared module bytes or any other instance.
-    passive_data: RefCell<HashMap<DataIndex, Option<Arc<[u8]>>>>,
+    passive_data: RefCell<HashMap<DataIndex, Option<bytes::Bytes>>>,
 
     /// Mapping of function indices to their func ref backing data. `VMFuncRef`s
     /// will point to elements here for functions defined by this instance.
@@ -122,10 +118,10 @@ impl fmt::Debug for Instance {
 impl Instance {
     /// Helper function to access various locations offset from our `*mut
     /// VMContext` object.
-    unsafe fn vmctx_plus_offset<T>(&self, offset: u32) -> *mut T {
+    unsafe fn vmctx_plus_offset<T>(&self, offset: VMOffset) -> *mut T {
         unsafe {
             (self.vmctx_ptr() as *mut u8)
-                .add(usize::try_from(offset).unwrap())
+                .add(usize::try_from(offset.as_u32()).unwrap())
                 .cast()
         }
     }
@@ -287,7 +283,7 @@ impl Instance {
     /// Whether the indexed local memory is shared, so that its `VMContext`
     /// slot holds a pointer to its definition rather than the definition.
     fn is_local_memory_shared(&self, index: LocalMemoryIndex) -> bool {
-        self.module.memories[self.module.memory_index(index)].shared
+        self.module.memories[self.module.memory_index(index)].is_shared()
     }
 
     /// Return a pointer to the `VMMemoryDefinition`s.
@@ -541,18 +537,11 @@ impl Instance {
         delta: u32,
         init_value: TableElement,
     ) -> Option<u32> {
-        if delta > self.table_allocation_room {
-            return None;
-        }
         let table = *self
             .tables
             .get(table_index)
             .unwrap_or_else(|| panic!("no table for index {}", table_index.index()));
-        let result = table.get_mut(self.context_mut()).grow(delta, init_value);
-        if result.is_some() {
-            self.table_allocation_room -= delta;
-        }
-        result
+        self.context_mut().grow_table(table, delta, init_value)
     }
 
     /// Grow table by the specified amount of elements.
@@ -567,7 +556,7 @@ impl Instance {
     ) -> Option<u32> {
         let import = self.imported_table(table_index);
         let table = import.handle;
-        table.get_mut(self.context_mut()).grow(delta, init_value)
+        self.context_mut().grow_table(table, delta, init_value)
     }
 
     /// Get table element by index.
@@ -673,7 +662,7 @@ impl Instance {
         }
 
         for (dst, src) in (dst..dst + len).zip(src..src + len) {
-            let element = match table.ty().ty {
+            let element = match table.ty().ty() {
                 wasmer_types::Type::FuncRef => TableElement::FuncRef(elem[src as usize]),
                 wasmer_types::Type::ExternRef => {
                     // Externref element expressions can only produce null here.
@@ -948,26 +937,18 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check32(&memory, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check32
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        let shared = self.is_local_memory_shared(memory_index);
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check32(&memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_local_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check32 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait32
@@ -980,26 +961,18 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check32(memory, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check32
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        let shared = self.module.memories[memory_index].is_shared();
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check32(memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check32 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U32(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait64
@@ -1011,26 +984,18 @@ impl Instance {
         timeout: i64,
     ) -> Result<u32, Trap> {
         let memory = self.memory(memory_index);
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check64(&memory, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_local_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check64
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        let shared = self.is_local_memory_shared(memory_index);
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check64(&memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_local_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check64 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Wait64
@@ -1043,26 +1008,18 @@ impl Instance {
     ) -> Result<u32, Trap> {
         let import = self.imported_memory(memory_index);
         let memory = &unsafe { VMMemoryDefinition::load(import.definition) };
-        //if ! memory.shared {
-        // We should trap according to spec, but official test rely on not trapping...
-        //}
 
-        // Do a fast-path check of the expected value, and also ensure proper alignment
-        let ret = unsafe { memory32_atomic_check64(memory, dst, val) };
-
-        if let Ok(mut ret) = ret {
-            if ret == 0 {
-                let (waiter, _registration) = self.register_waiter();
-                let memory = self.get_vmmemory_mut(memory_index);
-                // Safety: we have already checked alignment and bounds in memory32_atomic_check64
-                ret = unsafe {
-                    Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter)?
-                };
-            }
-            Ok(ret)
-        } else {
-            ret
+        let shared = self.module.memories[memory_index].is_shared();
+        // Safety: the instance keeps the page-aligned memory alive during the load.
+        let ret = unsafe { memory32_atomic_check64(memory, shared, dst, val)? };
+        if ret != 0 {
+            return Ok(ret);
         }
+
+        let (waiter, _registration) = self.register_waiter();
+        let memory = self.get_vmmemory_mut(memory_index);
+        // Safety: memory32_atomic_check64 checked bounds and alignment for this wait.
+        unsafe { Self::memory_wait(memory, dst, ExpectedValue::U64(val), timeout, &waiter) }
     }
 
     /// Perform an Atomic.Notify
@@ -1164,7 +1121,6 @@ impl VMInstance {
         finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
         finished_memories: BoxedSlice<LocalMemoryIndex, InternalStoreHandle<VMMemory>>,
         finished_tables: BoxedSlice<LocalTableIndex, InternalStoreHandle<VMTable>>,
-        table_allocation_room: u32,
         finished_globals: BoxedSlice<LocalGlobalIndex, InternalStoreHandle<VMGlobal>>,
         tags: BoxedSlice<TagIndex, InternalStoreHandle<VMTag>>,
         imports: Imports,
@@ -1176,13 +1132,12 @@ impl VMInstance {
                 .map(|m: &InternalStoreHandle<VMTag>| VMSharedTagIndex::new(m.index() as u32))
                 .collect::<PrimaryMap<TagIndex, VMSharedTagIndex>>()
                 .into_boxed_slice();
-            // Share the module's passive data bytes via `Arc` (refcount bump)
-            // rather than deep-copying them into every instance.
+            // Each instance can drop its own handle to a shared segment.
             let passive_data = RefCell::new(
                 module
                     .passive_data
                     .iter()
-                    .map(|(&idx, bytes)| (idx, Some(Arc::clone(bytes))))
+                    .map(|(&idx, bytes)| (idx, Some(bytes.clone())))
                     .collect::<HashMap<_, _>>(),
             );
 
@@ -1198,7 +1153,6 @@ impl VMInstance {
                     offsets,
                     memories: finished_memories,
                     tables: finished_tables,
-                    table_allocation_room,
                     tags,
                     globals: finished_globals,
                     functions: finished_functions,
@@ -1322,7 +1276,7 @@ impl VMInstance {
         &mut self,
         config: &VMConfig,
         trap_handler: Option<*const TrapHandlerFn<'static>>,
-        data_initializers: &[DataInitializer<'_>],
+        data_initializers: &DataInitializers,
     ) -> Result<(), Trap> {
         let instance = self.instance_mut();
 
@@ -1509,27 +1463,6 @@ impl VMInstance {
     }
 }
 
-#[allow(clippy::mut_from_ref)]
-#[allow(dead_code)]
-/// Return a byte-slice view of a memory's data.
-unsafe fn get_memory_slice<'instance>(
-    init: &DataInitializer<'_>,
-    instance: &'instance Instance,
-) -> &'instance mut [u8] {
-    unsafe {
-        let memory = if let Some(local_memory_index) = instance
-            .module
-            .local_memory_index(init.location.memory_index)
-        {
-            instance.memory(local_memory_index)
-        } else {
-            let import = instance.imported_memory(init.location.memory_index);
-            VMMemoryDefinition::load(import.definition)
-        };
-        slice::from_raw_parts_mut(memory.base, memory.current_length)
-    }
-}
-
 fn get_global(index: GlobalIndex, instance: &Instance) -> RawValue {
     unsafe {
         if let Some(local_global_index) = instance.module.local_global_index(index) {
@@ -1545,20 +1478,25 @@ enum EvaluatedInitExpr {
     I64(i64),
 }
 
+#[inline]
 fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
-    if expr
-        .ops()
+    match expr {
+        InitExpr::I32Const(value) => EvaluatedInitExpr::I32(*value),
+        InitExpr::Ops(ops) => eval_init_ops(ops, instance),
+    }
+}
+
+fn eval_init_ops(ops: &[InitExprOp], instance: &Instance) -> EvaluatedInitExpr {
+    if ops
         .first()
         .expect("missing expression")
         .is_32bit_expression()
     {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I32Const(value) => stack.push(value),
-                InitExprOp::GlobalGetI32(global) => {
-                    stack.push(unsafe { get_global(global, instance).i32 })
-                }
+                InitExprOp::GlobalGetI32(global) => stack.push(get_global(global, instance).i32()),
                 InitExprOp::I32Add => {
                     let rhs = stack.pop().expect("invalid init expr stack for i32.add");
                     let lhs = stack.pop().expect("invalid init expr stack for i32.add");
@@ -1586,13 +1524,11 @@ fn eval_init_expr(expr: &InitExpr, instance: &Instance) -> EvaluatedInitExpr {
                 .expect("invalid init expr stack shape"),
         )
     } else {
-        let mut stack = Vec::with_capacity(expr.ops().len());
-        for op in expr.ops() {
+        let mut stack = Vec::with_capacity(ops.len());
+        for op in ops {
             match *op {
                 InitExprOp::I64Const(value) => stack.push(value),
-                InitExprOp::GlobalGetI64(global) => {
-                    stack.push(unsafe { get_global(global, instance).i64 })
-                }
+                InitExprOp::GlobalGetI64(global) => stack.push(get_global(global, instance).i64()),
                 InitExprOp::I64Add => {
                     let rhs = stack.pop().expect("invalid init expr stack for i64.add");
                     let lhs = stack.pop().expect("invalid init expr stack for i64.add");
@@ -1643,7 +1579,7 @@ fn initialize_tables(instance: &mut Instance) -> Result<(), Trap> {
             return Err(Trap::lib(TrapCode::TableAccessOutOfBounds));
         }
 
-        if let wasmer_types::Type::FuncRef = table.ty().ty {
+        if let wasmer_types::Type::FuncRef = table.ty().ty() {
             for (i, func_idx) in init.elements.iter().enumerate() {
                 let anyfunc = instance.func_ref(*func_idx);
                 table
@@ -1697,16 +1633,14 @@ fn initialize_passive_elements(instance: &Instance) {
     ));
 }
 
-/// Initialize the table memory from the provided initializers.
+/// Apply active segments in module order, borrowing their data until copied.
 fn initialize_memories(
     instance: &mut Instance,
-    data_initializers: &[DataInitializer<'_>],
+    data_initializers: &DataInitializers,
 ) -> Result<(), Trap> {
-    for init in data_initializers {
-        let memory = instance.get_vmmemory(init.location.memory_index);
-
-        let EvaluatedInitExpr::I32(start) = eval_init_expr(&init.location.offset_expr, instance)
-        else {
+    for (segment, data) in data_initializers.iter() {
+        let memory = instance.get_vmmemory(segment.memory_index);
+        let EvaluatedInitExpr::I32(start) = eval_init_expr(&segment.offset, instance) else {
             panic!("unexpected expression type, expected i32");
         };
         if start < 0 {
@@ -1716,12 +1650,12 @@ fn initialize_memories(
         unsafe {
             let current_length = VMMemoryDefinition::load_current_length(memory.vmmemory());
             if start
-                .checked_add(init.data.len())
+                .checked_add(data.len())
                 .is_none_or(|end| end > current_length)
             {
                 return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
             }
-            memory.initialize_with_data(start, init.data)?;
+            memory.initialize_with_data(start, data)?;
         }
     }
 
@@ -1734,11 +1668,11 @@ fn initialize_globals(instance: &Instance) {
         unsafe {
             let to = instance.global_ptr(index).as_ptr();
             match initializer {
-                GlobalInit::I32Const(x) => (*to).val.i32 = *x,
-                GlobalInit::I64Const(x) => (*to).val.i64 = *x,
-                GlobalInit::F32Const(x) => (*to).val.f32 = *x,
-                GlobalInit::F64Const(x) => (*to).val.f64 = *x,
-                GlobalInit::V128Const(x) => (*to).val.bytes = *x.bytes(),
+                GlobalInit::I32Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::I64Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::F32Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::F64Const(x) => (*to).val = RawValue::from(*x),
+                GlobalInit::V128Const(x) => (*to).val = RawValue::from(*x.bytes()),
                 GlobalInit::GetGlobal(x) => {
                     let from: VMGlobalDefinition =
                         if let Some(def_x) = module.local_global_index(*x) {
@@ -1748,14 +1682,14 @@ fn initialize_globals(instance: &Instance) {
                         };
                     *to = from;
                 }
-                GlobalInit::RefNullConst => (*to).val.funcref = 0,
+                GlobalInit::RefNullConst => (*to).val = RawValue::from_funcref(0),
                 GlobalInit::RefFunc(func_idx) => {
                     let funcref = instance.func_ref(*func_idx).unwrap();
                     (*to).val = funcref.into_raw();
                 }
                 GlobalInit::Expr(expr) => match eval_init_expr(expr, instance) {
-                    EvaluatedInitExpr::I32(value) => (*to).val.i32 = value,
-                    EvaluatedInitExpr::I64(value) => (*to).val.i64 = value,
+                    EvaluatedInitExpr::I32(value) => (*to).val = RawValue::from(value),
+                    EvaluatedInitExpr::I64(value) => (*to).val = RawValue::from(value),
                 },
             }
         }

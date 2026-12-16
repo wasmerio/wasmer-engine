@@ -68,7 +68,7 @@ fn shared_memory_defined_by_a_module_outlives_its_store(mut config: crate::Confi
     assert_eq!(other_load.call(&mut other_store, 8)?, 42);
 
     // Growing in either store is seen by the compiled code of both.
-    memory.grow(&mut other_store, 1)?;
+    memory.grow(&mut other_store, Pages::ONE)?;
     assert_eq!(size.call(&mut store)?, 2);
     store_i32.call(&mut store, PAGE as i32 + 4, 7)?;
     assert_eq!(other_load.call(&mut other_store, PAGE as i32 + 4)?, 7);
@@ -86,7 +86,7 @@ fn shared_memory_defined_by_a_module_outlives_its_store(mut config: crate::Confi
     other_store_i32.call(&mut other_store, 2 * PAGE as i32 + 4, 9)?;
     assert_eq!(other_load.call(&mut other_store, 2 * PAGE as i32 + 4)?, 9);
     assert!(other_load.call(&mut other_store, 3 * PAGE as i32).is_err());
-    memory.grow(&mut other_store, 1)?;
+    memory.grow(&mut other_store, Pages::ONE)?;
     assert_eq!(other_size.call(&mut other_store)?, 4);
     assert_eq!(other_load.call(&mut other_store, 8)?, 43);
     Ok(())

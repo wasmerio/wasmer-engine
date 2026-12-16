@@ -26,7 +26,7 @@ use inkwell::{
 use std::collections::{HashMap, hash_map::Entry};
 use std::num::NonZero;
 use target_lexicon::{Architecture, Triple};
-use wasmer_types::entity::{EntityRef, PrimaryMap};
+use wasmer_types::entity::PrimaryMap;
 use wasmer_types::{
     CompileError, FunctionIndex, FunctionType as FuncType, GlobalIndex, LocalFunctionIndex,
     LocalTableIndex, MemoryIndex, ModuleInfo as WasmerCompilerModule, Mutability, TableIndex, Type,
@@ -1666,7 +1666,7 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
                 // slot holds a pointer to it, like an imported memory.
                 let local_memory_index = wasm_module.local_memory_index(index);
                 let inline_memory_index =
-                    local_memory_index.filter(|_| !wasm_module.memories[index].shared);
+                    local_memory_index.filter(|_| !wasm_module.memories[index].is_shared());
                 let memory_definition_ptr = if let Some(local_memory_index) = inline_memory_index {
                     let offset = offsets.vmctx_vmmemory_definition(local_memory_index);
                     let offset = intrinsics.i32_ty.const_int(offset.into(), false);
@@ -1709,7 +1709,7 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
                     tbaa_label(
                         module,
                         intrinsics,
-                        format!("memory {} definition", index.as_u32()),
+                        format!("memory {} definition", memory_tbaa_id(wasm_module, index)),
                         memory_definition_ptr.as_instruction_value().unwrap(),
                     );
                     memory_definition_ptr
@@ -1743,7 +1743,7 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
                     tbaa_label(
                         module,
                         intrinsics,
-                        format!("memory base_ptr {}", index.as_u32()),
+                        format!("memory base_ptr {}", memory_tbaa_id(wasm_module, index)),
                         base_ptr.as_instruction_value().unwrap(),
                     );
                     MemoryCache::Static { base_ptr }
@@ -1803,7 +1803,10 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
             tbaa_label(
                 module,
                 intrinsics,
-                format!("table {} definition", table_index.as_u32()),
+                format!(
+                    "table {} definition",
+                    table_tbaa_id(wasm_module, table_index)
+                ),
                 definition_ptr.as_instruction_value().unwrap(),
             );
 
@@ -1916,13 +1919,13 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
         tbaa_label(
             module,
             intrinsics,
-            format!("table_base_ptr {}", index.index()),
+            format!("table_base_ptr {}", table_tbaa_id(self.wasm_module, index)),
             base_ptr.as_instruction_value().unwrap(),
         );
         tbaa_label(
             module,
             intrinsics,
-            format!("table_bounds {}", index.index()),
+            format!("table_bounds {}", table_tbaa_id(self.wasm_module, index)),
             bounds.as_instruction_value().unwrap(),
         );
         Ok((base_ptr, bounds))
@@ -2011,7 +2014,7 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
                         tbaa_label(
                             module,
                             intrinsics,
-                            format!("global {}", index.as_u32()),
+                            format!("global {}", global_tbaa_id(wasm_module, index)),
                             value.as_instruction_value().unwrap(),
                         );
                         GlobalCache::Const { value }
@@ -2403,6 +2406,30 @@ impl<'ctx, 'a> CtxType<'ctx, 'a> {
     }
 }
 
+// Imported entities may alias each other (the same export can be imported
+// several times, possibly under different names), so all imported entities of
+// one kind share a single TBAA type. Local entities are distinct from each
+// other and from any import, so they get a per-index type.
+fn entity_tbaa_id(index: u32, is_imported: bool) -> String {
+    if is_imported {
+        "imported".to_string()
+    } else {
+        index.to_string()
+    }
+}
+
+pub fn memory_tbaa_id(wasm_module: &WasmerCompilerModule, index: MemoryIndex) -> String {
+    entity_tbaa_id(index.as_u32(), wasm_module.is_imported_memory(index))
+}
+
+pub fn table_tbaa_id(wasm_module: &WasmerCompilerModule, index: TableIndex) -> String {
+    entity_tbaa_id(index.as_u32(), wasm_module.is_imported_table(index))
+}
+
+pub fn global_tbaa_id(wasm_module: &WasmerCompilerModule, index: GlobalIndex) -> String {
+    entity_tbaa_id(index.as_u32(), wasm_module.is_imported_global(index))
+}
+
 // Given an instruction that operates on memory, mark the access as not aliasing
 // other memory accesses which have a different label.
 pub fn tbaa_label<'ctx>(
@@ -2484,8 +2511,8 @@ pub fn tbaa_label<'ctx>(
 
 fn is_table_growable(module: &WasmerCompilerModule, index: TableIndex) -> Option<bool> {
     let table = module.tables.get(index)?;
-    match table.maximum {
+    match table.maximum() {
         None => Some(true),
-        Some(max) => Some(max > table.minimum),
+        Some(max) => Some(max > table.minimum()),
     }
 }

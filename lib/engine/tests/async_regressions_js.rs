@@ -22,6 +22,21 @@ use wasmer_engine::{
 
 type Call = Pin<Box<dyn Future<Output = Result<Box<[Value]>, RuntimeError>>>>;
 
+/// Pending at its first poll, as a future that waits for anything is: an
+/// async import that awaits it suspends its guest. (One whose future is
+/// ready at its first poll returns without suspending.)
+async fn yield_now() {
+    let mut yielded = false;
+    std::future::poll_fn(|cx| {
+        if std::mem::replace(&mut yielded, true) {
+            return Poll::Ready(());
+        }
+        cx.waker().wake_by_ref();
+        Poll::Pending
+    })
+    .await
+}
+
 /// An async host function with no environment, from a closure making its future.
 fn async_host<F, Fut>(store: &mut Store, ty: impl Into<FunctionType>, f: F) -> Function
 where
@@ -374,6 +389,14 @@ fn ready_import(store: &mut Store) -> Function {
     Function::new_typed_async(store, &env, async |_: &mut AsyncEnv<()>| -> i32 { 7 })
 }
 
+fn pending_import(store: &mut Store) -> Function {
+    let env = FunctionEnv::new(store, ());
+    Function::new_typed_async(store, &env, async |_: &mut AsyncEnv<()>| -> i32 {
+        yield_now().await;
+        7
+    })
+}
+
 fn guest_of(store: &mut Store, wait: Function) -> Function {
     let module = Module::new(&*store, READY_GUEST).unwrap();
     let imports = imports! { "h" => { "wait" => wait } };
@@ -381,12 +404,13 @@ fn guest_of(store: &mut Store, wait: Function) -> Function {
     instance.exports.get_function("run").unwrap().clone()
 }
 
-/// The engine suspends a guest for every async import, also a ready one, and
-/// refuses to where the guest was entered synchronously.
+/// The engine suspends a guest for an async import that is not ready at its
+/// first poll, and refuses to where the guest was entered synchronously. A
+/// ready one returns there.
 #[wasm_bindgen_test]
-fn an_async_import_fails_on_a_sync_call() {
+fn a_pending_async_import_fails_on_a_sync_call() {
     let mut store = Store::default();
-    let wait = ready_import(&mut store);
+    let wait = pending_import(&mut store);
     let run = guest_of(&mut store, wait);
     let error = run.call(&mut store, &[]).unwrap_err();
     assert_eq!(
@@ -394,12 +418,16 @@ fn an_async_import_fails_on_a_sync_call() {
         Some(wasmer_types::TrapCode::YieldOutsideAsyncContext),
         "{error}"
     );
+
+    let wait = ready_import(&mut store);
+    let run = guest_of(&mut store, wait);
+    assert_eq!(run.call(&mut store, &[]).unwrap().to_vec(), [Value::I32(7)]);
 }
 
 #[wasm_bindgen_test]
-fn an_async_import_fails_in_a_start_function() {
+fn a_pending_async_import_fails_in_a_start_function() {
     let mut store = Store::default();
-    let wait = ready_import(&mut store);
+    let wait = pending_import(&mut store);
     let module = Module::new(
         &store,
         r#"(module
@@ -411,6 +439,12 @@ fn an_async_import_fails_in_a_start_function() {
     .unwrap();
     let imports = imports! { "h" => { "wait" => wait } };
     assert!(Instance::new(&mut store, &module, &imports).is_err());
+
+    let wait = ready_import(&mut store);
+    let imports = imports! { "h" => { "wait" => wait } };
+    let instance = Instance::new(&mut store, &module, &imports).unwrap();
+    let started = instance.exports.get_global("started").unwrap();
+    assert_eq!(started.get(&mut store), Value::I32(7));
 }
 
 /// A JavaScript exception crosses a host slice without running its Rust
@@ -519,7 +553,9 @@ async fn a_call_dropped_by_its_host_function_keeps_the_store_held() {
     let mut store = Store::default();
     let module = Module::new(&store, WAIT_THEN_HOST).unwrap();
     let env = FunctionEnv::new(&mut store, 0i32);
-    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {});
+    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {
+        yield_now().await
+    });
     let host = Function::new_typed_with_env(&mut store, &env, host);
     let imports = imports! { "h" => { "wait" => wait, "host" => host } };
     let instance = Instance::new(&mut store, &module, &imports).unwrap();
@@ -553,7 +589,9 @@ async fn the_owner_is_refused_inside_a_forgotten_calls_slice() {
     let mut store = Store::default();
     let module = Module::new(&store, WAIT_THEN_HOST).unwrap();
     let env = FunctionEnv::new(&mut store, 0i32);
-    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {});
+    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {
+        yield_now().await
+    });
     let host = Function::new_typed_with_env(&mut store, &env, host);
     let imports = imports! { "h" => { "wait" => wait, "host" => host } };
     let instance = Instance::new(&mut store, &module, &imports).unwrap();
@@ -625,7 +663,9 @@ async fn a_task_polled_under_a_forgotten_calls_host_function_is_refused() {
 
     let mut store = Store::default();
     let env = FunctionEnv::new(&mut store, 0i32);
-    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {});
+    let wait = Function::new_typed_async(&mut store, &env, async |_: &mut AsyncEnv<i32>| {
+        yield_now().await
+    });
     let host = Function::new_typed_with_env(&mut store, &env, host);
     let module = Module::new(&store, WAIT_THEN_HOST).unwrap();
     let imports = imports! { "h" => { "wait" => wait, "host" => host } };

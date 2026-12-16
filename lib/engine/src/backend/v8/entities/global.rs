@@ -2,7 +2,7 @@
 use wasmer_types::{GlobalType, Mutability, StoreId, Type};
 
 use crate::{
-    AsStoreMut, AsStoreRef, RuntimeError, Value,
+    AsStoreMut, AsStoreRef, GlobalError, Value,
     v8::{
         bindings::{
             self, wasm_global_as_extern, wasm_global_get, wasm_global_new, wasm_global_set,
@@ -47,14 +47,14 @@ impl Global {
         store: &mut impl AsStoreMut,
         val: Value,
         mutability: Mutability,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, GlobalError> {
         check_isolate(store);
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(GlobalError::DifferentStores);
         }
         // Converting either to a V8 value panics.
         if matches!(val.ty(), Type::ExternRef | Type::ExceptionRef) {
-            return Err(RuntimeError::new(format!(
+            return Err(GlobalError::Unsupported(format!(
                 "A global of type {} is not supported in V8",
                 val.ty()
             )));
@@ -104,22 +104,22 @@ impl Global {
         out.into_wv(self.store_id)
     }
 
-    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), RuntimeError> {
+    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), GlobalError> {
         check_owner(store, self.store_id);
         if !val.is_from_store(store) {
-            return Err(RuntimeError::new("cross-`Store` values are not supported"));
+            return Err(GlobalError::DifferentStores);
         }
 
-        if val.ty() != self.ty(store).ty {
-            return Err(RuntimeError::new(format!(
-                "Incompatible types: {} != {}",
-                val.ty(),
-                self.ty(store)
-            )));
+        let ty = self.ty(store);
+        if val.ty() != ty.ty {
+            return Err(GlobalError::TypeMismatch {
+                expected: ty.ty,
+                found: val.ty(),
+            });
         }
 
-        if self.ty(store).mutability == Mutability::Const {
-            return Err(RuntimeError::new("The global is immutable".to_owned()));
+        if ty.mutability == Mutability::Const {
+            return Err(GlobalError::Immutable);
         }
 
         let value = val.into_cv();

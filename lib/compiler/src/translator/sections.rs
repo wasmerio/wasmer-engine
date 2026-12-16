@@ -14,15 +14,16 @@
 use super::environ::ModuleEnvironment;
 use super::error::from_binaryreadererror_wasmerror;
 use super::state::ModuleTranslationState;
+use std::borrow::Cow;
 use std::boxed::Box;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::vec::Vec;
-use wasmer_types::entity::EntityRef;
 use wasmer_types::entity::packed_option::ReservedValue;
+use wasmer_types::entity::{EntityRef, SecondaryMap};
 use wasmer_types::{
-    DataIndex, ElemIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalInit, GlobalType,
-    InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureIndex, TableIndex,
-    TableType, TagIndex, Type, V128,
+    DataIndex, DataInitializer, ElemIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalInit,
+    GlobalType, InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureIndex,
+    TableIndex, TableType, TagIndex, Type, V128,
 };
 use wasmer_types::{WasmError, WasmResult};
 use wasmparser::{
@@ -56,6 +57,16 @@ pub fn wpreftype_to_type(ty: wasmparser::RefType) -> WasmResult<Type> {
         Ok(Type::ExceptionRef)
     } else {
         Err(wasm_unsupported!("unsupported reference type: {:?}", ty))
+    }
+}
+
+/// Converts a wasmparser table element type to a Wasm Type.
+fn wptabletype_to_type(ty: wasmparser::RefType) -> WasmResult<Type> {
+    match wpreftype_to_type(ty)? {
+        Type::ExceptionRef => Err(wasm_unsupported!(
+            "tables of exnref elements are not supported yet"
+        )),
+        ty => Ok(ty),
     }
 }
 
@@ -110,6 +121,22 @@ pub fn parse_type_section(
     Ok(())
 }
 
+fn wpmemorytype_to_type(ty: WPMemoryType) -> WasmResult<MemoryType> {
+    if ty.memory64 {
+        return Err(wasm_unsupported!("64bit memory not implemented yet"));
+    }
+    let pages = |count| {
+        let count = u32::try_from(count).map_err(|_| WasmError::ImplLimitExceeded)?;
+        Pages::try_from_pages(count).map_err(|_| WasmError::ImplLimitExceeded)
+    };
+    let Ok(memory) = MemoryType::new(
+        pages(ty.initial)?,
+        ty.maximum.map(pages).transpose()?,
+        ty.shared,
+    );
+    Ok(memory)
+}
+
 /// Parses the Import section of the wasm module.
 pub fn parse_import_section<'data>(
     imports: ImportSectionReader<'data>,
@@ -143,22 +170,9 @@ pub fn parse_import_section<'data>(
             TypeRef::Tag(t) => {
                 environ.declare_tag_import(t, module_name, field_name)?;
             }
-            TypeRef::Memory(WPMemoryType {
-                shared,
-                memory64,
-                initial,
-                maximum,
-                ..
-            }) => {
-                if memory64 {
-                    unimplemented!("64bit memory not implemented yet");
-                }
+            TypeRef::Memory(ty) => {
                 environ.declare_memory_import(
-                    MemoryType {
-                        minimum: Pages(initial as u32),
-                        maximum: maximum.map(|p| Pages(p as u32)),
-                        shared,
-                    },
+                    wpmemorytype_to_type(ty)?,
                     module_name,
                     field_name,
                 )?;
@@ -175,12 +189,11 @@ pub fn parse_import_section<'data>(
             }
             TypeRef::Table(ref tab) => {
                 environ.declare_table_import(
-                    TableType {
-                        ty: wpreftype_to_type(tab.element_type)?,
-                        minimum: tab.initial as u32,
-                        maximum: tab.maximum.map(|v| v as u32),
-                        readonly: false,
-                    },
+                    TableType::new(
+                        wptabletype_to_type(tab.element_type)?,
+                        tab.initial as u32,
+                        tab.maximum.map(|v| v as u32),
+                    ),
                     module_name,
                     field_name,
                 )?;
@@ -225,12 +238,11 @@ pub fn parse_table_section(
         if table.ty.table64 {
             unimplemented!("64bit tables are not implemented yet");
         }
-        environ.declare_table(TableType {
-            ty: wpreftype_to_type(table.ty.element_type).unwrap(),
-            minimum: table.ty.initial as u32,
-            maximum: table.ty.maximum.map(|v| v as u32),
-            readonly: false,
-        })?;
+        environ.declare_table(TableType::new(
+            wptabletype_to_type(table.ty.element_type)?,
+            table.ty.initial as u32,
+            table.ty.maximum.map(|v| v as u32),
+        ))?;
     }
 
     Ok(())
@@ -244,21 +256,8 @@ pub fn parse_memory_section(
     environ.reserve_memories(memories.count())?;
 
     for entry in memories {
-        let WPMemoryType {
-            shared,
-            memory64,
-            initial,
-            maximum,
-            ..
-        } = entry.map_err(from_binaryreadererror_wasmerror)?;
-        if memory64 {
-            unimplemented!("64bit memory not implemented yet");
-        }
-        environ.declare_memory(MemoryType {
-            minimum: Pages(initial as u32),
-            maximum: maximum.map(|p| Pages(p as u32)),
-            shared,
-        })?;
+        let ty = entry.map_err(from_binaryreadererror_wasmerror)?;
+        environ.declare_memory(wpmemorytype_to_type(ty)?)?;
     }
 
     Ok(())
@@ -279,7 +278,7 @@ pub fn parse_tag_section(
     Ok(())
 }
 
-fn parse_serialized_init_expr(
+fn parse_init_expr(
     expr: &wasmparser::ConstExpr<'_>,
     section_name: &str,
     module: &ModuleInfo,
@@ -290,6 +289,9 @@ fn parse_serialized_init_expr(
         let op = reader.read().map_err(from_binaryreadererror_wasmerror)?;
         match op {
             Operator::End => break,
+            Operator::I32Const { value } if ops.is_empty() && reader.is_end_then_eof() => {
+                return Ok(InitExpr::I32Const(value));
+            }
             Operator::I32Const { value } => ops.push(InitExprOp::I32Const(value)),
             Operator::I64Const { value } => ops.push(InitExprOp::I64Const(value)),
             Operator::GlobalGet { global_index } => {
@@ -326,7 +328,7 @@ fn parse_serialized_init_expr(
         return Err(wasm_unsupported!("empty init expr in {section_name}"));
     }
 
-    Ok(InitExpr::new(ops.into_boxed_slice()))
+    Ok(InitExpr::Ops(ops.into_boxed_slice()))
 }
 
 fn parse_global_initializer(
@@ -364,7 +366,7 @@ fn parse_global_initializer(
         };
     }
 
-    let expr = parse_serialized_init_expr(init_expr, "global section", module)?;
+    let expr = parse_init_expr(init_expr, "global section", module)?;
     Ok(GlobalInit::Expr(expr))
 }
 
@@ -504,7 +506,7 @@ pub fn parse_element_section(
                 let segments = read_elems(&items)?;
                 let table_index = TableIndex::from_u32(table_index.unwrap_or(0));
                 let offset_expr =
-                    parse_serialized_init_expr(&offset_expr, "element section", &environ.module)?;
+                    parse_init_expr(&offset_expr, "element section", &environ.module)?;
                 environ.declare_table_initializers(table_index, offset_expr, segments)?
             }
             ElementKind::Passive => {
@@ -523,7 +525,9 @@ pub fn parse_data_section<'data>(
     data: DataSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    environ.reserve_data_initializers(data.count())?;
+    environ
+        .data_initializers
+        .reserve_exact(data.count() as usize);
 
     for (index, entry) in data.into_iter().enumerate() {
         let Data {
@@ -536,13 +540,15 @@ pub fn parse_data_section<'data>(
                 memory_index,
                 offset_expr,
             } => {
-                let offset_expr =
-                    parse_serialized_init_expr(&offset_expr, "data section", &environ.module)?;
-                environ.declare_data_initialization(
-                    MemoryIndex::from_u32(memory_index),
-                    offset_expr,
+                environ.data_initializers.push((
+                    DataInitializer {
+                        memory_index: MemoryIndex::from_u32(memory_index),
+                        offset: parse_init_expr(&offset_expr, "data section", &environ.module)?,
+                        length: u32::try_from(data.len())
+                            .map_err(|_| wasm_unsupported!("active segment exceeds u32"))?,
+                    },
                     data,
-                )?;
+                ));
             }
             DataKind::Passive => {
                 let index = DataIndex::from_u32(index as u32);
@@ -551,6 +557,7 @@ pub fn parse_data_section<'data>(
         }
     }
 
+    environ.module.num_active_data_segments = environ.data_initializers.len();
     Ok(())
 }
 
@@ -559,57 +566,65 @@ pub fn parse_name_section<'data>(
     names: NameSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    let mut functions = HashMap::new();
-    let mut names_set = HashSet::new();
+    let mut functions = SecondaryMap::new();
+    let mut suffixes = HashMap::<Cow<'_, str>, usize>::new();
 
-    for res in names {
-        let subsection = if let Ok(subsection) = res {
-            subsection
-        } else {
-            // Should we log / warn here?
-            continue;
-        };
+    for subsection in names.into_iter().flatten() {
         match subsection {
-            wasmparser::Name::Function(function_subsection) => {
-                let mut unique_name_map = HashMap::new();
-                for naming in function_subsection.into_iter().flatten() {
-                    if naming.index != u32::MAX {
-                        let mut name = naming.name.to_string();
-                        // In very rare cases a function name can have duplicates.
-                        if names_set.contains(&name) {
-                            let index = unique_name_map
-                                .entry(name.clone())
-                                .and_modify(|e| *e += 1)
-                                .or_insert(0);
-                            let alternative = format!("{name}.{index}");
-                            name = alternative;
-                        }
-                        names_set.insert(name.clone());
-                        functions.insert(FunctionIndex::from_u32(naming.index), name);
+            wasmparser::Name::Module { name, .. } => environ.declare_module_name(name)?,
+            wasmparser::Name::Function(entries) => {
+                for naming in entries.into_iter().flatten() {
+                    if naming.name.is_empty()
+                        || naming.index as usize >= environ.module.functions.len()
+                    {
+                        continue;
                     }
+                    // Borrow unique names from the section while assigning duplicate suffixes.
+                    let name = match suffixes.get_mut(naming.name) {
+                        Some(next) => {
+                            let name = format!("{}.{next}", naming.name);
+                            *next += 1;
+                            suffixes.entry(Cow::Owned(name.clone())).or_default();
+                            name
+                        }
+                        None => {
+                            suffixes.insert(Cow::Borrowed(naming.name), 0);
+                            naming.name.to_owned()
+                        }
+                    };
+                    functions[FunctionIndex::from_u32(naming.index)] = name;
                 }
             }
-            wasmparser::Name::Module {
-                name,
-                name_range: _,
-            } => {
-                environ.declare_module_name(name)?;
-            }
-            wasmparser::Name::Local(_) => {}
-            wasmparser::Name::Label(_)
-            | wasmparser::Name::Type(_)
-            | wasmparser::Name::Table(_)
-            | wasmparser::Name::Memory(_)
-            | wasmparser::Name::Global(_)
-            | wasmparser::Name::Element(_)
-            | wasmparser::Name::Data(_)
-            | wasmparser::Name::Unknown { .. }
-            | wasmparser::Name::Field(_)
-            | wasmparser::Name::Tag(..)
-            | wasmparser::Name::Parameter(..)
-            | wasmparser::Name::TagParameter(..) => {}
+            _ => {}
         }
     }
 
-    environ.declare_function_names(functions)
+    environ.module.function_names = functions;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_single_i32_constants_are_inline() {
+        let parse = |bytes: &[u8]| {
+            let expr = wasmparser::ConstExpr::new(wasmparser::BinaryReader::new(bytes, 0));
+            parse_init_expr(&expr, "data section", &ModuleInfo::default()).unwrap()
+        };
+        assert_eq!(parse(b"\x41\x7f\x0b"), InitExpr::I32Const(-1));
+        assert_eq!(
+            parse(b"\x41\x01\x41\x02\x6a\x0b"),
+            InitExpr::new([
+                InitExprOp::I32Const(1),
+                InitExprOp::I32Const(2),
+                InitExprOp::I32Add,
+            ])
+        );
+        assert_eq!(
+            parse(b"\x42\x01\x0b"),
+            InitExpr::new([InitExprOp::I64Const(1)])
+        );
+    }
 }

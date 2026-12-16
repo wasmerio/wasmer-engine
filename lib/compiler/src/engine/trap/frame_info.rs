@@ -2,7 +2,6 @@
 
 use crate::engine::artifact::TrapReader;
 use crate::engine::mapped_binary::{DebugInfo, DebugInfoSource};
-use std::cmp;
 use std::collections::BTreeMap;
 use std::sync::{Arc, LazyLock, RwLock};
 use wasmer_types::{
@@ -28,7 +27,7 @@ pub struct GlobalFrameInfoRegistration {
 
 struct ModuleInfoFrameInfo {
     start: usize,
-    functions: BTreeMap<usize, FunctionInfo>,
+    functions: Box<[FunctionInfo]>,
     module: Arc<ModuleInfo>,
     /// Base address used to translate a PC into an ELF image offset.
     image_base: usize,
@@ -38,18 +37,17 @@ struct ModuleInfoFrameInfo {
 
 impl ModuleInfoFrameInfo {
     fn function_info(&self, pc: usize) -> Option<&FunctionInfo> {
-        let (end, func) = self.functions.range(pc..).next()?;
-        if func.start <= pc && pc <= *end {
-            Some(func)
-        } else {
-            None
-        }
+        // The first function ending at or after pc may start after a gap.
+        let i = self.functions.partition_point(|func| func.end < pc);
+        self.functions.get(i).filter(|func| func.start <= pc)
     }
 }
 
 #[derive(Debug)]
 struct FunctionInfo {
     start: usize,
+    // Inclusive, like the keys of GlobalFrameInfo::ranges.
+    end: usize,
     local_index: LocalFunctionIndex,
 }
 
@@ -59,7 +57,7 @@ impl GlobalFrameInfo {
         let module = self.module_info(pc)?;
         let func = module.function_info(pc)?;
         let func_index = module.module.func_index(func.local_index);
-        let mut function_name = module.module.function_names.get(&func_index).cloned();
+        let wasm_name = module.module.function_name(func_index);
 
         // Resolve DWARF line info using offsets into the original ELF image.
         let get_line = |context: &addr2line::Context<crate::engine::mapped_binary::DwarfReader>,
@@ -87,8 +85,10 @@ impl GlobalFrameInfo {
                 && let Ok(Some(frame)) = frames.next()
                 && let Some(function) = frame.function
                 && let Ok(name) = function.raw_name()
-                && name != module.module.get_function_name(func_index)
-            {
+                && wasm_name.map_or_else(
+                    || name != format!("function_{}", func_index.as_u32()),
+                    |wasm_name| name != wasm_name,
+                ) {
                 Some(name.into_owned())
             } else {
                 None
@@ -96,9 +96,7 @@ impl GlobalFrameInfo {
 
             (func_start, instr, resolved_name)
         });
-        if let Some(resolved_name) = resolved_name {
-            function_name = Some(resolved_name);
-        }
+        let function_name = resolved_name.or_else(|| wasm_name.map(str::to_owned));
         Some(FrameInfo::new(
             module.module.name(),
             func_index.index() as u32,
@@ -173,34 +171,31 @@ pub(crate) fn register_with_source(
     image_base: usize,
     elf_data: Option<DebugInfoSource>,
 ) -> Option<GlobalFrameInfoRegistration> {
-    let trap_reader = elf_data
-        .clone()
-        .map(|source| TrapReader::new(source, image_base));
+    let trap_reader = elf_data.clone().map(TrapReader::new);
+    let mut functions = Vec::with_capacity(finished_functions.len());
     let mut min = usize::MAX;
-    let mut max = 0;
-    let mut functions = BTreeMap::new();
-    for (
-        i,
-        FunctionExtent {
-            ptr: start,
-            length: len,
-        },
-    ) in finished_functions.iter()
-    {
-        let start = **start as usize;
-        // End is the last byte of the function code.
-        let end = start + len - 1;
-        min = cmp::min(min, start);
-        max = cmp::max(max, end);
-        let func = FunctionInfo {
-            start,
-            local_index: i,
+    for (local_index, extent) in finished_functions {
+        let Some(last) = extent.length.checked_sub(1) else {
+            continue;
         };
-        assert!(functions.insert(end, func).is_none());
+        let start = extent.ptr.0 as usize;
+        let end = start.checked_add(last).expect("function address overflow");
+        min = min.min(start);
+        functions.push(FunctionInfo {
+            start,
+            end,
+            local_index,
+        });
     }
-    if functions.is_empty() {
-        return None;
+
+    // Native artifacts already supply functions in address order. The public
+    // registration API also accepts extents in arbitrary local-index order.
+    if !functions.is_sorted_by_key(|func| func.end) {
+        functions.sort_unstable_by_key(|func| func.end);
     }
+    assert!(functions.windows(2).all(|pair| pair[0].end != pair[1].end));
+    let max = functions.last()?.end;
+    let functions = functions.into_boxed_slice();
 
     let mut info = FRAME_INFO.write().unwrap();
     // Module code ranges must not overlap.
@@ -224,4 +219,62 @@ pub(crate) fn register_with_source(
     );
     assert!(prev.is_none());
     Some(GlobalFrameInfoRegistration { key: max })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmer_types::entity::PrimaryMap;
+
+    #[test]
+    fn frame_lookup_preserves_indices_boundaries_and_gaps() {
+        let code = [0_u8; 32];
+        let base = code.as_ptr() as usize;
+        let mut functions = PrimaryMap::new();
+        for (offset, length) in [(16, 4), (0, 4), (4, 1), (12, 0)] {
+            functions.push(FunctionExtent {
+                ptr: FunctionBodyPtr(code.as_ptr().wrapping_add(offset).cast()),
+                length,
+            });
+        }
+        let registration = register(
+            Arc::new(ModuleInfo::default()),
+            &functions.into_boxed_slice(),
+            base,
+            None,
+        )
+        .unwrap();
+        {
+            let info = FRAME_INFO.read().unwrap();
+            let lookup = |offset| {
+                info.module_info(base + offset)?
+                    .function_info(base + offset)
+                    .map(|func| func.local_index.index())
+            };
+            assert_eq!(lookup(0), Some(1));
+            assert_eq!(lookup(3), Some(1));
+            assert_eq!(lookup(4), Some(2));
+            assert_eq!(lookup(5), None);
+            assert_eq!(lookup(12), None);
+            assert_eq!(lookup(16), Some(0));
+            assert_eq!(lookup(19), Some(0));
+            assert_eq!(lookup(20), None);
+        }
+        drop(registration);
+        assert!(FRAME_INFO.read().unwrap().module_info(base).is_none());
+    }
+
+    #[test]
+    fn no_frames_for_empty_functions() {
+        let functions = PrimaryMap::new();
+        assert!(
+            register(
+                Arc::new(ModuleInfo::default()),
+                &functions.into_boxed_slice(),
+                0,
+                None
+            )
+            .is_none()
+        );
+    }
 }

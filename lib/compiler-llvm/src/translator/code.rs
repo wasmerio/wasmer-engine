@@ -7,7 +7,8 @@ use std::{
 
 use super::{
     intrinsics::{
-        CtxType, FunctionCache, GlobalCache, Intrinsics, MemoryCache, tbaa_label, type_to_llvm,
+        CtxType, FunctionCache, GlobalCache, Intrinsics, MemoryCache, global_tbaa_id,
+        memory_tbaa_id, tbaa_label, type_to_llvm,
     },
     // stackmap::{StackmapEntry, StackmapEntryKind, StackmapRegistry, ValueSemantic},
     state::{ControlFrame, ExtraInfo, IfElseState, PhiLocation, State, TagCatchInfo},
@@ -173,7 +174,7 @@ impl FuncTranslator {
         function_body: &FunctionBodyData,
         config: &LLVM,
         memory_styles: &PrimaryMap<MemoryIndex, MemoryStyle>,
-        _table_styles: &PrimaryMap<TableIndex, TableStyle>,
+        table_styles: &PrimaryMap<TableIndex, TableStyle>,
         host_interrupts: bool,
         target: &Triple,
         opt_style: OptimizationStyle,
@@ -233,7 +234,12 @@ impl FuncTranslator {
 
             let fallback_source_file = wasm_module.name();
             let (source_file, source_directory) = source_location
-                .map(|location| (location.file.as_str(), location.directory.as_str()))
+                .map(|location| {
+                    (
+                        self.source_map.file(location.file),
+                        self.source_map.directory(location.directory),
+                    )
+                })
                 .unwrap_or((&fallback_source_file, "."));
             let (dibuilder, compile_unit) = module.create_debug_info_builder(
                 true,
@@ -474,7 +480,7 @@ impl FuncTranslator {
             )?,
             unreachable_depth: 0,
             memory_styles,
-            _table_styles,
+            table_styles,
             module: &module,
             module_translation,
             signature_hashes,
@@ -505,7 +511,10 @@ impl FuncTranslator {
             if let Some((dibuilder, subprogram)) = debug_info.as_ref() {
                 let (line, column, scope) =
                     if let Some(location) = self.source_map.get(u64::from(original_pos)) {
-                        let file = dibuilder.create_file(&location.file, &location.directory);
+                        let file = dibuilder.create_file(
+                            self.source_map.file(location.file),
+                            self.source_map.directory(location.directory),
+                        );
                         // TODO: try caching the lexical scopes (might be a space saver)
                         let block = dibuilder.create_lexical_block(
                             subprogram.as_debug_info_scope(),
@@ -1416,7 +1425,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
         tbaa_label(
             self.module,
             self.intrinsics,
-            format!("memory {}", memory_index.as_u32()),
+            format!("memory {}", memory_tbaa_id(self.wasm_module, memory_index)),
             memaccess,
         );
         Ok(())
@@ -1844,7 +1853,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ptr_to_current_length,
                 } => {
                     // Bounds check it.
-                    let minimum = self.wasm_module.memories[memory_index].minimum;
+                    let minimum = self.wasm_module.memories[memory_index].minimum();
                     let value_size_v = intrinsics.i64_ty.const_int(value_size as u64, false);
                     let ptr_in_bounds = if offset.is_const() {
                         // When the offset is constant, if it's below the minimum
@@ -1872,7 +1881,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                             ));
 
                             let current_length = err!(builder.build_load(
-                                self.intrinsics.i32_ty,
+                                self.intrinsics.isize_ty,
                                 ptr_to_current_length,
                                 "current_length"
                             ))
@@ -1880,10 +1889,13 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                             tbaa_label(
                                 self.module,
                                 self.intrinsics,
-                                format!("memory {} length", memory_index.as_u32()),
+                                format!(
+                                    "memory {} length",
+                                    memory_tbaa_id(self.wasm_module, memory_index)
+                                ),
                                 current_length.as_instruction_value().unwrap(),
                             );
-                            let current_length = err!(builder.build_int_z_extend(
+                            let current_length = err!(builder.build_int_z_extend_or_bit_cast(
                                 current_length,
                                 intrinsics.i64_ty,
                                 "current_length_zextd"
@@ -1942,7 +1954,10 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     tbaa_label(
                         self.module,
                         self.intrinsics,
-                        format!("memory base_ptr {}", memory_index.as_u32()),
+                        format!(
+                            "memory base_ptr {}",
+                            memory_tbaa_id(self.wasm_module, memory_index)
+                        ),
                         ptr_to_base.as_instruction_value().unwrap(),
                     );
                     ptr_to_base
@@ -2410,7 +2425,7 @@ pub struct LLVMFunctionCodeGenerator<'ctx, 'a> {
     ctx: CtxType<'ctx, 'a>,
     unreachable_depth: usize,
     memory_styles: &'a PrimaryMap<MemoryIndex, MemoryStyle>,
-    _table_styles: &'a PrimaryMap<TableIndex, TableStyle>,
+    table_styles: &'a PrimaryMap<TableIndex, TableStyle>,
     module: &'a Module<'ctx>,
     module_translation: &'a ModuleTranslationState,
     signature_hashes: &'a PrimaryMap<SignatureIndex, SignatureHash>,
@@ -3382,7 +3397,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                         tbaa_label(
                             self.module,
                             self.intrinsics,
-                            format!("global {}", global_index.as_u32()),
+                            format!("global {}", global_tbaa_id(self.wasm_module, global_index)),
                             value.as_instruction_value().unwrap(),
                         );
                         self.state.push1(value);
@@ -3409,7 +3424,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                         tbaa_label(
                             self.module,
                             self.intrinsics,
-                            format!("global {}", global_index.as_u32()),
+                            format!("global {}", global_tbaa_id(self.wasm_module, global_index)),
                             store,
                         );
                     }
@@ -3725,7 +3740,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 let table_bound = if local_fixed_funcref_table.is_some() {
                     self.intrinsics
                         .i32_ty
-                        .const_int(table.minimum.into(), false)
+                        .const_int(table.minimum().into(), false)
                 } else {
                     let (_, table_bound) = *generic_table.as_ref().unwrap();
                     err!(self.builder.build_int_truncate(
@@ -3819,7 +3834,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ))
                     .into_pointer_value();
 
-                    if !table.readonly {
+                    if !self.table_styles[table_index].is_readonly() {
                         // trap if we're trying to call a null funcref
                         let funcref_not_null = err!(
                             self.builder
@@ -3944,7 +3959,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 err!(self.builder.build_unreachable());
                 self.builder.position_at_end(continue_block);
 
-                let callee_vmctx = if table.readonly {
+                let callee_vmctx = if self.table_styles[table_index].is_readonly() {
                     *vmctx
                 } else {
                     let ctx_ptr_ptr = self
@@ -11792,7 +11807,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                                 .tables
                                 .get(TableIndex::from_u32(table))
                                 .unwrap()
-                                .ty,
+                                .ty(),
                         )?,
                         "",
                     )

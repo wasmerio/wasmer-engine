@@ -13,6 +13,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+bytes.workspace = true
 serde = { workspace = true, features = ["derive", "rc"], optional = true }
 serde_bytes = { workspace = true, optional = true }
 thiserror.workspace = true
@@ -29,6 +30,7 @@ hex.workspace = true
 loupe = { workspace = true, optional = true }
 wasmparser = { workspace = true, default-features = false, optional = true }
 itertools.workspace = true
+strum.workspace = true
 blake3.workspace = true
 
 # `rand` uses `getrandom` transitively, and to be able to
@@ -49,7 +51,7 @@ default = ["std", "detect-wasm-features"]
 std = []
 core = []
 enable-serde = ["serde", "serde/std", "serde_bytes", "indexmap/serde"]
-artifact-size = ["dep:loupe"]
+artifact-size = ["dep:loupe", "loupe/enable-indexmap"]
 detect-wasm-features = ["dep:wasmparser"]
 
 [package.metadata.docs.rs]

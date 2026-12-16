@@ -62,6 +62,12 @@ pub fn run_wast(mut config: crate::Config, wast_path: &str) -> anyhow::Result<()
     // `liking.wast` has different wording but the same meaning
     wast.allow_trap_message("out of bounds memory access", "memory out of bounds");
     // V8-specific
+    if config.compiler == crate::Compiler::V8 {
+        wast.allow_trap_message(
+            "expected shared memory",
+            "Atomics.wait cannot be called in this context",
+        );
+    }
     wast.allow_trap_message("uninitialized element", "null function");
     wast.allow_trap_message("out of bounds table access", "table index is out of bounds");
     wast.allow_trap_message("out of bounds memory access", "memory access out of bounds");
@@ -113,6 +119,7 @@ pub fn run_wast(mut config: crate::Config, wast_path: &str) -> anyhow::Result<()
         "Insufficient resources: Table minimum",
         "Insufficient resources: Table maximum",
         "Insufficient resources: Total table",
+        "Insufficient resources: Table elements",
         // V8-specific
         "Validation error: only numeric types are supported in function signatures: Unsupported ref type:",
         "Validation error: Unsupported ref type:",

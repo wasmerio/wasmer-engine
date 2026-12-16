@@ -89,9 +89,20 @@ impl CraneliftCompiler {
         let memory_styles = &compile_info.memory_styles;
         let table_styles = &compile_info.table_styles;
         let module = &compile_info.module;
+        let num_threads = self.config.num_threads.get();
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(num_threads)
+            .build()
+            .unwrap();
         let source_map = Arc::new(
-            WasmSourceMap::new(module, module_translation_state, &function_body_inputs)
-                .map_err(CompileError::Codegen)?,
+            WasmSourceMap::for_debug_info_level(
+                self.config.debug_info_level,
+                &pool,
+                module,
+                module_translation_state,
+                &function_body_inputs,
+            )
+            .map_err(CompileError::Codegen)?,
         );
 
         let signatures = module
@@ -250,11 +261,6 @@ impl CraneliftCompiler {
             })
         };
 
-        let num_threads = self.config.num_threads.get();
-        let pool = rayon::ThreadPoolBuilder::new()
-            .num_threads(num_threads)
-            .build()
-            .unwrap();
         let object_files = {
             use wasmer_compiler::WASM_LARGE_FUNCTION_THRESHOLD;
 
@@ -361,8 +367,8 @@ impl CraneliftCompiler {
 }
 
 impl Compiler for CraneliftCompiler {
-    fn name(&self) -> &str {
-        "cranelift"
+    fn kind(&self) -> wasmer_types::CompilerKind {
+        wasmer_types::CompilerKind::Cranelift
     }
 
     fn uses_tail_call_conv(&self) -> bool {
@@ -402,6 +408,9 @@ impl Compiler for CraneliftCompiler {
         if self.host_interrupts_enabled() {
             components.push(Component::HostInterrupts);
         }
+        components.extend(Component::from_debug_info_level(
+            self.config.debug_info_level,
+        ));
 
         components
             .into_iter()

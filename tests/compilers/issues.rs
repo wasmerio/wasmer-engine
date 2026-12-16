@@ -198,9 +198,13 @@ fn call_with_static_data_pointers(mut config: crate::Config) -> Result<()> {
     let mut env = FunctionEnv::new(&mut store, env);
     let memory = Memory::new(
         &mut store,
-        MemoryType::new(Pages(1024), Some(Pages(2048)), false),
-    )
-    .unwrap();
+        MemoryType::new(
+            Pages::try_from_pages(1024)?,
+            Some(Pages::try_from_pages(2048)?),
+            false,
+        )
+        .unwrap(),
+    )?;
     env.as_mut(&mut store).memory = Some(memory.clone());
     let mut exports = Exports::new();
     exports.insert("memory", memory);
@@ -715,7 +719,7 @@ fn atomic_cmpxchg(mut config: crate::Config) -> Result<()> {
     let f: TypedFunction<(i32, i32, i32), i32> =
         instance.exports.get_typed_function(&store, "f")?;
 
-    assert_eq!(f.call(&mut store, 0, 0, 7)?, 0_42);
+    assert_eq!(f.call(&mut store, 0, 0, 7)?, 42);
     assert_eq!(f.call(&mut store, 0, 0, 9)?, 7_042);
     assert_eq!(f.call(&mut store, 0, 7, 11)?, 7_042);
     assert_eq!(f.call(&mut store, 0, 11, 0)?, 11_042);
@@ -754,9 +758,10 @@ fn atomic_rmw_add_race(mut config: crate::Config) -> Result<()> {
     "#;
 
     let mut store = config.store();
+    let pages = Pages::try_from_pages(MEMORY_PAGES as u32)?;
     let memory = Memory::new(
         &mut store,
-        MemoryType::new(MEMORY_PAGES as u32, Some(MEMORY_PAGES as u32), true),
+        MemoryType::new(pages, Some(pages), true).unwrap(),
     )?;
     let shared_memory = memory.as_shared(&store).context("memory is not shared")?;
 
@@ -1852,28 +1857,38 @@ fn table_huge(config: crate::Config) -> Result<()> {
         return Ok(());
     }
 
-    // It's fine to create all these table per se, the failure will occur during instantiation.
+    // It's fine to compile a module with a huge table, the failure will occur during instantiation.
     let mut store = config.store();
     Module::new(&store, "(module (table 10000000 funcref))")?;
 
+    // Host tables share the limit of the store with the tables of its instances.
     Table::new(
         &mut store,
         TableType::new(Type::FuncRef, 1, Some(10_000_000)),
         Value::FuncRef(None),
     )
     .unwrap();
-    Table::new(
-        &mut store,
+    for ty in [
         TableType::new(Type::FuncRef, 10_000_000, None),
-        Value::FuncRef(None),
-    )
-    .unwrap();
-    Table::new(
-        &mut store,
         TableType::new(Type::FuncRef, 10_000_000, Some(10_000_000)),
+    ] {
+        let err = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap_err();
+        assert!(
+            err.to_string()
+                .contains("exceed the room left in the store")
+        );
+    }
+
+    // So does growing them.
+    let table = Table::new(
+        &mut store,
+        TableType::new(Type::FuncRef, 999_998, None),
         Value::FuncRef(None),
     )
     .unwrap();
+    assert!(table.grow(&mut store, 2, Value::FuncRef(None)).is_err());
+    assert_eq!(table.grow(&mut store, 1, Value::FuncRef(None))?, 999_998);
+    assert_eq!(table.size(&store), 999_999);
 
     Ok(())
 }
@@ -1929,7 +1944,9 @@ fn static_memory_calls(enable_m0: bool) -> Result<()> {
 
     let tunables = BaseTunables::new();
     assert!(matches!(
-        tunables.memory_style(&MemoryType::new(1, Some(2), false)),
+        tunables.memory_style(
+            &MemoryType::new(Pages::ONE, Some(Pages::try_from_pages(2).unwrap()), false,).unwrap()
+        ),
         MemoryStyle::Static
     ));
     let mut engine = EngineBuilder::new(config).engine();
@@ -2321,7 +2338,11 @@ fn indirect_call_runtime_m0_abi(mut config: crate::Config) -> Result<()> {
             i32.const 0 i32.load local.get 0 i32.add))
     "#,
     )?;
-    let memory = Memory::new(&mut store, MemoryType::new(1, Some(1), false))?;
+    let page = Pages::ONE;
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(page, Some(page), false).unwrap(),
+    )?;
     memory.view(&store).write(0, &73_i32.to_le_bytes())?;
     let provider = Instance::new(
         &mut store,
@@ -2860,5 +2881,199 @@ fn dynamic_function_probes_large_values_array(mut config: crate::Config) -> Resu
 
     assert_stack_exhaustion_at_recursion_limit(&mut store, &run);
 
+    Ok(())
+}
+
+#[cfg(target_arch = "aarch64")]
+#[compiler_test(issues)]
+fn fpcr_is_preserved(mut config: crate::Config) -> Result<()> {
+    use std::arch::asm;
+
+    fn read_fpcr() -> u64 {
+        let value: u64;
+        unsafe { asm!("mrs {}, fpcr", out(reg) value) };
+        value
+    }
+
+    fn write_fpcr(value: u64) {
+        unsafe { asm!("msr fpcr, {}", in(reg) value) };
+    }
+
+    config.set_nan_canonicalization(true);
+    let wat = format!(
+        r#"(module
+          (func (export "add") (param f64) (result f64)
+            local.get 0 local.get 0 f64.add)
+          (func (export "add_far") (param f64) (result f64)
+            (local {})
+            local.get 0 local.get 0 f64.add
+            local.set 63
+            local.get 63))"#,
+        "f64 ".repeat(63)
+    );
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+
+    for name in ["add", "add_far"] {
+        let function = instance.exports.get_function(name)?;
+        let before = read_fpcr();
+        let result = function.call(&mut store, &[Value::F64(1.5)])?;
+        let after = read_fpcr();
+        // Restore before anything else: trap enables may be set.
+        write_fpcr(before);
+        assert_eq!(before, after, "{name}: FPCR {before:#x} -> {after:#x}");
+    }
+
+    Ok(())
+}
+
+/// `Memory::grow_at_least(min_size)` used to compute the page delta as `u64`
+/// and truncate it with `as u32`.
+#[compiler_test(issues)]
+fn memory_grow_at_least_page_delta_truncation(mut config: crate::Config) -> Result<()> {
+    let mut store = config.store();
+    let memory = Memory::new(
+        &mut store,
+        MemoryType::new(Pages::try_from_pages(1)?, None, false).unwrap(),
+    )?;
+
+    let page_size = WASM_PAGE_SIZE as u64;
+    let want: u64 = (1u64 << 32) * page_size + 2 * page_size;
+    let result = memory.grow_at_least(&mut store, want);
+    let have = memory.view(&store).data_size();
+    assert!(
+        result.is_err() || have >= want,
+        "grow_at_least({want:#x}) -> {result:?}; memory size now {have:#x} bytes"
+    );
+    Ok(())
+}
+
+/// A store only runs modules built by one compiler: code built by different
+/// compilers does not follow the same conventions, so a module built by
+/// another compiler than the first one instantiated in the store is rejected.
+#[cfg(all(feature = "llvm", feature = "cranelift"))]
+#[test]
+fn mixed_compilers_in_one_store_are_rejected() -> Result<()> {
+    use wasmer_compiler::EngineBuilder;
+
+    let llvm_engine: Engine = EngineBuilder::new(wasmer_compiler_llvm::LLVM::default())
+        .engine()
+        .into();
+    let cranelift_engine: Engine =
+        EngineBuilder::new(wasmer_compiler_cranelift::Cranelift::default())
+            .engine()
+            .into();
+
+    let wat = r#"(module (func (export "f") (result i32) i32.const 1))"#;
+    let llvm_module = Module::new(&llvm_engine, wat)?;
+    let cranelift_module = Module::new(&cranelift_engine, wat)?;
+
+    let mut store = Store::new(cranelift_engine);
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
+    let err = Instance::new(&mut store, &cranelift_module, &imports! {}).unwrap_err();
+    assert!(
+        matches!(
+            err,
+            InstantiationError::DifferentCompilers {
+                store: CompilerKind::LLVM,
+                module: CompilerKind::Cranelift,
+            }
+        ),
+        "unexpected error: {err}"
+    );
+
+    // Another module built by the compiler of the store is still accepted.
+    Instance::new(&mut store, &llvm_module, &imports! {})?;
+    Ok(())
+}
+
+/// Runs the exported `main` of an exception-handling module on a small Wasm
+/// stack, and expects its unbounded recursion to end in a clean stack overflow.
+fn assert_exceptions_stack_exhaustion(mut config: crate::Config, wat: &str) -> Result<()> {
+    if !matches!(
+        config.compiler,
+        crate::Compiler::Cranelift | crate::Compiler::LLVM
+    ) {
+        return Ok(());
+    }
+
+    config.set_wasm_stack_size(ByteSize::kib(8).as_u64() as usize);
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat2wasm(wat.as_bytes())?)?;
+    let instance = Instance::new(&mut store, &module, &imports! {})?;
+    let main = instance.exports.get_function("main")?;
+    // Run it twice: the first overflow must leave the store usable.
+    for _ in 0..2 {
+        let error = main
+            .call(&mut store, &[])
+            .expect_err("unbounded recursion must trap");
+        assert_eq!(error.message(), "call stack exhausted");
+    }
+    Ok(())
+}
+
+/// Recursion after a caught throw: exception allocation near the stack limit.
+///
+/// https://github.com/wasmerio/wasmer-engine/issues/37
+#[compiler_test(issues)]
+fn issue_37_recursive_try_table_throw(config: crate::Config) -> Result<()> {
+    assert_exceptions_stack_exhaustion(
+        config,
+        r#"
+        (module
+          (tag)
+          (func (export "main")
+            block
+              try_table (catch 0 0)
+                throw 0
+              end
+            end
+            call 0))
+        "#,
+    )
+}
+
+/// Chained `catch_ref`/`throw_ref` rethrows near the stack limit; the depth of
+/// `$wrap` selects which runtime path overflows (see the issue), so try several.
+///
+/// https://github.com/wasmerio/wasmer-engine/issues/41
+#[compiler_test(issues)]
+fn issue_41_chained_throw_ref_on_exhausted_stack(config: crate::Config) -> Result<()> {
+    for depth in 1..=5 {
+        let wat = format!(
+            r#"
+            (module
+              (type $i32_exnref (func (result i32 exnref)))
+              (tag $e-depth (param i32))
+              (export "main" (func $main))
+
+              (func $recurse (param $n i32)
+                local.get $n  i32.eqz
+                if  i32.const 0  throw $e-depth  end
+                block $h (type $i32_exnref) (result i32 exnref)
+                  try_table (type $i32_exnref) (result i32 exnref) (catch_ref $e-depth $h)
+                    local.get $n  i32.const 1  i32.sub  call $recurse  unreachable
+                  end
+                end
+                throw_ref)
+
+              (func $wrap (param i32) (result i32)
+                block $top (result exnref)
+                  try_table (result exnref) (catch_all_ref $top)
+                    local.get 0  call $recurse  unreachable
+                  end
+                end
+                drop  i32.const 0)
+
+              (func $main
+                i32.const {depth}  call $wrap  drop  call $main))
+            "#
+        );
+        assert_exceptions_stack_exhaustion(config.clone(), &wat)
+            .with_context(|| format!("depth {depth}"))?;
+    }
     Ok(())
 }

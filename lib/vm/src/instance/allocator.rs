@@ -186,7 +186,7 @@ impl InstanceAllocator {
                 let mem_offset = self
                     .offsets
                     .vmctx_vmmemory_definition(LocalMemoryIndex::new(i));
-                let mem_offset = usize::try_from(mem_offset).unwrap();
+                let mem_offset = usize::try_from(mem_offset.as_u32()).unwrap();
 
                 let new_ptr = NonNull::new_unchecked(base_ptr.add(mem_offset));
 
@@ -222,7 +222,7 @@ impl InstanceAllocator {
                 let table_offset = self
                     .offsets
                     .vmctx_vmtable_definition(LocalTableIndex::new(i));
-                let table_offset = usize::try_from(table_offset).unwrap();
+                let table_offset = usize::try_from(table_offset.as_u32()).unwrap();
 
                 let new_ptr = NonNull::new_unchecked(base_ptr.add(table_offset));
 
@@ -256,7 +256,7 @@ impl InstanceAllocator {
                 let global_offset = self
                     .offsets
                     .vmctx_vmglobal_definition(LocalGlobalIndex::new(i));
-                let global_offset = usize::try_from(global_offset).unwrap();
+                let global_offset = usize::try_from(global_offset.as_u32()).unwrap();
 
                 let new_ptr = NonNull::new_unchecked(base_ptr.add(global_offset));
                 out.push(new_ptr.cast());

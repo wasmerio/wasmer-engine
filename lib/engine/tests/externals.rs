@@ -62,12 +62,29 @@ fn global_set() -> Result<(), String> {
     let mut store = Store::default();
     let global_i32 = Global::new(&mut store, Value::I32(10)).map_err(|e| format!("{e:?}"))?;
     // Set on a constant should error
-    assert!(global_i32.set(&mut store, Value::I32(20)).is_err());
+    assert_eq!(
+        global_i32.set(&mut store, Value::I32(20)),
+        Err(GlobalError::Immutable)
+    );
 
     let global_i32_mut =
         Global::new_mut(&mut store, Value::I32(10)).map_err(|e| format!("{e:?}"))?;
     // Set on different type should error
-    assert!(global_i32_mut.set(&mut store, Value::I64(20)).is_err());
+    let mismatch = GlobalError::TypeMismatch {
+        expected: Type::I32,
+        found: Type::I64,
+    };
+    assert_eq!(
+        global_i32_mut.set(&mut store, Value::I64(20)),
+        Err(mismatch.clone())
+    );
+
+    // A host function can return the error as a `RuntimeError`, which still
+    // tells what it is. The JavaScript backend puts `user: ` before the
+    // message of such an error.
+    let error = RuntimeError::from(mismatch.clone());
+    assert_eq!(error.downcast_ref::<GlobalError>(), Some(&mismatch));
+    assert!(error.message().ends_with(&mismatch.to_string()));
 
     // Set on same type should succeed
     global_i32_mut
@@ -80,11 +97,8 @@ fn global_set() -> Result<(), String> {
 
 /// Asserts that `result` is the error a value of another store is refused
 /// with.
-fn assert_cross_store(result: Result<Global, RuntimeError>) {
-    let message = result.unwrap_err().message();
-    // `js` prefixes the message of an error with its kind.
-    let expected = "cross-`Store` values are not supported";
-    assert!(message.ends_with(expected), "{message}");
+fn assert_cross_store(result: Result<Global, GlobalError>) {
+    assert_eq!(result.unwrap_err(), GlobalError::DifferentStores);
 }
 
 #[engine_test]
@@ -228,12 +242,7 @@ fn global_new_refuses_what_js_cannot_create() {
 #[engine_test]
 fn table_new() -> Result<(), String> {
     let mut store = Store::default();
-    let table_type = TableType {
-        ty: Type::FuncRef,
-        minimum: 0,
-        maximum: None,
-        readonly: false,
-    };
+    let table_type = TableType::new(Type::FuncRef, 0, None);
     let f = Function::new_typed(&mut store, || {});
     let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f)))
         .map_err(|e| format!("{e:?}"))?;
@@ -272,9 +281,17 @@ fn table_get() -> Result<(), String> {
     Ok(())
 }
 
-/// The message of the error `result` is.
-fn error_message<T>(result: Result<T, RuntimeError>) -> String {
-    result.err().expect("an error").message()
+/// The error `result` is.
+fn table_error<T>(result: Result<T, TableError>) -> TableError {
+    result.err().expect("an error")
+}
+
+/// The signature mismatch `result` is refused for.
+fn type_mismatch<T>(result: Result<T, TableError>) -> FunctionTypeError {
+    match table_error(result) {
+        TableError::FunctionType(error) => error,
+        error => panic!("not a signature mismatch: {error}"),
+    }
 }
 
 #[engine_test]
@@ -305,24 +322,47 @@ fn table_get_typed_function() -> Result<(), String> {
         .map_err(|e| format!("{e:?}"))?;
     assert_eq!(double.call(&mut store, 21).unwrap(), 42);
 
-    // Neither is given with a signature that is not its own.
-    let mismatch = "don't match the actual types";
-    let arguments = error_message(table.get_typed_function::<i32, i32>(&mut store, 0));
-    assert!(arguments.contains(mismatch), "{arguments}");
-    let arguments = error_message(table.get_typed_function::<(), i32>(&mut store, 1));
-    assert!(arguments.contains(mismatch), "{arguments}");
-    let results = error_message(table.get_typed_function::<i32, ()>(&mut store, 1));
-    assert!(results.contains(mismatch), "{results}");
-    let both = error_message(table.get_typed_function::<(), ()>(&mut store, 1));
-    assert!(both.contains(mismatch), "{both}");
+    // Neither is given with a signature that is not its own: the error tells
+    // the signature of the function, and the one it was asked as.
+    let nullary_ty = FunctionType::new(vec![], vec![]);
+    let double_ty = FunctionType::new(vec![Type::I32], vec![Type::I32]);
+    let arguments = type_mismatch(table.get_typed_function::<i32, i32>(&mut store, 0));
+    assert_eq!(arguments.expected, nullary_ty);
+    assert_eq!(arguments.found, double_ty);
+    let arguments = type_mismatch(table.get_typed_function::<(), i32>(&mut store, 1));
+    assert_eq!(arguments.expected, double_ty);
+    assert_eq!(arguments.found, FunctionType::new(vec![], vec![Type::I32]));
+    let results = type_mismatch(table.get_typed_function::<i32, ()>(&mut store, 1));
+    assert_eq!(results.expected, double_ty);
+    assert_eq!(results.found, FunctionType::new(vec![Type::I32], vec![]));
+    let both = type_mismatch(table.get_typed_function::<(), ()>(&mut store, 1));
+    assert_eq!(both.expected, double_ty);
+    assert_eq!(both.found, nullary_ty);
+    let message = both.to_string();
+    assert!(message.contains("[I32] -> [I32]"), "{message}");
+    // The table gives the mismatch its own message.
+    assert_eq!(TableError::from(both).to_string(), message);
 
     // A null element, and indices past the end of the table.
-    let null = error_message(table.get_typed_function::<(), ()>(&mut store, 2));
-    assert!(null.contains("is null"), "{null}");
+    let null = table_error(table.get_typed_function::<(), ()>(&mut store, 2));
+    assert_eq!(null, TableError::NullElement { index: 2 });
     for index in [3, u32::MAX] {
-        let outside = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(outside.contains("out of bounds"), "{outside}");
+        let outside = table_error(table.get_typed_function::<(), ()>(&mut store, index));
+        let size = 3;
+        assert_eq!(
+            outside,
+            TableError::OutOfBounds {
+                index,
+                len: 1,
+                size
+            }
+        );
     }
+
+    // A host function can return the error as a `RuntimeError`, which still
+    // tells what it is.
+    let error = RuntimeError::from(null.clone());
+    assert_eq!(error.downcast_ref::<TableError>(), Some(&null));
 
     Ok(())
 }
@@ -337,8 +377,10 @@ fn table_get_typed_function_needs_a_table_of_functions() -> Result<(), String> {
     let ty = TableType::new(Type::ExternRef, 1, None);
     let table = Table::new(&mut store, ty, Value::ExternRef(None)).map_err(|e| format!("{e:?}"))?;
 
-    let message = error_message(table.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("does not hold functions"), "{message}");
+    let error = table_error(table.get_typed_function::<(), ()>(&mut store, 0));
+    let expected = Type::ExternRef;
+    let found = Type::FuncRef;
+    assert_eq!(error, TableError::TypeMismatch { expected, found });
 
     Ok(())
 }
@@ -367,13 +409,18 @@ fn js_table_get_typed_function_does_not_guess_a_signature() {
     let store_late = instance.exports.get_function("store_late").unwrap();
     store_late.call(&mut store, &[]).unwrap();
 
-    let unknown = "is unknown";
+    let is_unknown = |error: TableError| {
+        let unknown = matches!(&error, TableError::Unsupported(m) if m.contains("is unknown"));
+        assert!(unknown, "{error:?}");
+    };
     for index in [2, 3] {
         // Not even with the signature the function has.
-        let message = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
-        let message = error_message(table.get_typed_function::<i32, i32>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
+        is_unknown(table_error(
+            table.get_typed_function::<(), ()>(&mut store, index),
+        ));
+        is_unknown(table_error(
+            table.get_typed_function::<i32, i32>(&mut store, index),
+        ));
 
         // `get` gives the function as a `() -> ()` one, whatever it is, which
         // `typed` then takes its word for...
@@ -383,8 +430,9 @@ fn js_table_get_typed_function_does_not_guess_a_signature() {
         assert_eq!(guessed.ty(&store), FunctionType::new([], []));
         assert!(guessed.typed::<(), ()>(&store).is_ok());
         // ... and that guess does not become the signature of the function.
-        let message = error_message(table.get_typed_function::<(), ()>(&mut store, index));
-        assert!(message.contains(unknown), "{message}");
+        is_unknown(table_error(
+            table.get_typed_function::<(), ()>(&mut store, index),
+        ));
     }
 
     // A function known to be a `() -> ()` one is told from those.
@@ -409,15 +457,17 @@ fn js_table_get_typed_function_gives_no_plain_javascript_function() {
     let functions = Table::new(&mut store, ty, Value::FuncRef(None)).unwrap();
     let js_functions: js_sys::WebAssembly::Table = functions.as_jsvalue(&store).unchecked_into();
     assert!(js_functions.set(0, &plain).is_err());
-    let message = error_message(functions.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("is null"), "{message}");
+    let error = table_error(functions.get_typed_function::<(), ()>(&mut store, 0));
+    assert_eq!(error, TableError::NullElement { index: 0 });
 
     let ty = TableType::new(Type::ExternRef, 1, None);
     let references = Table::new(&mut store, ty, Value::ExternRef(None)).unwrap();
     let js_references: js_sys::WebAssembly::Table = references.as_jsvalue(&store).unchecked_into();
     js_references.set_raw(0, &plain).unwrap();
-    let message = error_message(references.get_typed_function::<(), ()>(&mut store, 0));
-    assert!(message.contains("does not hold functions"), "{message}");
+    let error = table_error(references.get_typed_function::<(), ()>(&mut store, 0));
+    let expected = Type::ExternRef;
+    let found = Type::FuncRef;
+    assert_eq!(error, TableError::TypeMismatch { expected, found });
 }
 
 #[engine_test]
@@ -431,12 +481,7 @@ fn table_set() -> Result<(), String> {
     {
         let mut store = Store::default();
 
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: None,
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, None);
         let extern_ref = ExternRef::new(&mut store, 0u32);
         let table = Table::new(
             &mut store,
@@ -512,12 +557,7 @@ fn table_grow() -> Result<(), String> {
     #[cfg(feature = "sys")]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::FuncRef,
-            minimum: 0,
-            maximum: Some(10),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::FuncRef, 0, Some(10));
         let f = Function::new_typed(&mut store, |num: i32| num + 1);
         let table = Table::new(&mut store, table_type, Value::FuncRef(Some(f.clone())))
             .map_err(|e| format!("{e:?}"))?;
@@ -547,12 +587,7 @@ fn table_copy() -> Result<(), String> {
     #[cfg(all(feature = "sys", not(feature = "v8-default")))]
     {
         let mut store = Store::default();
-        let table_type = TableType {
-            ty: Type::ExternRef,
-            minimum: 1,
-            maximum: Some(1),
-            readonly: false,
-        };
+        let table_type = TableType::new(Type::ExternRef, 1, Some(1));
         // Three tables, so that a copy between two of them can reach the one
         // next to either, and one of them is the last in the store.
         let tables = (1..=3u32)
@@ -589,15 +624,171 @@ fn table_copy() -> Result<(), String> {
 }
 
 #[engine_test]
+fn table_fill() -> Result<(), String> {
+    // The default v8 backend has no extern refs, and a js table only takes
+    // the functions that Wasm exports: this needs the default store to be a
+    // `sys` one.
+    #[cfg(all(feature = "sys", not(feature = "v8-default")))]
+    {
+        let mut store = Store::default();
+        let table_type = TableType::new(Type::ExternRef, 4, Some(4));
+        let number = |store: &mut Store, n: u32| Value::ExternRef(Some(ExternRef::new(store, n)));
+        let zero = number(&mut store, 0);
+        let table = Table::new(&mut store, table_type, zero).map_err(|e| format!("{e:?}"))?;
+        let read = |store: &mut Store| -> Vec<u32> {
+            (0..4)
+                .map(|index| match table.get(store, index) {
+                    Some(Value::ExternRef(Some(ext))) => *ext.downcast::<u32>(store).unwrap(),
+                    other => panic!("unexpected table element: {other:?}"),
+                })
+                .collect()
+        };
+
+        let seven = number(&mut store, 7);
+        table
+            .fill(&mut store, 1, seven.clone(), 2)
+            .map_err(|e| format!("{e:?}"))?;
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+
+        // Nothing to fill at the end of the table is in bounds.
+        table
+            .fill(&mut store, 4, seven.clone(), 0)
+            .map_err(|e| format!("{e:?}"))?;
+
+        // A range that ends after the table sets none of its elements.
+        let nine = number(&mut store, 9);
+        assert!(table.fill(&mut store, 3, nine.clone(), 2).is_err());
+        assert!(table.fill(&mut store, 5, nine.clone(), 0).is_err());
+        assert!(table.fill(&mut store, u32::MAX, nine, 2).is_err());
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+
+        // A value the table cannot hold, and one of another store.
+        assert!(table.fill(&mut store, 0, Value::FuncRef(None), 1).is_err());
+        let mut other_store = Store::default();
+        let foreign = number(&mut other_store, 1);
+        assert!(table.fill(&mut store, 0, foreign, 1).is_err());
+        assert_eq!(read(&mut store), [0, 7, 7, 0]);
+    }
+
+    Ok(())
+}
+
+#[engine_test]
+fn table_errors_tell_their_cause() -> Result<(), String> {
+    // As `table_fill`: this needs the default store to be a `sys` one.
+    #[cfg(all(feature = "sys", not(feature = "v8-default")))]
+    {
+        let mut store = Store::default();
+        let table_type = TableType::new(Type::ExternRef, 2, Some(3));
+        let null = || Value::ExternRef(None);
+        let table = Table::new(&mut store, table_type, null()).map_err(|e| format!("{e:?}"))?;
+
+        // A value that is not of the type of the elements.
+        let mismatch = |found| TableError::TypeMismatch {
+            expected: Type::ExternRef,
+            found,
+        };
+        assert_eq!(
+            Table::new(&mut store, table_type, Value::FuncRef(None)).err(),
+            Some(mismatch(Type::FuncRef))
+        );
+        assert_eq!(
+            table.set(&mut store, 0, Value::I32(1)),
+            Err(mismatch(Type::I32))
+        );
+        assert_eq!(
+            table.grow(&mut store, 1, Value::FuncRef(None)),
+            Err(mismatch(Type::FuncRef))
+        );
+
+        // An index after the table.
+        assert_eq!(
+            table.set(&mut store, 2, null()),
+            Err(TableError::OutOfBounds {
+                index: 2,
+                len: 1,
+                size: 2
+            })
+        );
+        assert_eq!(
+            Table::copy(&mut store, &table, 1, &table, 0, 2),
+            Err(TableError::OutOfBounds {
+                index: 1,
+                len: 2,
+                size: 2
+            })
+        );
+
+        // More elements than the maximum of the table.
+        assert_eq!(
+            table.grow(&mut store, 2, null()),
+            Err(TableError::CouldNotGrow {
+                current: 2,
+                delta: 2
+            })
+        );
+        assert_eq!(table.grow(&mut store, 1, null()), Ok(2));
+
+        // A value, and a table, of another store.
+        let mut other_store = Store::default();
+        let foreign = Value::ExternRef(Some(ExternRef::new(&mut other_store, 1u32)));
+        assert_eq!(
+            table.set(&mut store, 0, foreign),
+            Err(TableError::DifferentStores)
+        );
+        let foreign_table =
+            Table::new(&mut other_store, table_type, null()).map_err(|e| format!("{e:?}"))?;
+        assert_eq!(
+            Table::copy(&mut store, &table, 0, &foreign_table, 0, 1),
+            Err(TableError::DifferentStores)
+        );
+
+        // A host function can return the error as a `RuntimeError`, which
+        // still tells what it is.
+        let error = RuntimeError::from(TableError::DifferentStores);
+        assert_eq!(
+            error.downcast_ref::<TableError>(),
+            Some(&TableError::DifferentStores)
+        );
+    }
+
+    Ok(())
+}
+
+#[engine_test]
+fn exports_give_tags() -> Result<(), String> {
+    let mut store = Store::default();
+    let tag = Tag::new(&mut store, [Type::I32]).map_err(|e| format!("{e:?}"))?;
+    let global = Global::new(&mut store, Value::I32(1)).map_err(|e| format!("{e:?}"))?;
+
+    let mut exports = Exports::new();
+    exports.insert("tag", tag.clone());
+    exports.insert("global", global);
+
+    assert_eq!(exports.get_tag("tag").map_err(|e| format!("{e:?}"))?, &tag);
+    assert!(matches!(
+        exports.get_tag("global"),
+        Err(ExportError::IncompatibleType)
+    ));
+    assert!(matches!(
+        exports.get_tag("missing"),
+        Err(ExportError::Missing(_))
+    ));
+
+    let tags: Vec<_> = exports.iter().tags().collect();
+    assert_eq!(tags.len(), 1);
+    assert_eq!(tags[0].0, "tag");
+    assert_eq!(tags[0].1, &tag);
+
+    Ok(())
+}
+
+#[engine_test]
 fn memory_new() -> Result<(), String> {
     let mut store = Store::default();
-    let memory_type = MemoryType {
-        shared: false,
-        minimum: Pages(0),
-        maximum: Some(Pages(10)),
-    };
+    let memory_type = MemoryType::new(0, Some(10), false).map_err(|err| err.to_string())?;
     let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(memory.view(&store).size(), Pages(0));
+    assert_eq!(memory.view(&store).size(), Pages::ZERO);
     assert_eq!(memory.ty(&store), memory_type);
     Ok(())
 }
@@ -608,10 +799,11 @@ fn memory_ty_round_trips_in_v8() -> Result<(), String> {
     let engine: Engine = wasmer_engine::v8::V8::new().into();
     let mut store = Store::new(engine);
 
+    let max = Pages::try_from_pages(2).map_err(|err| err.to_string())?;
     for memory_type in [
-        MemoryType::new(Pages(1), None, false),
-        MemoryType::new(Pages(1), Some(Pages(2)), false),
-        MemoryType::new(Pages(1), Some(Pages(2)), true),
+        MemoryType::new(Pages::ONE, None, false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), false).unwrap(),
+        MemoryType::new(Pages::ONE, Some(max), true).unwrap(),
     ] {
         let memory = Memory::new(&mut store, memory_type).map_err(|e| format!("{e:?}"))?;
         assert_eq!(memory.ty(&store), memory_type);
@@ -623,27 +815,31 @@ fn memory_ty_round_trips_in_v8() -> Result<(), String> {
 #[engine_test]
 fn memory_grow() -> Result<(), String> {
     let mut store = Store::default();
-    let desc = MemoryType::new(Pages(10), Some(Pages(16)), false);
+    let pages = |count| Pages::try_from_pages(count).map_err(|err| err.to_string());
+    let min = pages(10)?;
+    let desc = MemoryType::new(min, Some(pages(16)?), false).unwrap();
     let memory = Memory::new(&mut store, desc).map_err(|e| format!("{e:?}"))?;
-    assert_eq!(memory.view(&store).size(), Pages(10));
+    assert_eq!(memory.view(&store).size(), min);
 
-    let result = memory.grow(&mut store, Pages(2)).unwrap();
-    assert_eq!(result, Pages(10));
-    assert_eq!(memory.view(&store).size(), Pages(12));
+    let result = memory
+        .grow(&mut store, pages(2)?)
+        .map_err(|err| err.to_string())?;
+    assert_eq!(result, min);
+    assert_eq!(memory.view(&store).size().pages(), 12);
 
-    let result = memory.grow(&mut store, Pages(10));
+    let result = memory.grow(&mut store, min);
     assert_eq!(
         result,
         Err(MemoryError::CouldNotGrow {
-            current: 12.into(),
-            attempted_delta: 10.into()
+            current: pages(12)?,
+            attempted_delta: min,
         })
     );
 
     // JS will never give BadMemory unless V8 is broken somehow
     #[cfg(feature = "sys")]
     {
-        let bad_desc = MemoryType::new(Pages(15), Some(Pages(10)), false);
+        let bad_desc = MemoryType::new(pages(15)?, Some(min), false).unwrap();
         let bad_result = Memory::new(&mut store, bad_desc);
         assert!(matches!(bad_result, Err(MemoryError::InvalidMemory { .. })));
     }
@@ -864,27 +1060,54 @@ fn exception_new_checks_its_arguments() -> Result<(), String> {
         let exception = Exception::new(&mut store, &tag, &[Value::I32(1)]);
         assert_eq!(exception.unwrap().payload(&mut store), vec![Value::I32(1)]);
 
-        // The payload must have one value of each parameter's type.
-        assert!(Exception::new(&mut store, &tag, &[]).is_err());
-        assert!(Exception::new(&mut store, &tag, &[Value::I32(1), Value::I32(2)]).is_err());
-        assert!(Exception::new(&mut store, &tag, &[Value::I64(1)]).is_err());
+        // The payload must have one value of each parameter's type: the
+        // error tells the types of both.
+        let payloads: [&[Value]; 3] = [&[], &[Value::I32(1), Value::I32(2)], &[Value::I64(1)]];
+        for payload in payloads {
+            let mismatch = ExceptionError::PayloadMismatch {
+                expected: vec![Type::I32],
+                found: payload.iter().map(Value::ty).collect(),
+            };
+            let error = Exception::new(&mut store, &tag, payload).unwrap_err();
+            assert_eq!(error, mismatch);
+        }
 
         // The tag and the references of the payload must be of the store.
         let mut other = Store::default();
         let foreign_tag = Tag::new(&mut other, [Type::I32]).unwrap();
-        assert!(Exception::new(&mut store, &foreign_tag, &[Value::I32(1)]).is_err());
+        assert_eq!(
+            Exception::new(&mut store, &foreign_tag, &[Value::I32(1)]).unwrap_err(),
+            ExceptionError::DifferentStores
+        );
         let ref_tag = Tag::new(&mut store, [Type::ExternRef]).unwrap();
         let foreign = Value::ExternRef(Some(ExternRef::new(&mut other, 0u32)));
-        assert!(Exception::new(&mut store, &ref_tag, &[foreign]).is_err());
+        assert_eq!(
+            Exception::new(&mut store, &ref_tag, &[foreign]).unwrap_err(),
+            ExceptionError::DifferentStores
+        );
+
+        // A host function can return the error as a `RuntimeError`, which
+        // still tells what it is.
+        let error = Exception::new(&mut store, &tag, &[]).unwrap_err();
+        let runtime_error = RuntimeError::from(error.clone());
+        assert_eq!(runtime_error.downcast_ref::<ExceptionError>(), Some(&error));
     }
 
     // Only `sys` has exceptions: other default stores refuse them.
     #[cfg(not(all(feature = "sys", not(feature = "v8-default"))))]
-    assert!(Exception::new(&mut store, &tag, &[Value::I32(1)]).is_err());
+    assert!(matches!(
+        Exception::new(&mut store, &tag, &[Value::I32(1)]),
+        Err(ExceptionError::Unsupported(_))
+    ));
 
     // `js` has tags of numbers only.
     #[cfg(feature = "js")]
-    assert!(Tag::new(&mut store, [Type::ExternRef]).is_err());
+    {
+        let error = Tag::new(&mut store, [Type::ExternRef]).unwrap_err();
+        assert!(matches!(error, TagError::Unsupported(_)), "{error:?}");
+        let runtime_error = RuntimeError::from(error.clone());
+        assert_eq!(runtime_error.downcast_ref::<TagError>(), Some(&error));
+    }
 
     Ok(())
 }
@@ -912,7 +1135,10 @@ fn dynamic_functions_are_refused_as_funcrefs() -> anyhow::Result<()> {
         assert!(global.set(&mut store, funcref(&dynamic)).is_err());
 
         let tag = Tag::new(&mut store, [Type::FuncRef])?;
-        assert!(Exception::new(&mut store, &tag, &[funcref(&dynamic)]).is_err());
+        assert!(matches!(
+            Exception::new(&mut store, &tag, &[funcref(&dynamic)]),
+            Err(ExceptionError::Unsupported(_))
+        ));
 
         let module = Module::new(
             &store,

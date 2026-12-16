@@ -1,7 +1,7 @@
 use wasmer_types::{TagType, Type};
 
 use crate::{
-    AsStoreMut, AsStoreRef, BackendTag, RuntimeError, TagKind,
+    AsStoreMut, AsStoreRef, BackendTag, TagError, TagKind,
     js::vm::VMTag,
     vm::{VMExtern, VMExternTag},
 };
@@ -23,7 +23,7 @@ impl Tag {
     pub fn new<P: Into<Box<[Type]>>>(
         _store: &mut impl AsStoreMut,
         params: P,
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, TagError> {
         let descriptor = js_sys::Object::new();
         let params: Box<[Type]> = params.into();
         let parameters = params
@@ -33,16 +33,18 @@ impl Tag {
                 Type::I64 => Ok("i64"),
                 Type::F32 => Ok("f32"),
                 Type::F64 => Ok("f64"),
-                other => Err(RuntimeError::new(format!(
+                other => Err(TagError::Unsupported(format!(
                     "a tag parameter of type {other} is not supported by the js backend"
                 ))),
             })
             .collect::<Result<Vec<_>, _>>()?;
         js_sys::Reflect::set(&descriptor, &"parameters".into(), &parameters.into())
-            .map_err(|_| RuntimeError::new("could not describe the tag to the JavaScript host"))?;
+            .map_err(|_| {
+                TagError::Generic("could not describe the tag to the JavaScript host".to_owned())
+            })?;
 
         let tag = js_sys::WebAssembly::Tag::new(&descriptor).map_err(|error| {
-            RuntimeError::new(format!(
+            TagError::Generic(format!(
                 "the JavaScript host could not make the tag: {}",
                 error.as_string().unwrap_or_else(|| format!("{error:?}"))
             ))

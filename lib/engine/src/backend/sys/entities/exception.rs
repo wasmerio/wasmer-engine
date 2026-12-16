@@ -2,7 +2,7 @@
 
 use wasmer_vm::StoreHandle;
 
-use crate::{AsStoreMut, AsStoreRef, RuntimeError, Value};
+use crate::{AsStoreMut, AsStoreRef, ExceptionError, Value};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// A WebAssembly `exnref` in the `sys` runtime.
@@ -17,37 +17,28 @@ impl Exception {
         store: &mut impl AsStoreMut,
         tag: &crate::sys::tag::Tag,
         payload: &[Value],
-    ) -> Result<Self, RuntimeError> {
+    ) -> Result<Self, ExceptionError> {
         if !tag.is_from_store(store) {
-            return Err(RuntimeError::new(
-                "the tag of an exception must come from its store",
-            ));
+            return Err(ExceptionError::DifferentStores);
         }
 
         let store_objects = store.as_store_ref().objects().as_sys();
         let tag_ty = tag.handle.get(store_objects).signature.params();
-        if tag_ty.len() != payload.len() {
-            return Err(RuntimeError::new(format!(
-                "the tag takes {} values, but the payload has {}",
-                tag_ty.len(),
-                payload.len()
-            )));
+        if !payload.iter().map(Value::ty).eq(tag_ty.iter().copied()) {
+            return Err(ExceptionError::PayloadMismatch {
+                expected: tag_ty.to_vec(),
+                found: payload.iter().map(Value::ty).collect(),
+            });
         }
-        for (i, (value, ty)) in payload.iter().zip(tag_ty).enumerate() {
-            if value.ty() != *ty {
-                return Err(RuntimeError::new(format!(
-                    "payload value {i} is of type {}, but the tag takes {ty}",
-                    value.ty()
-                )));
-            }
+        for value in payload {
             // A reference is stored raw, so it must be one of this store.
             if !value.is_from_store(store) {
-                return Err(RuntimeError::new(format!(
-                    "payload value {i} comes from another store"
-                )));
+                return Err(ExceptionError::DifferentStores);
             }
             if !value.is_funcref_usable(store) {
-                return Err(crate::entities::function::dynamic_funcref_error());
+                return Err(ExceptionError::Unsupported(
+                    crate::entities::function::DYNAMIC_FUNCREF.to_string(),
+                ));
             }
         }
 

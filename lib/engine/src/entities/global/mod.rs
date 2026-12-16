@@ -1,6 +1,6 @@
 use crate::{
     ExportError, Exportable, Extern,
-    error::RuntimeError,
+    error::GlobalError,
     store::{AsStoreMut, AsStoreRef},
     value::Value,
     vm::{VMExtern, VMExternGlobal},
@@ -54,7 +54,7 @@ impl Global {
     /// So will a value of a type the backend of `store` cannot create a
     /// global of: an `externref` or an exception reference on `v8`; a
     /// reference, a `v128` or an `i64` on `js`.
-    pub fn new(store: &mut impl AsStoreMut, val: Value) -> Result<Self, RuntimeError> {
+    pub fn new(store: &mut impl AsStoreMut, val: Value) -> Result<Self, GlobalError> {
         BackendGlobal::from_value(store, val, Mutability::Const).map(Self)
     }
 
@@ -85,7 +85,7 @@ impl Global {
     ///
     /// assert!(Global::new_mut(&mut store, Value::FuncRef(Some(f))).is_err());
     /// ```
-    pub fn new_mut(store: &mut impl AsStoreMut, val: Value) -> Result<Self, RuntimeError> {
+    pub fn new_mut(store: &mut impl AsStoreMut, val: Value) -> Result<Self, GlobalError> {
         BackendGlobal::from_value(store, val, Mutability::Var).map(Self)
     }
 
@@ -161,10 +161,10 @@ impl Global {
     /// #
     /// let g = Global::new(&mut store, Value::I32(1)).unwrap();
     ///
-    /// // This results in an error: `RuntimeError`.
+    /// // This results in an error: `GlobalError`.
     /// g.set(&mut store, Value::I64(2)).unwrap();
     /// ```
-    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), RuntimeError> {
+    pub fn set(&self, store: &mut impl AsStoreMut, val: Value) -> Result<(), GlobalError> {
         self.0.set(store, val)
     }
 

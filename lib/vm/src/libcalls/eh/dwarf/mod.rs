@@ -4,7 +4,6 @@
 
 // This module is used only by x86_64-pc-windows-gnu for now, but we
 // are compiling it everywhere to avoid regressions.
-#![allow(unused)]
 #![forbid(unsafe_op_in_unsafe_fn)]
 
 pub mod eh;
