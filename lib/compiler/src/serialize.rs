@@ -35,14 +35,9 @@ impl CompileModuleInfo {
     /// Validate the metadata before sharing any of its payloads with the module.
     pub(crate) fn deserialize_mapped(bytes: Bytes) -> Result<Self, DeserializeError> {
         let archive = Self::archive_from_slice_checked(&bytes)?;
-        // Release the pool's Arc before restoring the count, so Arc::make_mut
-        // does not clone the module and all its function names.
-        let info = rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(
-            archive,
-            &mut wasmer_types::MappedDeserializer::new(&bytes),
-        )
-        .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))?;
-        Ok(info.with_segment_count())
+        rkyv::api::deserialize_using::<Self, _, rkyv::rancor::Error>(archive, &mut &bytes)
+            .map(Self::with_segment_count)
+            .map_err(|e| DeserializeError::CorruptedBinary(e.to_string()))
     }
 
     /// Access archived compilation metadata without validation.
@@ -150,8 +145,10 @@ mod tests {
             mapped.data_initializers.iter().next().unwrap().1.as_ptr(),
             payload.as_ptr()
         );
-        assert!(range.contains(&mapped.module.custom_sections_data[custom].as_ptr()));
-        assert!(range.contains(&mapped.module.passive_data[&passive].as_ptr()));
+        let custom_bytes = mapped.module.custom_sections_data[custom].clone();
+        let passive_bytes = mapped.module.passive_data[&passive].clone();
+        assert!(range.contains(&custom_bytes.as_ptr()));
+        assert!(range.contains(&passive_bytes.as_ptr()));
         drop(bytes);
         assert_eq!(
             mapped.module.get_function_name(named),
@@ -163,6 +160,8 @@ mod tests {
             original
         );
         drop(mapped);
+        assert_eq!(custom_bytes.as_ref(), b"custom");
+        assert_eq!(passive_bytes.as_ref(), b"passive");
         assert_eq!(segments.iter().next().unwrap().1, b"active");
         assert_eq!(owned.data_initializers, segments);
     }

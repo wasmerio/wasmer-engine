@@ -46,7 +46,7 @@ pub struct DataInitializer {
 #[rkyv(derive(Debug))]
 pub struct DataInitializers {
     segments: Box<[DataInitializer]>,
-    #[rkyv(with = crate::metadata::AsBox)]
+    #[rkyv(with = crate::metadata::Payload)]
     data: Bytes,
 }
 
@@ -89,8 +89,8 @@ impl DataInitializers {
     }
 }
 
-impl<D: rkyv::rancor::Fallible + crate::PayloadSource + ?Sized> RkyvDeserialize<DataInitializers, D>
-    for ArchivedDataInitializers
+impl<D: rkyv::rancor::Fallible + crate::metadata::PayloadSource + ?Sized>
+    RkyvDeserialize<DataInitializers, D> for ArchivedDataInitializers
 where
     D::Error: rkyv::rancor::Source,
     rkyv::Archived<Box<[DataInitializer]>>: RkyvDeserialize<Box<[DataInitializer]>, D>,

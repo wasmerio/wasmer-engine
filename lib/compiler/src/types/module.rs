@@ -26,7 +26,8 @@ use wasmer_types::{
 pub struct CompileModuleInfo {
     /// The features used for compiling the module
     pub features: Features,
-    /// The module information
+    /// The module occurs once in this archive. Sharing starts at runtime.
+    #[rkyv(with = rkyv::with::Unshare)]
     pub module: Arc<ModuleInfo>,
     /// The memory styles used for compiling.
     ///

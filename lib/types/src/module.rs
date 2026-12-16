@@ -17,7 +17,7 @@ use crate::{
 use bytes::Bytes;
 use indexmap::IndexMap;
 use itertools::Itertools;
-use rkyv::rancor::{Fallible, Source, Trace};
+use rkyv::rancor::Fallible;
 use rkyv::{Archive, Deserialize as RkyvDeserialize, Serialize as RkyvSerialize};
 #[cfg(feature = "enable-serde")]
 use serde::{Deserialize, Serialize};
@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 ///
 /// It is stored in every native artifact, and an artifact with another
 /// version, or none, fails to load.
-pub const ARTIFACT_VERSION: u32 = 39;
+pub const ARTIFACT_VERSION: u32 = 40;
 
 #[derive(Debug, Clone, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
@@ -347,7 +347,7 @@ pub struct ArchivableModuleInfo {
     start_function: Option<FunctionIndex>,
     table_initializers: Vec<TableInitializer>,
     passive_elements: BTreeMap<ElemIndex, Box<[FunctionIndex]>>,
-    #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::AsArc>)]
+    #[rkyv(with = rkyv::with::MapKV<rkyv::with::Identity, crate::metadata::Payload>)]
     passive_data: BTreeMap<DataIndex, Bytes>,
     global_initializers: PrimaryMap<LocalGlobalIndex, GlobalInit>,
     function_names: SecondaryMap<FunctionIndex, String>,
@@ -364,7 +364,7 @@ pub struct ArchivableModuleInfo {
     custom_sections: IndexMap<String, CustomSectionIndex>,
     // PrimaryMap archives its Vec and a zero-sized PhantomData. Map the
     // elements of the underlying Vec without allocating another container.
-    #[rkyv(with = rkyv::with::Map<crate::metadata::AsBox>)]
+    #[rkyv(with = rkyv::with::Map<crate::metadata::Payload>)]
     custom_sections_data: Vec<Bytes>,
     num_imported_functions: usize,
     num_imported_tables: usize,
@@ -459,20 +459,17 @@ impl Archive for ModuleInfo {
     }
 }
 
-impl<S: rkyv::ser::Allocator + rkyv::ser::Writer + rkyv::ser::Sharing + Fallible + ?Sized>
-    RkyvSerialize<S> for ModuleInfo
+impl<S: Fallible + ?Sized> RkyvSerialize<S> for ModuleInfo
 where
-    <S as Fallible>::Error: rkyv::rancor::Source + rkyv::rancor::Trace,
+    ArchivableModuleInfo: RkyvSerialize<S>,
 {
     fn serialize(&self, serializer: &mut S) -> Result<Self::Resolver, S::Error> {
         ArchivableModuleInfo::from(self).serialize(serializer)
     }
 }
 
-impl<D: rkyv::de::Pooling + Fallible + ?Sized> RkyvDeserialize<ModuleInfo, D>
-    for ArchivedArchivableModuleInfo
+impl<D: Fallible + ?Sized> RkyvDeserialize<ModuleInfo, D> for ArchivedArchivableModuleInfo
 where
-    D::Error: Source + Trace,
     Self: RkyvDeserialize<ArchivableModuleInfo, D>,
 {
     fn deserialize(&self, deserializer: &mut D) -> Result<ModuleInfo, D::Error> {
