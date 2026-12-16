@@ -2999,7 +2999,7 @@ fn assert_exceptions_stack_exhaustion(mut config: crate::Config, wat: &str) -> R
         return Ok(());
     }
 
-    config.set_wasm_stack_size(ByteSize::kib(64).as_u64() as usize);
+    config.set_wasm_stack_size(ByteSize::kib(8).as_u64() as usize);
 
     let mut store = config.store();
     let module = Module::new(&store, wat2wasm(wat.as_bytes())?)?;
