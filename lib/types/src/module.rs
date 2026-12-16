@@ -33,7 +33,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 ///
 /// It is stored in every native artifact, and an artifact with another
 /// version, or none, fails to load.
-pub const ARTIFACT_VERSION: u32 = 40;
+pub const ARTIFACT_VERSION: u32 = 34;
 
 #[derive(Debug, Clone, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
