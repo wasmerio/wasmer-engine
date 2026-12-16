@@ -448,7 +448,7 @@ impl fmt::Display for GlobalType {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialEq))]
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialEq))]
 pub struct InitExpr {
     /// Operators in stack-machine order, excluding the terminating `end`.
     pub ops: Box<[InitExprOp]>,
@@ -473,7 +473,7 @@ impl InitExpr {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-#[rkyv(derive(Debug), compare(PartialEq))]
+#[rkyv(derive(Debug, PartialEq, Eq), compare(PartialEq))]
 #[repr(u8)]
 pub enum InitExprOp {
     /// A `global.get` of an `i32` global.

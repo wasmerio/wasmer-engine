@@ -27,168 +27,135 @@ pub struct TableInitializer {
     pub elements: Box<[FunctionIndex]>,
 }
 
-/// A memory index and offset within that memory where a data initialization
-/// should be performed.
+/// Most active segments have a single i32.const. Keep it in the descriptor.
 #[derive(Clone, Debug, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[rkyv(derive(Debug))]
-pub struct DataInitializerLocation {
-    /// The index of the memory to initialize.
-    pub memory_index: MemoryIndex,
-
-    /// Serialized offset expression.
-    pub offset_expr: InitExpr,
+#[rkyv(derive(Debug, PartialEq, Eq))]
+pub enum DataOffset {
+    /// A signed i32.const, checked against the target memory at instantiation.
+    Constant(i32),
+    /// An expression evaluated for each instance, possibly using imported globals.
+    Expression(InitExpr),
 }
 
-/// Any struct that acts like a `DataInitializerLocation`.
-#[allow(missing_docs)]
-pub trait DataInitializerLocationLike {
-    fn memory_index(&self) -> MemoryIndex;
-    fn offset_expr(&self) -> InitExpr;
-    /// Read a single i32.const without allocating an expression or evaluation stack.
-    fn constant_offset(&self) -> Option<i32> {
-        None
-    }
-}
-
-impl DataInitializerLocationLike for &DataInitializerLocation {
-    fn memory_index(&self) -> MemoryIndex {
-        self.memory_index
-    }
-
-    fn offset_expr(&self) -> InitExpr {
-        self.offset_expr.clone()
-    }
-
-    fn constant_offset(&self) -> Option<i32> {
-        match self.offset_expr.ops() {
-            [crate::InitExprOp::I32Const(value)] => Some(*value),
-            _ => None,
-        }
-    }
-}
-
-impl DataInitializerLocationLike for &ArchivedDataInitializerLocation {
-    #[inline]
-    fn memory_index(&self) -> MemoryIndex {
-        // The index is a scalar. Avoid creating a deserialization pool per segment.
-        MemoryIndex::from_u32(self.memory_index.0.to_native())
-    }
-
-    fn offset_expr(&self) -> InitExpr {
-        rkyv::deserialize::<_, rkyv::rancor::Error>(&self.offset_expr).unwrap()
-    }
-
-    #[inline]
-    fn constant_offset(&self) -> Option<i32> {
-        match self.offset_expr.ops.get() {
-            [crate::types::ArchivedInitExprOp::I32Const(value)] => Some(value.to_native()),
-            _ => None,
-        }
-    }
-}
-
-/// A data initializer for linear memory.
-#[derive(Debug)]
-#[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-pub struct DataInitializer<'data> {
-    /// The location where the initialization is to be performed.
-    pub location: DataInitializerLocation,
-
-    /// The initialization data.
-    pub data: &'data [u8],
-}
-
-/// A data initializer that owns a handle to its bytes.
-#[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
+/// One active write, in module order. Its bytes follow the previous write's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
+#[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
+#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug))]
-pub struct OwnedDataInitializer {
-    /// The location where the initialization is to be performed.
-    pub location: DataInitializerLocation,
+pub struct DataInitializer {
+    /// Target linear memory.
+    pub memory_index: MemoryIndex,
+    /// Destination within that memory.
+    pub offset: DataOffset,
+    /// Number of bytes consumed from the shared payload.
+    pub length: u32,
+}
 
-    /// Immutable data, possibly backed by the original artifact mapping.
-    #[cfg_attr(feature = "enable-serde", serde(with = "serde_data"))]
+/// Active memory writes and their concatenated payload.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Archive, RkyvSerialize)]
+#[rkyv(derive(Debug))]
+pub struct DataInitializers {
+    segments: Box<[DataInitializer]>,
     #[rkyv(with = crate::metadata::AsBox)]
-    pub data: Bytes,
+    data: Bytes,
+}
+
+impl DataInitializers {
+    /// The segment lengths must partition the entire payload, including empty writes.
+    pub fn new(
+        segments: Box<[DataInitializer]>,
+        data: Bytes,
+    ) -> Result<Self, crate::DeserializeError> {
+        let remaining = segments.iter().try_fold(data.len(), |n, segment| {
+            n.checked_sub(segment.length as usize)
+        });
+        if remaining != Some(0) {
+            return Err(crate::DeserializeError::CorruptedBinary(
+                "active segment lengths do not match the data payload".into(),
+            ));
+        }
+        Ok(Self { segments, data })
+    }
+
+    /// Number of active segments.
+    pub fn len(&self) -> usize {
+        self.segments.len()
+    }
+
+    /// Whether the module has no active writes.
+    pub fn is_empty(&self) -> bool {
+        self.segments.is_empty()
+    }
+
+    /// Visit each write with its source bytes, preserving overlapping write order.
+    #[inline]
+    pub fn iter(&self) -> impl ExactSizeIterator<Item = (&DataInitializer, &[u8])> {
+        let mut rest = self.data.as_ref();
+        self.segments.iter().map(move |segment| {
+            let (data, tail) = rest.split_at(segment.length as usize);
+            rest = tail;
+            (segment, data)
+        })
+    }
+}
+
+impl<D: rkyv::rancor::Fallible + crate::PayloadSource + ?Sized> RkyvDeserialize<DataInitializers, D>
+    for ArchivedDataInitializers
+where
+    D::Error: rkyv::rancor::Source,
+    rkyv::Archived<Box<[DataInitializer]>>: RkyvDeserialize<Box<[DataInitializer]>, D>,
+{
+    fn deserialize(&self, deserializer: &mut D) -> Result<DataInitializers, D::Error> {
+        use rkyv::rancor::Source;
+        let segments = self.segments.deserialize(deserializer)?;
+        DataInitializers::new(segments, deserializer.payload(self.data.get()))
+            .map_err(D::Error::new)
+    }
 }
 
 #[cfg(feature = "enable-serde")]
-mod serde_data {
-    use bytes::Bytes;
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
-
-    pub fn serialize<S: Serializer>(data: &[u8], serializer: S) -> Result<S::Ok, S::Error> {
-        data.serialize(serializer)
+impl Serialize for DataInitializers {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        (&self.segments, serde_bytes::Bytes::new(&self.data)).serialize(serializer)
     }
+}
 
-    pub fn deserialize<'de, D: Deserializer<'de>>(de: D) -> Result<Bytes, D::Error> {
-        Vec::<u8>::deserialize(de).map(Bytes::from)
+#[cfg(feature = "enable-serde")]
+impl<'de> Deserialize<'de> for DataInitializers {
+    fn deserialize<D: serde::Deserializer<'de>>(de: D) -> Result<Self, D::Error> {
+        let (segments, bytes): (Box<[DataInitializer]>, serde_bytes::ByteBuf) =
+            Deserialize::deserialize(de)?;
+        Self::new(segments, bytes.into_vec().into()).map_err(serde::de::Error::custom)
     }
 }
 
 #[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for OwnedDataInitializer {
+impl loupe::MemoryUsage for DataInitializers {
     fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        std::mem::size_of_val(self)
-            + self.data.len()
-            + (self.location.size_of_val(tracker) - std::mem::size_of_val(&self.location))
+        size_of::<Bytes>() + self.segments.size_of_val(tracker) + self.data.len()
     }
 }
 
-/// Any struct that acts like a `DataInitializer`.
-#[allow(missing_docs)]
-pub trait DataInitializerLike<'a> {
-    type Location: DataInitializerLocationLike + Copy + 'a;
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-    fn location(&self) -> Self::Location;
-    fn data(&self) -> &'a [u8];
-}
-
-impl OwnedDataInitializer {
-    /// Creates a new `OwnedDataInitializer` from a `DataInitializer`.
-    pub fn new(borrowed: &DataInitializer<'_>) -> Self {
-        Self {
-            location: borrowed.location.clone(),
-            data: Bytes::copy_from_slice(borrowed.data),
+    #[test]
+    fn reject_invalid_active_payload_lengths() {
+        for length in [0, 2, u32::MAX] {
+            // Build invalid metadata here to test the decoder as well as the constructor.
+            let invalid = DataInitializers {
+                segments: Box::new([DataInitializer {
+                    memory_index: MemoryIndex::from_u32(0),
+                    offset: DataOffset::Constant(0),
+                    length,
+                }]),
+                data: Bytes::from_static(b"x"),
+            };
+            let bytes = rkyv::to_bytes::<rkyv::rancor::Error>(&invalid).unwrap();
+            assert!(rkyv::from_bytes::<DataInitializers, rkyv::rancor::Error>(&bytes).is_err());
         }
-    }
-}
-
-impl<'a> DataInitializerLike<'a> for &'a DataInitializer<'_> {
-    type Location = &'a DataInitializerLocation;
-
-    fn location(&self) -> Self::Location {
-        &self.location
-    }
-
-    fn data(&self) -> &'a [u8] {
-        self.data
-    }
-}
-
-impl<'a> DataInitializerLike<'a> for &'a OwnedDataInitializer {
-    type Location = &'a DataInitializerLocation;
-
-    fn location(&self) -> Self::Location {
-        &self.location
-    }
-
-    fn data(&self) -> &'a [u8] {
-        self.data.as_ref()
-    }
-}
-
-impl<'a> DataInitializerLike<'a> for &'a ArchivedOwnedDataInitializer {
-    type Location = &'a ArchivedDataInitializerLocation;
-
-    fn location(&self) -> Self::Location {
-        &self.location
-    }
-
-    #[inline]
-    fn data(&self) -> &'a [u8] {
-        self.data.as_ref()
     }
 }

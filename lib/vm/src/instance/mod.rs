@@ -34,14 +34,13 @@ use std::convert::TryFrom;
 use std::fmt;
 use std::mem;
 use std::ptr::{self, NonNull};
-use std::slice;
 use std::sync::Arc;
 use wasmer_types::entity::{BoxedSlice, EntityRef, PrimaryMap, packed_option::ReservedValue};
 use wasmer_types::{
-    DataIndex, DataInitializer, DataInitializerLike, DataInitializerLocationLike, ElemIndex,
-    ExportIndex, FunctionIndex, GlobalIndex, GlobalInit, InitExpr, InitExprOp, LocalFunctionIndex,
-    LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, MemoryError, MemoryIndex, ModuleInfo,
-    Pages, RawValue, SignatureIndex, TableIndex, TagIndex, VMOffset, VMOffsets,
+    DataIndex, DataInitializers, DataOffset, ElemIndex, ExportIndex, FunctionIndex, GlobalIndex,
+    GlobalInit, InitExpr, InitExprOp, LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex,
+    LocalTableIndex, MemoryError, MemoryIndex, ModuleInfo, Pages, RawValue, SignatureIndex,
+    TableIndex, TagIndex, VMOffset, VMOffsets,
 };
 
 /// A WebAssembly instance.
@@ -1273,11 +1272,11 @@ impl VMInstance {
     /// # Safety
     ///
     /// Only safe to call immediately after instantiation.
-    pub unsafe fn finish_instantiation<'a>(
+    pub unsafe fn finish_instantiation(
         &mut self,
         config: &VMConfig,
         trap_handler: Option<*const TrapHandlerFn<'static>>,
-        data_initializers: impl IntoIterator<Item = impl DataInitializerLike<'a>>,
+        data_initializers: &DataInitializers,
     ) -> Result<(), Trap> {
         let instance = self.instance_mut();
 
@@ -1464,27 +1463,6 @@ impl VMInstance {
     }
 }
 
-#[allow(clippy::mut_from_ref)]
-#[allow(dead_code)]
-/// Return a byte-slice view of a memory's data.
-unsafe fn get_memory_slice<'instance>(
-    init: &DataInitializer<'_>,
-    instance: &'instance Instance,
-) -> &'instance mut [u8] {
-    unsafe {
-        let memory = if let Some(local_memory_index) = instance
-            .module
-            .local_memory_index(init.location.memory_index)
-        {
-            instance.memory(local_memory_index)
-        } else {
-            let import = instance.imported_memory(init.location.memory_index);
-            VMMemoryDefinition::load(import.definition)
-        };
-        slice::from_raw_parts_mut(memory.base, memory.current_length)
-    }
-}
-
 fn get_global(index: GlobalIndex, instance: &Instance) -> RawValue {
     unsafe {
         if let Some(local_global_index) = instance.module.local_global_index(index) {
@@ -1649,21 +1627,21 @@ fn initialize_passive_elements(instance: &Instance) {
 }
 
 /// Apply active segments in module order, borrowing their data until copied.
-fn initialize_memories<'a>(
+fn initialize_memories(
     instance: &mut Instance,
-    data_initializers: impl IntoIterator<Item = impl DataInitializerLike<'a>>,
+    data_initializers: &DataInitializers,
 ) -> Result<(), Trap> {
-    for init in data_initializers {
-        let location = init.location();
-        let memory = instance.get_vmmemory(location.memory_index());
-        let data = init.data();
-        let start = location.constant_offset().unwrap_or_else(|| {
-            let EvaluatedInitExpr::I32(start) = eval_init_expr(&location.offset_expr(), instance)
-            else {
-                panic!("unexpected expression type, expected i32");
-            };
-            start
-        });
+    for (segment, data) in data_initializers.iter() {
+        let memory = instance.get_vmmemory(segment.memory_index);
+        let start = match &segment.offset {
+            DataOffset::Constant(value) => *value,
+            DataOffset::Expression(expr) => {
+                let EvaluatedInitExpr::I32(value) = eval_init_expr(expr, instance) else {
+                    panic!("unexpected expression type, expected i32");
+                };
+                value
+            }
+        };
         if start < 0 {
             return Err(Trap::lib(TrapCode::HeapAccessOutOfBounds));
         }

@@ -14,15 +14,16 @@
 use super::environ::ModuleEnvironment;
 use super::error::from_binaryreadererror_wasmerror;
 use super::state::ModuleTranslationState;
+use std::borrow::Cow;
 use std::boxed::Box;
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::HashMap;
 use std::vec::Vec;
-use wasmer_types::entity::EntityRef;
 use wasmer_types::entity::packed_option::ReservedValue;
+use wasmer_types::entity::{EntityRef, PrimaryMap};
 use wasmer_types::{
-    DataIndex, ElemIndex, FunctionIndex, FunctionType, GlobalIndex, GlobalInit, GlobalType,
-    InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages, SignatureIndex, TableIndex,
-    TableType, TagIndex, Type, V128,
+    DataIndex, DataInitializer, DataOffset, ElemIndex, FunctionIndex, FunctionType, GlobalIndex,
+    GlobalInit, GlobalType, InitExpr, InitExprOp, MemoryIndex, MemoryType, ModuleInfo, Pages,
+    SignatureIndex, TableIndex, TableType, TagIndex, Type, V128,
 };
 use wasmer_types::{WasmError, WasmResult};
 use wasmparser::{
@@ -516,12 +517,32 @@ pub fn parse_element_section(
     Ok(())
 }
 
+// Avoid building a boxed operator list for the common i32.const ... end form.
+fn parse_data_offset(
+    expr: &wasmparser::ConstExpr<'_>,
+    module: &ModuleInfo,
+) -> WasmResult<DataOffset> {
+    let mut reader = expr.get_operators_reader();
+    if let Operator::I32Const { value } = reader.read().map_err(from_binaryreadererror_wasmerror)?
+        && matches!(
+            reader.read().map_err(from_binaryreadererror_wasmerror)?,
+            Operator::End
+        )
+        && reader.eof()
+    {
+        return Ok(DataOffset::Constant(value));
+    }
+    parse_serialized_init_expr(expr, "data section", module).map(DataOffset::Expression)
+}
+
 /// Parses the Data section of the wasm module.
 pub fn parse_data_section<'data>(
     data: DataSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    environ.reserve_data_initializers(data.count())?;
+    environ
+        .data_initializers
+        .reserve_exact(data.count() as usize);
 
     for (index, entry) in data.into_iter().enumerate() {
         let Data {
@@ -534,13 +555,15 @@ pub fn parse_data_section<'data>(
                 memory_index,
                 offset_expr,
             } => {
-                let offset_expr =
-                    parse_serialized_init_expr(&offset_expr, "data section", &environ.module)?;
-                environ.declare_data_initialization(
-                    MemoryIndex::from_u32(memory_index),
-                    offset_expr,
+                environ.data_initializers.push((
+                    DataInitializer {
+                        memory_index: MemoryIndex::from_u32(memory_index),
+                        offset: parse_data_offset(&offset_expr, &environ.module)?,
+                        length: u32::try_from(data.len())
+                            .map_err(|_| wasm_unsupported!("active segment exceeds u32"))?,
+                    },
                     data,
-                )?;
+                ));
             }
             DataKind::Passive => {
                 let index = DataIndex::from_u32(index as u32);
@@ -549,6 +572,7 @@ pub fn parse_data_section<'data>(
         }
     }
 
+    environ.module.num_active_data_segments = environ.data_initializers.len();
     Ok(())
 }
 
@@ -557,57 +581,68 @@ pub fn parse_name_section<'data>(
     names: NameSectionReader<'data>,
     environ: &mut ModuleEnvironment<'data>,
 ) -> WasmResult<()> {
-    let mut functions = BTreeMap::new();
-    let mut names_set = HashSet::new();
+    let mut functions = PrimaryMap::new();
+    let mut suffixes = HashMap::<Cow<'_, str>, usize>::new();
 
-    for res in names {
-        let subsection = if let Ok(subsection) = res {
-            subsection
-        } else {
-            // Should we log / warn here?
-            continue;
-        };
+    for subsection in names.into_iter().flatten() {
         match subsection {
-            wasmparser::Name::Function(function_subsection) => {
-                let mut unique_name_map = HashMap::new();
-                for naming in function_subsection.into_iter().flatten() {
-                    if naming.index != u32::MAX {
-                        let mut name = naming.name.to_string();
-                        // In very rare cases a function name can have duplicates.
-                        if names_set.contains(&name) {
-                            let index = unique_name_map
-                                .entry(name.clone())
-                                .and_modify(|e| *e += 1)
-                                .or_insert(0);
-                            let alternative = format!("{name}.{index}");
-                            name = alternative;
-                        }
-                        names_set.insert(name.clone());
-                        functions.insert(FunctionIndex::from_u32(naming.index), name);
+            wasmparser::Name::Module { name, .. } => environ.declare_module_name(name)?,
+            wasmparser::Name::Function(entries) => {
+                for naming in entries.into_iter().flatten() {
+                    // A custom section can refer to a nonexistent function.
+                    if naming.index as usize >= environ.module.functions.len() {
+                        continue;
                     }
+                    if functions.is_empty() {
+                        functions = environ.module.functions.values().map(|_| None).collect();
+                    }
+                    // Borrow unique names from the section while assigning duplicate suffixes.
+                    let name = match suffixes.get_mut(naming.name) {
+                        Some(next) => {
+                            let name = format!("{}.{next}", naming.name);
+                            *next += 1;
+                            suffixes.entry(Cow::Owned(name.clone())).or_default();
+                            name
+                        }
+                        None => {
+                            suffixes.insert(Cow::Borrowed(naming.name), 0);
+                            naming.name.to_owned()
+                        }
+                    };
+                    functions[FunctionIndex::from_u32(naming.index)] = Some(name);
                 }
             }
-            wasmparser::Name::Module {
-                name,
-                name_range: _,
-            } => {
-                environ.declare_module_name(name)?;
-            }
-            wasmparser::Name::Local(_) => {}
-            wasmparser::Name::Label(_)
-            | wasmparser::Name::Type(_)
-            | wasmparser::Name::Table(_)
-            | wasmparser::Name::Memory(_)
-            | wasmparser::Name::Global(_)
-            | wasmparser::Name::Element(_)
-            | wasmparser::Name::Data(_)
-            | wasmparser::Name::Unknown { .. }
-            | wasmparser::Name::Field(_)
-            | wasmparser::Name::Tag(..)
-            | wasmparser::Name::Parameter(..)
-            | wasmparser::Name::TagParameter(..) => {}
+            _ => {}
         }
     }
 
-    environ.declare_function_names(functions)
+    environ.module.function_names = wasmer_types::FunctionNames::from_map(functions)
+        .map_err(|e| WasmError::Generic(e.to_string()))?;
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn data_offset_requires_a_single_i32_constant() {
+        let parse = |bytes: &[u8]| {
+            let expr = wasmparser::ConstExpr::new(wasmparser::BinaryReader::new(bytes, 0));
+            parse_data_offset(&expr, &ModuleInfo::default()).unwrap()
+        };
+        assert_eq!(parse(b"\x41\x7f\x0b"), DataOffset::Constant(-1));
+        assert_eq!(
+            parse(b"\x41\x01\x41\x02\x6a\x0b"),
+            DataOffset::Expression(InitExpr::new([
+                InitExprOp::I32Const(1),
+                InitExprOp::I32Const(2),
+                InitExprOp::I32Add,
+            ]))
+        );
+        assert_eq!(
+            parse(b"\x42\x01\x0b"),
+            DataOffset::Expression(InitExpr::new([InitExprOp::I64Const(1)]))
+        );
+    }
 }

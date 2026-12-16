@@ -1,6 +1,6 @@
 //! Byte payloads embedded in the native artifact's compilation metadata.
 
-use crate::{ArchivedOwnedDataInitializer, FunctionNames, ModuleInfo};
+use crate::{FunctionNames, ModuleInfo};
 use bytes::Bytes;
 use rkyv::{
     Place,
@@ -14,31 +14,18 @@ use rkyv::{
 use std::sync::Arc;
 use yoke::Yoke;
 
-/// A validated active segment table that retains its source mapping.
-#[doc(hidden)]
-pub type MappedInitializers = Yoke<&'static [ArchivedOwnedDataInitializer], Arc<Bytes>>;
-
-/// Typed views of the two lazy fields in a validated metadata archive.
+/// Shares names and payloads from the validated metadata archive.
 #[doc(hidden)]
 pub struct MappedDeserializer {
     pool: Pool,
-    pub initializers: MappedInitializers,
     pub(crate) names: FunctionNames,
 }
 
 impl MappedDeserializer {
-    pub fn new(
-        module: Yoke<&'static rkyv::Archived<ModuleInfo>, Arc<Bytes>>,
-        initializers: MappedInitializers,
-    ) -> Self {
-        debug_assert!(Arc::ptr_eq(
-            module.backing_cart(),
-            initializers.backing_cart()
-        ));
+    pub fn new(module: Yoke<&'static rkyv::Archived<ModuleInfo>, Arc<Bytes>>) -> Self {
         Self {
             pool: Pool::new(),
-            initializers,
-            names: FunctionNames::from_module(module),
+            names: FunctionNames(module.map_project(|m, _| &m.function_names)),
         }
     }
 }
@@ -67,7 +54,7 @@ pub trait PayloadSource {
 
     fn payload(&self, data: &[u8]) -> Bytes {
         match self.mapping() {
-            Some(mapped) => mapped.initializers.backing_cart().slice_ref(data),
+            Some(mapped) => mapped.names.0.backing_cart().slice_ref(data),
             None => Bytes::copy_from_slice(data),
         }
     }

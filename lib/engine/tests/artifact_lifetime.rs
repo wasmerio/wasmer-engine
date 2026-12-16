@@ -421,6 +421,7 @@ fn active_segments_use_each_instances_globals_in_order() -> Result<(), Box<dyn s
             (import "env" "offset" (global $offset i32))
             (memory (export "memory") 1)
             (data (i32.const 0) "abcd")
+            (data "passive")
             (data (global.get $offset) "XY")
             (data (i32.const 2) "!")
             (data (i32.const 65536) ""))"#,
@@ -432,6 +433,10 @@ fn active_segments_use_each_instances_globals_in_order() -> Result<(), Box<dyn s
     let from_file = unsafe { Module::deserialize_from_file(&engine, file.path()) }?;
     for module in [original, from_bytes, from_file] {
         assert_eq!(module.info().num_active_data_segments, 4);
+        assert_eq!(
+            module.info().passive_data[&wasmer_types::DataIndex::from_u32(1)].as_ref(),
+            b"passive"
+        );
         for (offset, expected) in [
             (1, Some(b"aX!d")),
             (0, Some(b"XY!d")),

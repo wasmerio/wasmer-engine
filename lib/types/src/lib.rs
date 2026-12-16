@@ -54,14 +54,10 @@ pub use crate::indexes::{
     LocalFunctionIndex, LocalGlobalIndex, LocalMemoryIndex, LocalTableIndex, LocalTagIndex,
     MemoryIndex, SignatureHash, SignatureIndex, TableIndex, Tag, TagIndex,
 };
-pub use crate::initializers::{
-    ArchivedDataInitializerLocation, ArchivedOwnedDataInitializer, DataInitializer,
-    DataInitializerLike, DataInitializerLocation, DataInitializerLocationLike,
-    OwnedDataInitializer, TableInitializer,
-};
+pub use crate::initializers::{DataInitializer, DataInitializers, DataOffset, TableInitializer};
 pub use crate::memory::{Memory32, Memory64, MemorySize};
 #[doc(hidden)]
-pub use crate::metadata::{MappedDeserializer, MappedInitializers, PayloadSource};
+pub use crate::metadata::{MappedDeserializer, PayloadSource};
 pub use crate::module::{
     ARTIFACT_VERSION, CompilerKind, ExportsIterator, ImportKey, ImportsIterator, ModuleInfo,
 };

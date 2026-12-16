@@ -683,10 +683,6 @@ impl std::fmt::Debug for Artifact {
 }
 
 impl<'a> ArtifactCreate<'a> for Artifact {
-    type OwnedDataInitializer = <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializer;
-    type OwnedDataInitializerIterator =
-        <ArtifactBuild as ArtifactCreate<'a>>::OwnedDataInitializerIterator;
-
     fn create_module_info(&self) -> Arc<ModuleInfo> {
         self.artifact.create_module_info()
     }
@@ -703,7 +699,7 @@ impl<'a> ArtifactCreate<'a> for Artifact {
         self.artifact.cpu_features()
     }
 
-    fn data_initializers(&'a self) -> Self::OwnedDataInitializerIterator {
+    fn data_initializers(&self) -> &wasmer_types::DataInitializers {
         self.artifact.data_initializers()
     }
 
@@ -964,12 +960,9 @@ impl Artifact {
         handle: &mut VMInstance,
     ) -> Result<(), InstantiationError> {
         unsafe {
-            let data = &self.artifact.compile_info.data_initializers;
-            match data.archived() {
-                Some(segments) => handle.finish_instantiation(config, trap_handler, segments),
-                None => handle.finish_instantiation(config, trap_handler, data.iter()),
-            }
-            .map_err(InstantiationError::Start)
+            handle
+                .finish_instantiation(config, trap_handler, self.data_initializers())
+                .map_err(InstantiationError::Start)
         }
     }
 }

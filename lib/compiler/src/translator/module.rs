@@ -148,6 +148,9 @@ pub fn translate_module<'data>(
 ) -> WasmResult<ModuleTranslationState> {
     let mut module_translation_state = ModuleTranslationState::new();
 
+    // Custom sections can precede the function declarations. Defer names
+    // until the index space, including imported functions, is known.
+    let mut name_sections = Vec::new();
     for payload in Parser::new(0).parse_all(data) {
         match payload.map_err(from_binaryreadererror_wasmerror)? {
             Payload::Version { .. } | Payload::End { .. } => {}
@@ -220,13 +223,10 @@ pub fn translate_module<'data>(
                 let name = sectionreader.name();
                 environ.custom_section(name, sectionreader.data())?;
                 if name == "name" {
-                    parse_name_section(
-                        NameSectionReader::new(BinaryReader::new(
-                            sectionreader.data(),
-                            sectionreader.data_offset(),
-                        )),
-                        environ,
-                    )?;
+                    name_sections.push(NameSectionReader::new(BinaryReader::new(
+                        sectionreader.data(),
+                        sectionreader.data_offset(),
+                    )));
                 }
             }
 
@@ -239,5 +239,31 @@ pub fn translate_module<'data>(
         }
     }
 
+    for names in name_sections {
+        parse_name_section(names, environ)?;
+    }
     Ok(module_translation_state)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use wasmer_types::FunctionIndex;
+
+    #[test]
+    fn early_names_respect_function_indices() {
+        // Four functions. Name the first and third "dup", the fourth "",
+        // and add a malformed entry at index u32::MAX - 1.
+        let wasm = b"\0asm\x01\0\0\0\
+            \x00\x1b\x04name\x01\x14\x04\x00\x03dup\x02\x03dup\x03\x00\xfe\xff\xff\xff\x0f\x01x\
+            \x01\x04\x01\x60\x00\x00\x03\x05\x04\x00\x00\x00\x00\
+            \x0a\x0d\x04\x02\x00\x0b\x02\x00\x0b\x02\x00\x0b\x02\x00\x0b";
+        let module = ModuleEnvironment::new().translate(wasm).unwrap().module;
+        let names = &module.function_names;
+        assert_eq!(names.len(), 3);
+        assert_eq!(names.get(FunctionIndex::from_u32(0)), Some("dup"));
+        assert_eq!(names.get(FunctionIndex::from_u32(1)), None);
+        assert_eq!(names.get(FunctionIndex::from_u32(2)), Some("dup.0"));
+        assert_eq!(names.get(FunctionIndex::from_u32(3)), Some(""));
+    }
 }
