@@ -159,6 +159,10 @@ pub enum ImportError {
     /// Memory Error
     #[error("memory error. {0}")]
     MemoryError(String),
+
+    /// Unsupported multi-value return of an imported function.
+    #[error("imported function {0:?} returns multiple values, which is not supported by {1}")]
+    UnsupportedMultiValueReturn(ExternType, crate::CompilerKind),
 }
 
 /// An error while preinstantiating a module.

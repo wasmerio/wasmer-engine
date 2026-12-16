@@ -23,7 +23,8 @@ use wasmer_compiler::{
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::target::{Architecture, CallingConvention, CpuFeature, Target};
 use wasmer_types::{
-    CompilationProgressCallback, CompileError, FunctionIndex, LocalFunctionIndex, VMOffsets,
+    CompilationProgressCallback, CompileError, FunctionIndex, FunctionType, LocalFunctionIndex,
+    VMOffsets,
 };
 
 /// A compiler that compiles a WebAssembly module with Singlepass.
@@ -256,9 +257,16 @@ impl SinglepassCompiler {
                         FunctionIndex::from_u32(index as u32),
                         func_type.clone(),
                     );
+                    // Trampoline generators only support a single result, and
+                    // imported functions returning multiple values are rejected at instantiation.
+                    let trampoline_type = if func_type.results().len() > 1 {
+                        FunctionType::new(func_type.params(), [])
+                    } else {
+                        func_type.clone()
+                    };
                     let body = gen_std_dynamic_import_trampoline(
                         &vmoffsets,
-                        &func_type,
+                        &trampoline_type,
                         target,
                         calling_convention,
                         &kind,

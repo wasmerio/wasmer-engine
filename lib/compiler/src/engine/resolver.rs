@@ -3,8 +3,8 @@
 use crate::LinkError;
 use more_asserts::assert_ge;
 use wasmer_types::{
-    ExternType, FunctionIndex, ImportError, ImportIndex, MemoryIndex, ModuleInfo, TableIndex,
-    TagType,
+    CompilerKind, ExternType, FunctionIndex, ImportError, ImportIndex, MemoryIndex, ModuleInfo,
+    TableIndex, TagType,
 };
 use wasmer_types::{
     TagIndex, TagKind,
@@ -101,6 +101,21 @@ pub fn resolve_imports(
         } = resolve_import(module, imports, context, import_key, import_index)?;
         match *resolved {
             VMExtern::Function(handle) => {
+                // Singlepass cannot call imported functions (host functions or
+                // functions of other instances) that return multiple values.
+                if module.compiler == Some(CompilerKind::Singlepass)
+                    && let ExternType::Function(ty) = &import_extern
+                    && ty.results().len() > 1
+                {
+                    return Err(LinkError::Import(
+                        import_key.module.to_string(),
+                        import_key.field.to_string(),
+                        ImportError::UnsupportedMultiValueReturn(
+                            import_extern,
+                            CompilerKind::Singlepass,
+                        ),
+                    ));
+                }
                 let f = handle.get_mut(context);
                 let address = match f.kind {
                     VMFunctionKind::Dynamic => {

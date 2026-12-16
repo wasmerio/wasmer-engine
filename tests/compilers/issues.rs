@@ -2794,6 +2794,56 @@ fn many_results(mut config: crate::Config) -> Result<()> {
     Ok(())
 }
 
+/// Singlepass cannot call imported functions returning multiple values, so
+/// it must reject such imports at instantiation; other compilers support them.
+#[compiler_test(issues)]
+fn import_multi_value_return(mut config: crate::Config) -> Result<()> {
+    let wat = r#"(module
+        (import "host" "pair" (func $pair (result i32 i64)))
+        (func (export "run") (result i32 i64)
+            call $pair))"#;
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat)?;
+    let pair = Function::new(
+        &mut store,
+        FunctionType::new(vec![], vec![Type::I32, Type::I64]),
+        |_| Ok(vec![Value::I32(1), Value::I64(2)]),
+    );
+    let result = Instance::new(
+        &mut store,
+        &module,
+        &imports! { "host" => { "pair" => pair } },
+    );
+
+    if config.compiler == crate::Compiler::Singlepass {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                InstantiationError::Link(LinkError::Import(
+                    module,
+                    field,
+                    wasmer_types::ImportError::UnsupportedMultiValueReturn(
+                        ExternType::Function(_),
+                        CompilerKind::Singlepass,
+                    ),
+                )) if module == "host" && field == "pair"
+            ),
+            "unexpected error: {err}"
+        );
+    } else {
+        let instance = result?;
+        let results = instance
+            .exports
+            .get_function("run")?
+            .call(&mut store, &[])?;
+        assert_eq!(&*results, &[Value::I32(1), Value::I64(2)]);
+    }
+
+    Ok(())
+}
+
 /// Exercise the import trampoline, rather than passing the arguments through
 /// the host-to-Wasm entry trampoline.
 #[compiler_test(issues)]
