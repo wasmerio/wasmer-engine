@@ -61,10 +61,7 @@ impl ArtifactBuild {
         data: &[u8],
         target: &Target,
         memory_styles: PrimaryMap<MemoryIndex, MemoryStyle>,
-        #[cfg_attr(not(feature = "translator"), allow(unused_mut))] mut table_styles: PrimaryMap<
-            TableIndex,
-            TableStyle,
-        >,
+        mut table_styles: PrimaryMap<TableIndex, TableStyle>,
         progress_callback: Option<&CompilationProgressCallback>,
     ) -> Result<Self, CompileError> {
         let environ = ModuleEnvironment::new();
@@ -79,12 +76,13 @@ impl ArtifactBuild {
         middlewares
             .apply_on_module_info(&mut module)
             .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
-        #[cfg(feature = "translator")]
-        if compiler.enable_readonly_funcref_table()
-            && let Some(table_index) =
-                analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?
-        {
-            table_styles[table_index] = TableStyle::ReadonlyCallerChecksSignature;
+        let table_analysis =
+            analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?;
+        for (table_index, analysis) in table_analysis {
+            let style = &mut table_styles[table_index];
+            style.mutability = Some(analysis);
+            style.readonly = compiler.enable_readonly_funcref_table()
+                && analysis == TableMutabilityAnalysis::Readonly;
         }
 
         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
