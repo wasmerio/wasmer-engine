@@ -14,8 +14,9 @@ use serde::{Deserialize, Serialize};
 pub struct TableStyle {
     /// Result of the mutability analysis, or `None` if the table was not analyzed.
     pub mutability: Option<TableMutabilityAnalysis>,
-    /// The table is a fixed `funcref` table that nothing changes after instantiation.
-    pub readonly: bool,
+    /// Whether the compiler uses readonly codegen for this table: it is a fixed
+    /// `funcref` table that nothing changes after instantiation.
+    readonly_codegen: bool,
 }
 
 /// Result of the mutability analysis of a table.
@@ -32,13 +33,18 @@ pub enum TableMutabilityAnalysis {
     /// No function body modifies the table and it is a local, fixed,
     /// non-exported funcref table, fully initialized with local functions:
     /// it can use readonly codegen.
-    Readonly,
+    ReadonlyEligible,
 }
 
 impl TableStyle {
-    /// Whether the table is known to be immutable at runtime.
+    /// Whether the compiler uses readonly codegen for this table.
     #[inline]
-    pub fn is_readonly(&self) -> bool {
-        self.readonly
+    pub fn readonly_codegen(&self) -> bool {
+        self.readonly_codegen
+    }
+
+    /// Set whether the compiler uses readonly codegen for this table.
+    pub fn set_readonly_codegen(&mut self, value: bool) {
+        self.readonly_codegen = value;
     }
 }

@@ -28,7 +28,7 @@ use wasmparser::{BinaryReader, NameSectionReader, Parser, Payload};
 /// Set the flag in `modified_tables` of each table modified by a function body.
 ///
 /// The body is skipped if every table is already marked as modified.
-fn analyze_function_modified_tables(
+fn mark_tables_modified_by_function(
     function_body: &super::environ::FunctionBodyData<'_>,
     modified_tables: &PrimaryMap<TableIndex, AtomicBool>,
 ) -> WasmResult<()> {
@@ -81,7 +81,7 @@ fn analyze_function_modified_tables(
     Ok(())
 }
 
-pub(crate) fn analyze_readonly_funcref_table(
+pub(crate) fn analyze_table_mutability(
     module: &ModuleInfo,
     function_body_inputs: &PrimaryMap<LocalFunctionIndex, super::environ::FunctionBodyData<'_>>,
 ) -> WasmResult<PrimaryMap<TableIndex, TableMutabilityAnalysis>> {
@@ -95,7 +95,7 @@ pub(crate) fn analyze_readonly_funcref_table(
         .collect_vec()
         .par_iter()
         .try_for_each(|(_local_func_index, function_body)| {
-            analyze_function_modified_tables(function_body, &modified_tables)
+            mark_tables_modified_by_function(function_body, &modified_tables)
         })?;
 
     // Exported tables can be mutated by the host or other modules.
@@ -119,7 +119,7 @@ pub(crate) fn analyze_readonly_funcref_table(
                 && !exported_tables.contains(&table_index)
                 && analyze_readonly_codegen_table(module, table_index)
             {
-                TableMutabilityAnalysis::Readonly
+                TableMutabilityAnalysis::ReadonlyEligible
             } else {
                 TableMutabilityAnalysis::NotModifiedByBody
             }

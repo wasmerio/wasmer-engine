@@ -218,7 +218,7 @@ impl VMTable {
     /// Returns `None` if table can't be grown by the specified amount
     /// of elements, otherwise returns the previous size of the table.
     pub fn grow(&mut self, delta: u32, init_value: TableElement) -> Option<u32> {
-        if self.style.readonly {
+        if self.style.readonly_codegen() {
             // Cannot grow a readonly fixed table.
             return None;
         }
@@ -283,7 +283,7 @@ impl VMTable {
         reference: TableElement,
         in_construction: bool,
     ) -> Result<(), Trap> {
-        if !in_construction && self.style.readonly {
+        if !in_construction && self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
         match self.vec.get_mut(index as usize) {
@@ -329,7 +329,7 @@ impl VMTable {
         src_index: u32,
         len: u32,
     ) -> Result<(), Trap> {
-        if self.style.readonly {
+        if self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
 
@@ -381,7 +381,7 @@ impl VMTable {
     /// Returns an error if the range is out of bounds of either the source or
     /// destination tables.
     pub fn copy_within(&mut self, dst_index: u32, src_index: u32, len: u32) -> Result<(), Trap> {
-        if self.style.readonly {
+        if self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
 
@@ -424,10 +424,8 @@ mod tests {
     #[test]
     fn readonly_table_rejects_grow() {
         let ty = TableType::new(Type::FuncRef, 0, Some(0));
-        let style = TableStyle {
-            readonly: true,
-            ..Default::default()
-        };
+        let mut style = TableStyle::default();
+        style.set_readonly_codegen(true);
         let mut table = VMTable::new(&ty, &style).unwrap();
         assert_eq!(table.grow(0, TableElement::FuncRef(None)), None);
     }

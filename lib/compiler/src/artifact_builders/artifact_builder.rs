@@ -2,7 +2,7 @@
 //! done as separate steps.
 
 #[cfg(feature = "compiler")]
-use crate::translator::analyze_readonly_funcref_table;
+use crate::translator::analyze_table_mutability;
 use crate::{
     ArtifactCreate, Features,
     types::{function::Compilation, module::CompileModuleInfo},
@@ -76,13 +76,14 @@ impl ArtifactBuild {
         middlewares
             .apply_on_module_info(&mut module)
             .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
-        let table_analysis =
-            analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?;
+        let table_analysis = analyze_table_mutability(&module, &translation.function_body_inputs)?;
         for (table_index, analysis) in table_analysis {
             let style = &mut table_styles[table_index];
             style.mutability = Some(analysis);
-            style.readonly = compiler.enable_readonly_funcref_table()
-                && analysis == TableMutabilityAnalysis::Readonly;
+            style.set_readonly_codegen(
+                compiler.enable_readonly_funcref_table()
+                    && analysis == TableMutabilityAnalysis::ReadonlyEligible,
+            );
         }
 
         module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
