@@ -2824,9 +2824,8 @@ fn import_multi_value_return(mut config: crate::Config) -> Result<()> {
                 InstantiationError::Link(LinkError::Import(
                     module,
                     field,
-                    wasmer_types::ImportError::UnsupportedMultiValueReturn(
-                        ExternType::Function(_),
-                        CompilerKind::Singlepass,
+                    wasmer_types::ImportError::UnsupportedFeature(
+                        wasmer_types::WasmFeature::MultiValue
                     ),
                 )) if module == "host" && field == "pair"
             ),

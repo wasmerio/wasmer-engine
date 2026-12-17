@@ -160,9 +160,9 @@ pub enum ImportError {
     #[error("memory error. {0}")]
     MemoryError(String),
 
-    /// Unsupported multi-value return of an imported function.
-    #[error("imported function {0:?} returns multiple values, which is not supported by {1}")]
-    UnsupportedMultiValueReturn(ExternType, crate::CompilerKind),
+    /// The import requires a WebAssembly feature that is not supported.
+    #[error("unsupported feature: {0}")]
+    UnsupportedFeature(crate::WasmFeature),
 }
 
 /// An error while preinstantiating a module.

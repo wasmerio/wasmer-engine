@@ -4,7 +4,7 @@ use crate::LinkError;
 use more_asserts::assert_ge;
 use wasmer_types::{
     CompilerKind, ExternType, FunctionIndex, ImportError, ImportIndex, MemoryIndex, ModuleInfo,
-    TableIndex, TagType,
+    TableIndex, TagType, WasmFeature,
 };
 use wasmer_types::{
     TagIndex, TagKind,
@@ -110,10 +110,7 @@ pub fn resolve_imports(
                     return Err(LinkError::Import(
                         import_key.module.to_string(),
                         import_key.field.to_string(),
-                        ImportError::UnsupportedMultiValueReturn(
-                            import_extern,
-                            CompilerKind::Singlepass,
-                        ),
+                        ImportError::UnsupportedFeature(WasmFeature::MultiValue),
                     ));
                 }
                 let f = handle.get_mut(context);
