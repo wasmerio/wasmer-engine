@@ -19,7 +19,10 @@ pub fn get_trace_and_trapcode(trap: &Trap) -> (Vec<FrameInfo>, Option<TrapCode>)
     let info = FRAME_INFO.read().unwrap();
     match &trap {
         // A user error
-        Trap::User(_err) => (wasm_trace(&info, None, &wasmer_vm::capture_backtrace()), None),
+        Trap::User(_err) => (
+            wasm_trace(&info, None, &wasmer_vm::capture_backtrace()),
+            None,
+        ),
         // A trap caused by the VM being Out of Memory
         Trap::OOM { backtrace } => (wasm_trace(&info, None, backtrace), None),
         // A trap caused by an error on the generated machine code for a Wasm function
