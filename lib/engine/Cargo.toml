@@ -184,6 +184,9 @@ enable-serde = [
 # AddressSanitizer support
 sanitizer = ["wasmer-vm/sanitizer"]
 
+# Skip native backtrace collection (empty backtraces) for dhat heap profiling.
+dhat = ["wasmer-vm?/dhat"]
+
 # Use the signal-free trap-handler backend (no OS signal infrastructure required).
 # Enable when targeting ZK virtual machines, embedded RTOSes, or similar
 # environments that provide std but lack Unix/Windows signal delivery.

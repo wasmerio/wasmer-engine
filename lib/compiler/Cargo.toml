@@ -81,6 +81,8 @@ enable-serde = ["serde", "serde_bytes", "wasmer-types/enable-serde"]
 artifact-size = ["dep:loupe", "wasmer-vm/artifact-size"]
 # Signal-free trap-handler backend; see wasmer-vm's baremetal feature for details.
 baremetal = ["wasmer-vm/baremetal"]
+# Skip native backtrace collection; see wasmer-vm's dhat feature.
+dhat = ["wasmer-vm/dhat"]
 
 [badges]
 maintenance = { status = "experimental" }
