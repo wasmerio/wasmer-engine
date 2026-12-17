@@ -60,7 +60,7 @@ mod tests {
 
         /// Construct a `TableStyle` for the provided `TableType`
         fn table_style(&self, _table: &TableType) -> TableStyle {
-            TableStyle::CallerChecksSignature
+            TableStyle::default()
         }
         fn create_host_memory(
             &self,
