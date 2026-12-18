@@ -28,7 +28,6 @@ use crate::{AsyncEnv, AsyncHostFunction};
 //   result in a panic.
 //   [Closures as host functions tracking issue](https://github.com/wasmerio/wasmer/issues/1840)
 gen_rt_ty! {
-    #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
     #[derive(Debug, Clone, PartialEq, Eq)]
     pub(crate) BackendFunction(entities::function::Function);
 }

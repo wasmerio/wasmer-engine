@@ -8,7 +8,6 @@ use std::fmt;
 /// This list is likely to grow over time.
 #[derive(Copy, Clone, Debug, PartialEq, Eq, Hash, Sequence)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[repr(u16)]
 pub enum LibCall {
     /// ceil.f32

@@ -62,7 +62,6 @@ pub(crate) type RawValues = SmallVec<[RawValue; 4]>;
 #[cfg(feature = "async")]
 pub(crate) type RawHostFuture = Pin<Box<dyn Future<Output = Result<RawResults, RuntimeError>>>>;
 
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// A WebAssembly `function` instance, in the `sys` runtime.
 pub struct Function {

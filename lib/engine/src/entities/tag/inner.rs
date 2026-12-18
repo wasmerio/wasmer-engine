@@ -8,7 +8,6 @@ use crate::{
 
 // The tag of each backend, behind [`crate::Tag`].
 gen_rt_ty! {
-    #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
     #[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
     pub(crate) BackendTag(entities::tag::Tag);
 }

@@ -26,13 +26,6 @@ use sha2::Digest;
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 pub struct ModuleHash([u8; 32]);
 
-#[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for ModuleHash {
-    fn size_of_val(&self, _tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        size_of::<ModuleHash>()
-    }
-}
-
 impl ModuleHash {
     /// Generate a new [`ModuleHash`] based on the Sha256 hash of some bytes.
     pub fn new(wasm: impl AsRef<[u8]>) -> Self {

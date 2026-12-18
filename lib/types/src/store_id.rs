@@ -13,13 +13,6 @@ use std::{
 #[derive(Debug, Copy, Clone, Eq, PartialEq, Hash)]
 pub struct StoreId(NonZeroUsize);
 
-#[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for StoreId {
-    fn size_of_val(&self, _visited: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        std::mem::size_of_val(self)
-    }
-}
-
 impl StoreId {
     /// Returns the raw [`NonZeroUsize`] value of this [`StoreId`].
     pub fn as_raw(&self) -> NonZeroUsize {

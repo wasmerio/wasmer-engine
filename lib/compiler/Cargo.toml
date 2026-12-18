@@ -24,10 +24,6 @@ thiserror.workspace = true
 serde_bytes = { workspace = true, optional = true }
 smallvec.workspace = true
 strum = { workspace = true, optional = true }
-loupe = { workspace = true, optional = true, features = [
-  "indexmap",
-  "enable-indexmap",
-] }
 
 backtrace.workspace = true
 memmap2.workspace = true
@@ -77,8 +73,8 @@ static-artifact-create = ["translator", "compiler"]
 # Keep for backward compatibility.
 std = []
 core = []
+artifact-size = []
 enable-serde = ["serde", "serde_bytes", "wasmer-types/enable-serde"]
-artifact-size = ["dep:loupe", "wasmer-vm/artifact-size"]
 # Signal-free trap-handler backend; see wasmer-vm's baremetal feature for details.
 baremetal = ["wasmer-vm/baremetal"]
 # Skip native backtrace collection; see wasmer-vm's dhat feature.

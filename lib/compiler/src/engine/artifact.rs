@@ -47,16 +47,13 @@ use wasmer_vm::{
     VMConfig, VMExtern, VMInstance, VMSignatureHash, VMTrampoline,
 };
 
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct AllocatedArtifact {
     /// The mapped native image, with its unwind and frame-info registrations.
     /// Every pointer below points into it. Stores that instantiate the
     /// artifact hold a clone (see `StoreObjects::keep_alive`).
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
     code: Arc<MemoryMappedBinary>,
     finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
 
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
     finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
     finished_dynamic_function_trampolines: BoxedSlice<FunctionIndex, FunctionBodyPtr>,
     signatures: BoxedSlice<SignatureIndex, VMSignatureHash>,
@@ -72,7 +69,6 @@ pub struct AllocatedArtifact {
     /// Built once during native ELF allocation; `VMOffsets::try_new` was ~9% of
     /// `Instance::new` time on profile traces of a per-request wasm
     /// host calling `Module::instantiate` in a tight loop.
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
     vm_offsets: VMOffsets,
 }
 
@@ -94,7 +90,6 @@ impl AllocatedArtifact {
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[repr(transparent)]
 /// A unique identifier for an Artifact.
 pub struct ArtifactId {
@@ -124,11 +119,9 @@ impl Default for ArtifactId {
 }
 
 /// A compiled wasm module, ready to be instantiated.
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Artifact {
     id: ArtifactId,
     artifact: ArtifactBuild,
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
     module_file: Option<PathBuf>,
     // The artifact will only be allocated in memory in case we can execute it
     // (that means, if the target != host then this will be None).

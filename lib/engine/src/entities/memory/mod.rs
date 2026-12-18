@@ -40,7 +40,6 @@ pub(crate) fn shared_memory_detach_error() -> MemoryError {
 ///
 /// Spec: <https://webassembly.github.io/spec/core/exec/runtime.html#memory-instances>
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Memory(pub(crate) BackendMemory);
 
 impl Memory {

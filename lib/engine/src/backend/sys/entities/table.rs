@@ -11,7 +11,6 @@ use wasmer_types::TableType;
 use wasmer_vm::{StoreHandle, TableElement, Trap, VMTable};
 
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `table` in the `sys` runtime.
 pub struct Table {
     handle: StoreHandle<VMTable>,

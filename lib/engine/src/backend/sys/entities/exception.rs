@@ -98,10 +98,3 @@ impl Exception {
             .collect()
     }
 }
-
-#[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for Exception {
-    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        std::mem::size_of::<Self>()
-    }
-}

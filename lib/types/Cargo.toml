@@ -27,7 +27,6 @@ enumset.workspace = true
 bytecheck.workspace = true
 sha2.workspace = true
 hex.workspace = true
-loupe = { workspace = true, optional = true }
 wasmparser = { workspace = true, default-features = false, optional = true }
 itertools.workspace = true
 strum.workspace = true
@@ -50,8 +49,8 @@ harness = false
 default = ["std", "detect-wasm-features"]
 std = []
 core = []
+artifact-size = []
 enable-serde = ["serde", "serde/std", "serde_bytes", "indexmap/serde"]
-artifact-size = ["dep:loupe", "loupe/enable-indexmap"]
 detect-wasm-features = ["dep:wasmparser"]
 
 [package.metadata.docs.rs]

@@ -20,7 +20,6 @@ pub struct GlobalFrameInfo {
 }
 
 /// Unregisters a module's frame information when dropped.
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct GlobalFrameInfoRegistration {
     key: usize,
 }

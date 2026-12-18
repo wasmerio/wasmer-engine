@@ -34,7 +34,6 @@ pub enum IoCompileError {
 ///
 /// Cloning a module is cheap: it does a shallow copy of the compiled
 /// contents rather than a deep copy.
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Clone, PartialEq, Eq, derive_more::From)]
 pub struct Module(pub(crate) BackendModule);
 

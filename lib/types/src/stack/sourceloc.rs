@@ -20,7 +20,6 @@ use std::fmt;
     derive(Serialize, Deserialize),
     serde(transparent)
 )]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[repr(transparent)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SourceLoc(u32);
