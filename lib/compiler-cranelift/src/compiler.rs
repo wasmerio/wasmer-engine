@@ -266,7 +266,7 @@ impl CraneliftCompiler {
 
             let buckets =
                 build_function_buckets(&function_body_inputs, WASM_LARGE_FUNCTION_THRESHOLD / 3);
-            let largest_bucket = buckets.first().map(|b| b.size).unwrap_or_default();
+            let largest_bucket = buckets.first().map_or_default(|b| b.size);
             tracing::debug!(buckets = buckets.len(), largest_bucket, "buckets built");
 
             translate_function_buckets(

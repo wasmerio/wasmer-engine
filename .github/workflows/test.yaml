@@ -30,9 +30,9 @@ jobs:
         with:
           submodules: true
       - name: Install nightly Rust
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@stable
       - name: Check for eligible dependency updates
-        run: cargo +nightly update
+        run: cargo update
   lint:
     name: Code lint
     runs-on: ${{ github.event_name == 'pull_request' && 'aux-pub-16cpu-amd64' || 'aux-pub-trusted-16cpu-amd64' }}
