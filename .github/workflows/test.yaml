@@ -273,8 +273,8 @@ jobs:
         stage:
           - key: test-all
             description: All tests
-          - key: check-compilers-only-std
-            description: Compilers (std only)
+          - key: check-compilers-no-default-features
+            description: Compilers (no default features)
           - key: check-baremetal
             description: VM (baremetal)
           - key: test-examples
@@ -441,8 +441,8 @@ jobs:
           fi
           cargo nextest run "${args[@]}" --features "$features"
           cargo test --doc "${args[@]}" --features "$features"
-      - name: Check compilers with std only
-        if: matrix.stage.key == 'check-compilers-only-std'
+      - name: Check compilers with no default features
+        if: matrix.stage.key == 'check-compilers-no-default-features'
         shell: bash
         run: |
           cargo check -p wasmer-compiler-cranelift --no-default-features --locked

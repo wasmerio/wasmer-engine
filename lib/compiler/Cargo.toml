@@ -64,7 +64,6 @@ crossbeam-channel.workspace = true
 macho-unwind-info.workspace = true
 
 [features]
-default = []
 # This feature is for compiler implementors, it enables using `Compiler` and
 # `CompilerConfig`, as well as the included wasmparser.
 # Disable this feature if you just want a headless engine.

@@ -40,6 +40,5 @@ inkwell = { workspace = true, features = [
 crossbeam-channel.workspace = true
 enum-iterator.workspace = true
 
-
 [package.metadata.docs.rs]
 rustc-args = ["--cfg", "docsrs"]
