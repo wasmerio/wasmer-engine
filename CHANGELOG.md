@@ -1,5 +1,43 @@
 # Changelog
 
+## [8.0.0-alpha.5](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.4...v8.0.0-alpha.5) (2026-12-18)
+
+
+### ⚠ BREAKING CHANGES
+
+* drop all unused features for crates
+
+### Features
+
+* drop all unused features for crates ([9e14933](https://github.com/wasmerio/wasmer-engine/commit/9e14933d9350bb24abd5b85a904c21b835e8e3a2))
+* **Singlepass:** reject multivalue return for imports ([#201](https://github.com/wasmerio/wasmer-engine/issues/201)) ([15c9f48](https://github.com/wasmerio/wasmer-engine/commit/15c9f48388ca0d9e791575704a226fe0ecf3e1c1))
+
+
+### Bug Fixes
+
+* **atomic.wait:** return error on non-shared memory ([edee0c0](https://github.com/wasmerio/wasmer-engine/commit/edee0c0fb5608fff5204ef9d5a2cac3c8789310f))
+* **engine:** load macOS JIT code with MAP_JIT (v2) ([17118ad](https://github.com/wasmerio/wasmer-engine/commit/17118add9a376095f15c0732d440ce4e148ec7fd))
+* **libcalls:** ensure we have enough stack space ([#130](https://github.com/wasmerio/wasmer-engine/issues/130)) ([cbfa78d](https://github.com/wasmerio/wasmer-engine/commit/cbfa78d96591fa20a999941f711b2f28d947bc9d))
+* **runtime:** use artifact version 34 and refresh Linux x64 fixtures ([7ff1d36](https://github.com/wasmerio/wasmer-engine/commit/7ff1d362846abe3a8f3c6301c27258d66cc480ed))
+* **vm:** report ExpectedSharedMemory consistently for atomic waits ([663f7df](https://github.com/wasmerio/wasmer-engine/commit/663f7df04ba8ba1dc44e059c9b26ff7ea6a2571f))
+
+
+### Performance Improvements
+
+* **compiler:** index function extents in a flat array and look up names lazily ([8900902](https://github.com/wasmerio/wasmer-engine/commit/890090264c05d57ef56165d661e03da7f622a58a))
+* **compiler:** prefault mapped passive data for Wasm start functions ([65d4540](https://github.com/wasmerio/wasmer-engine/commit/65d4540b05e94fea32fb7cb6270d219b5facead5))
+* **compiler:** reduce repeated .eh_frame validation during module loading ([2f674fb](https://github.com/wasmerio/wasmer-engine/commit/2f674fb949e4ea4ee770ce401d1153053b5f68f2))
+* **engine:** prefer file-backed Mach-O mappings with a MAP_JIT fallback ([370104f](https://github.com/wasmerio/wasmer-engine/commit/370104f9b1c7006b3d2746349e41a37c8bbe92b2))
+* **runtime:** apply active data initializers directly from the archive ([8830ba6](https://github.com/wasmerio/wasmer-engine/commit/8830ba67755e64d0431e2b3083f939324cca3918))
+* **runtime:** borrow names and active segments from one validated archive ([d086d09](https://github.com/wasmerio/wasmer-engine/commit/d086d09a0d8887ee110dbbab8961fcf56f554e28))
+* **runtime:** share active data and index names by function ID ([1618efa](https://github.com/wasmerio/wasmer-engine/commit/1618efa0e54fe87ae2fb476b0a9aaafc49636950))
+* **runtime:** share validated metadata payloads with file-backed modules ([7ea4659](https://github.com/wasmerio/wasmer-engine/commit/7ea46593257a8fb9dcd57eb694f85de0ca1a803e))
+* **runtime:** speed up native module deserialization and instantiation ([3745d39](https://github.com/wasmerio/wasmer-engine/commit/3745d393a3aae48012ef35de755cc4d6bad5a91e))
+* **Singlepass:** store stack offset per ControlFrame ([#204](https://github.com/wasmerio/wasmer-engine/issues/204)) ([a6044e6](https://github.com/wasmerio/wasmer-engine/commit/a6044e6a61dcdfbfbeee5498ebaa40069df378da))
+* **types:** inline archived data accessors during instantiation ([c15eac1](https://github.com/wasmerio/wasmer-engine/commit/c15eac17c04abae479ad26da4faf16ab283e4b29))
+* use `Cow<'static str>` for imports ([5927705](https://github.com/wasmerio/wasmer-engine/commit/59277053c8d3af7aa2f8e778402fa280e9213041))
+* use Cow for imports ([302aa54](https://github.com/wasmerio/wasmer-engine/commit/302aa54c93ceb9655462b5afc7d842db7200f233))
+
 ## [8.0.0-alpha.4](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.3...v8.0.0-alpha.4) (2026-12-15)
 
 
