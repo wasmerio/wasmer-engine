@@ -6,7 +6,6 @@ use crate::{
 };
 use wasmer_vm::{StoreHandle, VMInstance};
 
-
 #[derive(Clone, PartialEq, Eq)]
 /// A WebAssembly `instance` in the `sys` runtime.
 pub struct Instance {
@@ -62,20 +61,23 @@ impl Instance {
         module: &Module,
         handle: &StoreHandle<VMInstance>,
     ) -> Exports {
+        // Directly go through `Module::exports()` so that we don't create an intermediate `ExportType`
+        // per export!
         module
-            .exports()
-            .map(|export| {
-                let name = export.name().to_string();
+            .as_sys()
+            .info()
+            .exports
+            .iter()
+            .map(|(name, index)| {
                 let mut store_mut = store.as_store_mut();
                 let objects = store_mut.objects_mut().as_sys_mut();
-                let export = handle.get_mut(objects).lookup(&name).expect("export");
+                let export = handle.get_mut(objects).lookup_by_declaration(*index);
                 let extern_ = Extern::from_vm_extern(store, crate::vm::VMExtern::Sys(export));
-                (name, extern_)
+                (name.clone(), extern_)
             })
             .collect::<Exports>()
     }
 }
-
 
 #[cfg(test)]
 mod send_test {
