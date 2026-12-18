@@ -172,27 +172,25 @@ impl AsJs for Imports {
         module: &Self::DefinitionType,
         value: &JsValue,
     ) -> Result<Self, JsError> {
-        let module_imports: HashMap<(String, String), ExternType> = module
+        let module_imports: HashMap<_, _> = module
             .imports()
             .map(|import| {
-                (
-                    (import.module().to_string(), import.name().to_string()),
-                    import.ty().clone(),
-                )
+                let (module, name, ty) = import.into_parts();
+                ((module, name), ty)
             })
-            .collect::<HashMap<(String, String), ExternType>>();
+            .collect();
 
-        let mut map: HashMap<(String, String), Extern> = HashMap::new();
+        let mut map = HashMap::new();
         let object: js_sys::Object = value.clone().into();
         for module_entry in js_sys::Object::entries(&object).iter() {
             let module_entry: js_sys::Array = module_entry.into();
-            let module_name = module_entry.get(0).as_string().unwrap().to_string();
+            let module_name = module_entry.get(0).as_string().unwrap();
             let module_import_object: js_sys::Object = module_entry.get(1).into();
             for import_entry in js_sys::Object::entries(&module_import_object).iter() {
                 let import_entry: js_sys::Array = import_entry.into();
-                let import_name = import_entry.get(0).as_string().unwrap().to_string();
+                let import_name = import_entry.get(0).as_string().unwrap();
                 let import_js: wasm_bindgen::JsValue = import_entry.get(1);
-                let key = (module_name.clone(), import_name);
+                let key = (module_name.clone().into(), import_name.into());
                 let extern_type = module_imports.get(&key).unwrap();
                 let extern_ = Extern::from_jsvalue(store, extern_type, &import_js)?;
                 map.insert(key, extern_);

@@ -41,11 +41,8 @@ pub fn run_import_inner(store: &mut Store, n_fn: u32, compiler_name: &str, c: &m
             let mut imports = imports! {};
             for i in 0..n_fn {
                 let name = format!("f{i}");
-                imports.define(
-                    "env",
-                    &name,
-                    donor_instance.exports.get_function(&name).unwrap().clone(),
-                );
+                let function = donor_instance.exports.get_function(&name).unwrap().clone();
+                imports.define("env", name, function);
             }
 
             let instance = black_box(Instance::new(store, &module, &imports));

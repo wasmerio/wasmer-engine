@@ -41,7 +41,8 @@ impl Instance {
     ) -> Result<(Self, Exports), InstantiationError> {
         let mut imports = Imports::new();
         for (import_ty, extern_ty) in module.imports().zip(externs.iter()) {
-            imports.define(import_ty.module(), import_ty.name(), extern_ty.clone());
+            let (module, name, _) = import_ty.into_parts();
+            imports.define(module, name, extern_ty.clone());
         }
         Self::new(store, module, &imports)
     }
