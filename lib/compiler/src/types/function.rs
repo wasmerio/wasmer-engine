@@ -11,7 +11,6 @@ use serde::{Deserialize, Serialize};
 use wasmer_types::TrapInformation;
 
 /// In-memory frame information used when emitting a native object.
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[cfg_attr(feature = "enable-serde", derive(Deserialize, Serialize))]
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct CompiledFunctionFrameInfo {

@@ -570,7 +570,6 @@ impl VMGlobalDefinition {
 /// A tag index, unique within the Store in which the instance was created.
 /// Usable for translating module-local tag indices to store-unique ones.
 #[repr(C)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct VMSharedTagIndex(u32);
 
 impl VMSharedTagIndex {
@@ -587,7 +586,6 @@ impl VMSharedTagIndex {
 
 /// A function signature hash used by the shared signature registry and indirect calls.
 #[repr(transparent)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Debug, Eq, PartialEq, Clone, Copy, Hash)]
 pub struct VMSignatureHash(u64);
 

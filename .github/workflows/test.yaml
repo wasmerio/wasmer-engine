@@ -462,7 +462,7 @@ jobs:
           cargo test -p wasmer-workspace --examples --features "$features" --locked
       - name: Check sys API features
         if: matrix.stage.key == 'check-api-features'
-        run: cargo check -p wasmer-engine --features "$COMPILERS,$ARTIFACT_FEATURES,artifact-size,core,enable-serde" --locked
+        run: cargo check -p wasmer-engine --features "$COMPILERS,$ARTIFACT_FEATURES,core,enable-serde" --locked
       - name: Check C API feature sets
         if: matrix.stage.key == 'test-capi'
         shell: bash

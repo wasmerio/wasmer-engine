@@ -35,11 +35,6 @@ tracing = { workspace = true, default-features = true }
 wat = { workspace = true, optional = true }
 symbolic-demangle = { workspace = true, optional = true }
 shared-buffer.workspace = true
-
-loupe = { workspace = true, optional = true, features = [
-  "indexmap",
-  "enable-indexmap",
-] }
 paste.workspace = true
 derive_more = { workspace = true, features = ["from", "debug", "unwrap"] }
 
@@ -120,11 +115,7 @@ default = ["sys-default", "async"]
 # so that manifests naming them still build.
 std = []
 core = []
-artifact-size = [
-  "dep:loupe",
-  "wasmer-vm/artifact-size",
-  "wasmer-compiler/artifact-size",
-]
+artifact-size = []
 
 # Features for `sys`.
 sys = ["std", "dep:wasmer-vm", "dep:wasmer-compiler", "dep:smallvec"]

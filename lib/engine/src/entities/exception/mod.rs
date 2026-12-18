@@ -10,7 +10,6 @@ use crate::{AsStoreMut, AsStoreRef, ExceptionError, Tag, Value, vm::VMExceptionR
 ///
 /// Spec: <https://github.com/WebAssembly/exception-handling/blob/main/proposals/exception-handling/Exceptions.md#exceptions>
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Exception(pub(crate) BackendException);
 
 impl Exception {

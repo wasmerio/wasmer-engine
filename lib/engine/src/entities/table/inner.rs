@@ -17,7 +17,6 @@ use crate::{
 //
 // Spec: <https://webassembly.github.io/spec/core/exec/runtime.html#table-instances>
 gen_rt_ty! {
-    #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
     #[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
     pub BackendTable(entities::table::Table);
 }

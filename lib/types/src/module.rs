@@ -36,7 +36,6 @@ use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 pub const ARTIFACT_VERSION: u32 = 34;
 
 #[derive(Debug, Clone, RkyvSerialize, RkyvDeserialize, Archive)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug))]
 pub struct ModuleId {
     id: usize,
@@ -76,7 +75,6 @@ impl Default for ModuleId {
     strum::IntoStaticStr,
 )]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug), compare(PartialEq))]
 #[strum(serialize_all = "lowercase")]
 #[repr(u8)]
@@ -296,44 +294,6 @@ pub struct ModuleInfo {
     /// and restores this number from them when it is read back, so it is not
     /// part of the serialized info.
     pub num_active_data_segments: usize,
-}
-
-// Bytes is external to both Wasmer and loupe. Count its payload directly
-// and delegate the remaining heap-backed fields to their usual implementations.
-#[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for ModuleInfo {
-    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        use std::mem::{size_of, size_of_val};
-        let mut heap =
-            |field: &dyn loupe::MemoryUsage| field.size_of_val(tracker) - size_of_val(field);
-        size_of_val(self)
-            + heap(&self.hash)
-            + heap(&self.name)
-            + heap(&self.imports)
-            + heap(&self.exports)
-            + heap(&self.table_initializers)
-            + heap(&self.passive_elements)
-            + heap(&self.global_initializers)
-            + heap(&self.function_names)
-            + heap(&self.signatures)
-            + heap(&self.signature_hashes)
-            + heap(&self.functions)
-            + heap(&self.tables)
-            + heap(&self.memories)
-            + heap(&self.globals)
-            + heap(&self.tags)
-            + heap(&self.custom_sections)
-            + self
-                .custom_sections_data
-                .values()
-                .map(Bytes::len)
-                .sum::<usize>()
-            + self
-                .passive_data
-                .values()
-                .map(|data| size_of::<DataIndex>() + size_of::<Bytes>() + data.len())
-                .sum::<usize>()
-    }
 }
 
 /// Mirror version of ModuleInfo that can derive rkyv traits

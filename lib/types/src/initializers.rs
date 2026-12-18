@@ -15,7 +15,6 @@ use serde::{Deserialize, Serialize};
 
 /// A WebAssembly table initializer.
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[derive(Clone, Debug, Hash, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
 #[rkyv(derive(Debug))]
 pub struct TableInitializer {
@@ -30,7 +29,6 @@ pub struct TableInitializer {
 /// One active write, in module order. Its bytes follow the previous write's bytes.
 #[derive(Debug, Clone, PartialEq, Eq, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 #[rkyv(derive(Debug))]
 pub struct DataInitializer {
     /// Target linear memory.
@@ -116,13 +114,6 @@ impl<'de> Deserialize<'de> for DataInitializers {
         let (segments, bytes): (Box<[DataInitializer]>, serde_bytes::ByteBuf) =
             Deserialize::deserialize(de)?;
         Self::new(segments, bytes.into_vec().into()).map_err(serde::de::Error::custom)
-    }
-}
-
-#[cfg(feature = "artifact-size")]
-impl loupe::MemoryUsage for DataInitializers {
-    fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        size_of::<Bytes>() + self.segments.size_of_val(tracker) + self.data.len()
     }
 }
 

@@ -30,7 +30,6 @@ parking_lot.workspace = true
 # - Optional shared dependencies.
 tracing = { workspace = true, optional = true }
 crossbeam-queue.workspace = true
-loupe = { workspace = true, optional = true }
 gimli.workspace = true
 bytes.workspace = true
 bytesize.workspace = true
@@ -59,7 +58,8 @@ maintenance = { status = "actively-developed" }
 [features]
 default = []
 enable-serde = ["serde", "indexmap/serde", "wasmer-types/enable-serde"]
-artifact-size = ["dep:loupe", "wasmer-types/artifact-size"]
+# Kept for backward compatibility.
+artifact-size = []
 sanitizer = ["corosensei/sanitizer"]
 # Skip native backtrace collection (might deadlock otherwise).
 dhat = []

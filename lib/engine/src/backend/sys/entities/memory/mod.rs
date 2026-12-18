@@ -31,7 +31,6 @@ pub use view::*;
 use copy::{volatile_memcpy_read, volatile_memcpy_write};
 
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `memory` in the `sys` runtime.
 pub struct Memory {
     pub(crate) handle: StoreHandle<SysVMMemory>,

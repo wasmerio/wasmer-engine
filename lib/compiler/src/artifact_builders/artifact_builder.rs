@@ -21,7 +21,6 @@ use wasmer_types::{entity::PrimaryMap, target::CpuFeature};
 use wasmer_types::*;
 
 /// A compiled wasm module, ready to be instantiated.
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct ArtifactBuild {
     pub(crate) compilation: Compilation,
     pub(crate) compile_info: CompileModuleInfo,

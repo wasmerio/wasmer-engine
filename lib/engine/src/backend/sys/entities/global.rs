@@ -10,7 +10,6 @@ use wasmer_types::{GlobalType, Mutability};
 use wasmer_vm::{StoreHandle, VMGlobal};
 
 #[derive(Debug, Clone)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `global` in the `sys` runtime.
 pub struct Global {
     handle: StoreHandle<VMGlobal>,

@@ -2269,27 +2269,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
-name = "loupe"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4de4e09ccbef442225e81339e930ed93dc339d4f1b2eaf479f89590ebeb9bf13"
-dependencies = [
- "indexmap",
- "loupe-derive",
- "rustversion",
-]
-
-[[package]]
-name = "loupe-derive"
-version = "0.2.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ca8362a975c18ea799abfcb1902140370acd73d239f8c2f74d6e2c5f6a30929f"
-dependencies = [
- "quote",
- "syn 1.0.109",
-]
-
-[[package]]
 name = "lru-slab"
 version = "0.1.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3821,17 +3800,6 @@ dependencies = [
 
 [[package]]
 name = "syn"
-version = "1.0.109"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "72b64191b275b66ffe2469e8af2c1cfe3bafa67b529ead792a6d0160888b4237"
-dependencies = [
- "proc-macro2",
- "quote",
- "unicode-ident",
-]
-
-[[package]]
-name = "syn"
 version = "2.0.119"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "872831b642d1a07999a962a351ed35b955ea2cfc8f3862091e2a240a84f17297"
@@ -4722,7 +4690,6 @@ dependencies = [
  "leb128",
  "libc",
  "libwild",
- "loupe",
  "macho-unwind-info",
  "memmap2",
  "more-asserts",
@@ -4841,7 +4808,6 @@ dependencies = [
  "indexmap",
  "itertools 0.16.0",
  "js-sys",
- "loupe",
  "macro-wasmer-engine-test",
  "more-asserts",
  "paste",
@@ -4898,7 +4864,6 @@ dependencies = [
  "hex",
  "indexmap",
  "itertools 0.16.0",
- "loupe",
  "more-asserts",
  "num_enum",
  "rkyv",
@@ -4928,7 +4893,6 @@ dependencies = [
  "itertools 0.16.0",
  "libc",
  "libunwind",
- "loupe",
  "mach2 0.8.1",
  "memmap2",
  "more-asserts",

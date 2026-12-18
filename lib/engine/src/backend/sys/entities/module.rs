@@ -18,7 +18,6 @@ use crate::{
 use wasmer_vm::StoreHandle;
 
 #[derive(Clone)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `module` in the `sys` runtime.
 pub struct Module {
     // The artifact owns the code of the module. A store that instantiates

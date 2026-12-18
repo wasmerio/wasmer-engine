@@ -17,7 +17,6 @@ pub(crate) use inner::*;
 ///
 /// Spec: <https://webassembly.github.io/spec/core/exec/runtime.html#global-instances>
 #[derive(Debug, Clone, PartialEq, Eq, derive_more::From)]
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Global(pub(crate) BackendGlobal);
 
 impl Global {
