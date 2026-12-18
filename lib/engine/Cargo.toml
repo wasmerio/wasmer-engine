@@ -82,9 +82,7 @@ crossbeam-channel.workspace = true
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 # - Mandatory dependencies for `js`.
 crossbeam-skiplist.workspace = true
-wasmer-types = { workspace = true, default-features = false, features = [
-  "std",
-] }
+wasmer-types = { workspace = true, default-features = false }
 wasm-bindgen.workspace = true
 wasm-bindgen-futures = { workspace = true, optional = true }
 js-sys.workspace = true
@@ -116,10 +114,6 @@ maintenance = { status = "actively-developed" }
 
 [features]
 default = ["sys-default", "async"]
-# `std` and `core` gate nothing: the crate always uses `std`. They are kept
-# so that manifests naming them still build.
-std = []
-core = []
 artifact-size = [
   "dep:loupe",
   "wasmer-vm/artifact-size",
@@ -127,7 +121,7 @@ artifact-size = [
 ]
 
 # Features for `sys`.
-sys = ["std", "dep:wasmer-vm", "dep:wasmer-compiler", "dep:smallvec"]
+sys = ["dep:wasmer-vm", "dep:wasmer-compiler", "dep:smallvec"]
 sys-default = ["sys", "wat", "cranelift", "demangle"]
 
 # Improve native stack traces without forcing the demanglers into browser builds.
@@ -151,15 +145,7 @@ cranelift = ["compiler", "wasmer-compiler-cranelift"]
 llvm = ["compiler", "wasmer-compiler-llvm"]
 
 # --- Enable the v8 backend and use it as default backend.
-v8 = [
-  "wasm-c-api",
-  "std",
-  "dep:bindgen",
-  "dep:tar",
-  "dep:ureq",
-  "dep:which",
-  "dep:xz",
-]
+v8 = ["wasm-c-api", "dep:bindgen", "dep:tar", "dep:ureq", "dep:which", "dep:xz"]
 # --- Enable the v8 backend and use it as defaul backend only if it is the only one enabled.
 v8-default = ["v8", "wat"]
 
@@ -167,7 +153,7 @@ wasm-c-api = ["wasm-types-polyfill"]
 
 # Features for `js`.
 js = ["wasm-bindgen", "wasm-bindgen-futures", "js-sys"]
-js-default = ["js", "std", "wasm-types-polyfill"]
+js-default = ["js", "wasm-types-polyfill"]
 
 wasm-types-polyfill = ["wasmparser"]
 wat = ["dep:wat", "wasmparser"]
@@ -193,11 +179,6 @@ dhat = ["wasmer-vm?/dhat"]
 # Does NOT imply no_std support.
 baremetal = ["wasmer-vm/baremetal"]
 
-wasmer-artifact-load = ["wasmer-compiler/wasmer-artifact-load"]
-wasmer-artifact-create = ["wasmer-compiler/wasmer-artifact-create"]
-static-artifact-load = ["wasmer-compiler/static-artifact-load"]
-static-artifact-create = ["wasmer-compiler/static-artifact-create"]
-
 # Only the `v8` backend has a build script that does anything.
 [build-dependencies]
 tar = { workspace = true, optional = true }
@@ -217,16 +198,5 @@ bindgen = { workspace = true, optional = true, default-features = false, feature
 ] }
 
 [package.metadata.docs.rs]
-features = [
-  "compiler",
-  "core",
-  "cranelift",
-  "singlepass",
-  "static-artifact-create",
-  "static-artifact-load",
-  "sys",
-  "sys-default",
-  "wasmer-artifact-create",
-  "wasmer-artifact-load",
-]
+features = ["compiler", "cranelift", "singlepass", "sys", "sys-default"]
 rustc-args = ["--cfg", "docsrs"]

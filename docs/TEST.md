@@ -19,7 +19,7 @@ native compiler, select `singlepass` or `llvm` instead where the target and
 command only selects examples whose required features are enabled.
 
 See [`test.yaml`](../.github/workflows/test.yaml) for the full CI matrix,
-including artifact features, `cargo nextest`, doctests, and V8 on Windows.
+including `cargo nextest`, doctests, and V8 on Windows.
 
 ## C API
 

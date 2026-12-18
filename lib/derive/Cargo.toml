@@ -26,7 +26,5 @@ proc-macro2.workspace = true
 proc-macro-error2.workspace = true
 
 [dev-dependencies]
-wasmer-types = { path = "../types", default-features = false, features = [
-  "std",
-] }
+wasmer-types = { path = "../types", default-features = false }
 compiletest_rs.workspace = true

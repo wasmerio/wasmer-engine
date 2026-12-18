@@ -47,9 +47,7 @@ name = "store_id_alloc"
 harness = false
 
 [features]
-default = ["std", "detect-wasm-features"]
-std = []
-core = []
+default = ["detect-wasm-features"]
 enable-serde = ["serde", "serde/std", "serde_bytes", "indexmap/serde"]
 artifact-size = ["dep:loupe", "loupe/enable-indexmap"]
 detect-wasm-features = ["dep:wasmparser"]

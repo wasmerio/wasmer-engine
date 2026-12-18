@@ -1604,8 +1604,6 @@ version = "0.17.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "735eaa21a6a5ffb2e84362faaeb90c05ba8e19797ca30428478cb6ea3a4921bc"
 dependencies = [
- "allocator-api2",
- "equivalent",
  "foldhash",
  "serde",
  "serde_core",
@@ -4750,7 +4748,6 @@ dependencies = [
  "cranelift-codegen 0.139.0-rc.1",
  "cranelift-entity 0.139.0-rc.1",
  "cranelift-frontend 0.139.0-rc.1",
- "hashbrown 0.17.2",
  "indexmap",
  "itertools 0.16.0",
  "leb128",
@@ -4798,13 +4795,10 @@ dependencies = [
  "enumset",
  "fixedbitset",
  "gimli 0.34.1",
- "hashbrown 0.17.2",
  "itertools 0.16.0",
  "more-asserts",
  "object 0.41.1",
  "rayon",
- "serde",
- "serde_derive",
  "smallvec",
  "target-lexicon 0.13.6",
  "wasmer-compiler",
