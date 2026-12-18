@@ -25,14 +25,14 @@ cranelift-codegen = { workspace = true, features = [
   "x86",
   "arm64",
   "riscv64",
+  "std",
   "unwind",
 ] }
-cranelift-frontend.workspace = true
+cranelift-frontend = { workspace = true, features = ["std"] }
 
 itertools.workspace = true
 object.workspace = true
 tracing.workspace = true
-hashbrown = { workspace = true, optional = true }
 rayon.workspace = true
 more-asserts.workspace = true
 smallvec.workspace = true
@@ -51,12 +51,6 @@ cranelift-codegen = { workspace = true, features = ["all-arch"] }
 maintenance = { status = "actively-developed" }
 
 [features]
-default = ["std"]
-std = [
-  "cranelift-codegen/std",
-  "cranelift-frontend/std",
-]
-core = ["hashbrown", "cranelift-codegen/core", "cranelift-frontend/core"]
 enable-serde = ["cranelift-codegen/enable-serde", "serde", "serde_derive"]
 
 [package.metadata.docs.rs]

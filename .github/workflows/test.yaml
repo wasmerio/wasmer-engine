@@ -445,7 +445,7 @@ jobs:
         if: matrix.stage.key == 'check-compilers-only-std'
         shell: bash
         run: |
-          cargo check -p wasmer-compiler-cranelift --no-default-features --features std --locked
+          cargo check -p wasmer-compiler-cranelift --no-default-features --locked
           cargo check -p wasmer-compiler-singlepass --no-default-features --locked
       - name: Check baremetal VM
         if: matrix.stage.key == 'check-baremetal'
