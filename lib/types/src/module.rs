@@ -635,7 +635,7 @@ impl ModuleInfo {
                             ))
                         }
                     };
-                    ImportType::new(module, field, extern_type)
+                    ImportType::new(module.clone(), field.clone(), extern_type)
                 });
         ImportsIterator::new(Box::new(iter), self.imports.len())
     }
@@ -892,45 +892,47 @@ impl<I: Iterator<Item = ImportType> + Sized> ExactSizeIterator for ImportsIterat
 impl<I: Iterator<Item = ImportType> + Sized> ImportsIterator<I> {
     /// Get only the functions
     pub fn functions(self) -> impl Iterator<Item = ImportType<FunctionType>> + Sized {
-        self.iter.filter_map(|extern_| match extern_.ty() {
-            ExternType::Function(ty) => Some(ImportType::new(
-                extern_.module(),
-                extern_.name(),
-                ty.clone(),
-            )),
+        self.filter_map_type(|ty| match ty {
+            ExternType::Function(ty) => Some(ty),
             _ => None,
         })
     }
     /// Get only the memories
     pub fn memories(self) -> impl Iterator<Item = ImportType<MemoryType>> + Sized {
-        self.iter.filter_map(|extern_| match extern_.ty() {
-            ExternType::Memory(ty) => Some(ImportType::new(extern_.module(), extern_.name(), *ty)),
+        self.filter_map_type(|ty| match ty {
+            ExternType::Memory(ty) => Some(ty),
             _ => None,
         })
     }
     /// Get only the tables
     pub fn tables(self) -> impl Iterator<Item = ImportType<TableType>> + Sized {
-        self.iter.filter_map(|extern_| match extern_.ty() {
-            ExternType::Table(ty) => Some(ImportType::new(extern_.module(), extern_.name(), *ty)),
+        self.filter_map_type(|ty| match ty {
+            ExternType::Table(ty) => Some(ty),
             _ => None,
         })
     }
     /// Get only the globals
     pub fn globals(self) -> impl Iterator<Item = ImportType<GlobalType>> + Sized {
-        self.iter.filter_map(|extern_| match extern_.ty() {
-            ExternType::Global(ty) => Some(ImportType::new(extern_.module(), extern_.name(), *ty)),
+        self.filter_map_type(|ty| match ty {
+            ExternType::Global(ty) => Some(ty),
             _ => None,
         })
     }
     /// Get only the tags
     pub fn tags(self) -> impl Iterator<Item = ImportType<TagType>> + Sized {
-        self.iter.filter_map(|extern_| match extern_.ty() {
-            ExternType::Tag(ty) => Some(ImportType::new(
-                extern_.module(),
-                extern_.name(),
-                ty.clone(),
-            )),
+        self.filter_map_type(|ty| match ty {
+            ExternType::Tag(ty) => Some(ty),
             _ => None,
+        })
+    }
+
+    fn filter_map_type<T>(
+        self,
+        mut f: impl FnMut(ExternType) -> Option<T>,
+    ) -> impl Iterator<Item = ImportType<T>> {
+        self.iter.filter_map(move |import| {
+            let (module, name, ty) = import.into_parts();
+            f(ty).map(|ty| ImportType::new(module, name, ty))
         })
     }
 }

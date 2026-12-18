@@ -1,7 +1,7 @@
 use crate::error::MemoryError;
 use crate::indexes::{FunctionIndex, GlobalIndex};
 use crate::units::Pages;
-use std::borrow::ToOwned;
+use std::borrow::Cow;
 use std::boxed::Box;
 use std::fmt;
 use std::format;
@@ -881,20 +881,31 @@ impl fmt::Display for MemoryType {
 #[derive(Debug, Clone, PartialEq, Eq, Hash, RkyvSerialize, RkyvDeserialize, Archive)]
 #[cfg_attr(feature = "enable-serde", derive(Serialize, Deserialize))]
 pub struct ImportType<T = ExternType> {
-    module: String,
-    name: String,
+    #[rkyv(with = rkyv::with::AsOwned)]
+    module: Cow<'static, str>,
+    #[rkyv(with = rkyv::with::AsOwned)]
+    name: Cow<'static, str>,
     ty: T,
 }
 
 impl<T> ImportType<T> {
     /// Creates a new import descriptor which comes from `module` and `name` and
-    /// is of type `ty`.
-    pub fn new(module: &str, name: &str, ty: T) -> Self {
+    /// is of type `ty`. Static strings are borrowed and owned strings are moved.
+    pub fn new(
+        module: impl Into<Cow<'static, str>>,
+        name: impl Into<Cow<'static, str>>,
+        ty: T,
+    ) -> Self {
         Self {
-            module: module.to_owned(),
-            name: name.to_owned(),
+            module: module.into(),
+            name: name.into(),
             ty,
         }
+    }
+
+    /// Consumes the descriptor and returns its module, name, and type.
+    pub fn into_parts(self) -> (Cow<'static, str>, Cow<'static, str>, T) {
+        (self.module, self.name, self.ty)
     }
 
     /// Returns the module name that this import is expected to come from.
@@ -956,6 +967,20 @@ impl<T> ExportType<T> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn import_type_borrows_static_names_and_moves_owned_names() {
+        let name = String::from("function");
+        let name_ptr = name.as_ptr();
+        let import = ImportType::new("env", name, Type::I32);
+        assert_eq!(import.module(), "env");
+        assert_eq!(import.name(), "function");
+        assert_eq!(import.ty(), &Type::I32);
+
+        let (module, name, _) = import.into_parts();
+        assert!(matches!(module, Cow::Borrowed("env")));
+        assert!(matches!(name, Cow::Owned(ref name) if name.as_ptr() == name_ptr));
+    }
 
     #[test]
     fn a_table_type_is_read_through_its_accessors() {
