@@ -17,7 +17,7 @@ impl VMExceptionObj {
     /// to be from the same store as the VMExceptionObj itself.
     pub fn new(tag: InternalStoreHandle<VMTag>, payload: Box<[RawValue]>) -> Self {
         let payload = Box::into_raw(payload);
-        let backtrace = Backtrace::new_unresolved();
+        let backtrace = crate::capture_backtrace();
         // SAFETY: [RawValue] and UnsafeCell[RawValue] have the same memory layout, and Box itself
         // does not enable any niche optimizations (of the kind that break Outer<UnsafeCell<T>>).
         Self {
@@ -32,7 +32,7 @@ impl VMExceptionObj {
     pub fn new_zeroed(ctx: &StoreObjects, tag: InternalStoreHandle<VMTag>) -> Self {
         let value_count = tag.get(ctx).signature.params().len();
         let values = Box::into_raw(vec![RawValue::default(); value_count].into_boxed_slice());
-        let backtrace = Backtrace::new_unresolved();
+        let backtrace = crate::capture_backtrace();
         // SAFETY: [RawValue] and UnsafeCell[RawValue] have the same memory layout, and Box itself
         // does not enable any niche optimizations (of the kind that break Outer<UnsafeCell<T>>).
         Self {

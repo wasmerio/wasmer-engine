@@ -52,6 +52,21 @@ pub enum Trap {
     },
 }
 
+/// Captures an unresolved native backtrace of the current stack.
+///
+/// With the `dhat` feature enabled (might deadlock otherwise).
+#[inline]
+pub fn capture_backtrace() -> Backtrace {
+    #[cfg(feature = "dhat")]
+    {
+        Backtrace::from(vec![])
+    }
+    #[cfg(not(feature = "dhat"))]
+    {
+        Backtrace::new_unresolved()
+    }
+}
+
 fn _assert_trap_is_sync_and_send(t: &Trap) -> (&dyn Sync, &dyn Send) {
     (t, t)
 }
@@ -84,7 +99,7 @@ impl Trap {
     ///
     /// Internally saves a backtrace when constructed.
     pub fn lib(trap_code: TrapCode) -> Self {
-        let backtrace = Backtrace::new_unresolved();
+        let backtrace = capture_backtrace();
         Self::Lib {
             trap_code,
             backtrace,
@@ -95,7 +110,7 @@ impl Trap {
     ///
     /// Internally saves a backtrace when constructed.
     pub fn oom() -> Self {
-        let backtrace = Backtrace::new_unresolved();
+        let backtrace = capture_backtrace();
         Self::OOM { backtrace }
     }
 

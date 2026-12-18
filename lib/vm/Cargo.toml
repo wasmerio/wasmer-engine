@@ -61,6 +61,8 @@ default = []
 enable-serde = ["serde", "indexmap/serde", "wasmer-types/enable-serde"]
 artifact-size = ["dep:loupe", "wasmer-types/artifact-size"]
 sanitizer = ["corosensei/sanitizer"]
+# Skip native backtrace collection (might deadlock otherwise).
+dhat = []
 
 # Compile the signal-free trap-handler backend instead of the OS signal-based one.
 # Enable when targeting platforms that lack OS signal infrastructure (ZK virtual
