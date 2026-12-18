@@ -18,9 +18,7 @@ wasmer-compiler = { workspace = true, default-features = false, features = [
   "translator",
   "compiler",
 ] }
-wasmer-types = { workspace = true, default-features = false, features = [
-  "std",
-] }
+wasmer-types = { workspace = true, default-features = false }
 
 cranelift-entity.workspace = true
 cranelift-codegen = { workspace = true, features = [
@@ -54,14 +52,9 @@ maintenance = { status = "actively-developed" }
 
 [features]
 default = ["std"]
-wasm = ["std"]
-# Kept for backward compatibility purpose only.
-unwind = []
 std = [
   "cranelift-codegen/std",
   "cranelift-frontend/std",
-  "wasmer-compiler/std",
-  "wasmer-types/std",
 ]
 core = ["hashbrown", "cranelift-codegen/core", "cranelift-frontend/core"]
 enable-serde = ["cranelift-codegen/enable-serde", "serde", "serde_derive"]

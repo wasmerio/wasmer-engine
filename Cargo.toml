@@ -240,20 +240,15 @@ wasmer-engine = { workspace = true, features = ["compiler", "sys", "v8"] }
 [features]
 # Select compiler features explicitly for examples and integration tests.
 default = ["wat", "wast", "cache", "middlewares", "async"]
-# backend means that the `wasmer-engine` crate will be compiled with the `wasmer-compiler`.
-# That means: that is able to execute modules
-backend = []
-
 # Enable the V8 backend (using it as default only if it is the only backend enabled)
 v8 = ["wasmer-engine/v8"]
 # Enable V8 and explicitly select it as the default backend.
 v8-default = ["v8", "wasmer-engine/v8-default"]
 
-engine = []
 cache = ["wasmer-cache"]
 wast = ["wasmer-wast"]
 wat = ["wasmer-engine/wat"]
-compiler = ["wasmer-engine/compiler", "backend", "wasmer-compiler/translator"]
+compiler = ["wasmer-engine/compiler", "wasmer-compiler/translator"]
 singlepass = [
   "compiler",
   "wasmer-compiler-singlepass",
@@ -262,18 +257,7 @@ singlepass = [
 cranelift = ["compiler", "wasmer-compiler-cranelift", "wasmer-engine/cranelift"]
 llvm = ["compiler", "wasmer-compiler-llvm", "wasmer-engine/llvm"]
 middlewares = ["wasmer-middlewares"]
-wasmer-artifact-load = ["wasmer-compiler/wasmer-artifact-load"]
-wasmer-artifact-create = ["wasmer-compiler/wasmer-artifact-create"]
-static-artifact-load = ["wasmer-compiler/static-artifact-load"]
-static-artifact-create = ["wasmer-compiler/static-artifact-create"]
 async = ["wasmer-engine/async"]
-
-# Testing features
-test-singlepass = ["singlepass"]
-test-cranelift = ["cranelift"]
-test-llvm = ["llvm"]
-
-test-engine = ["test-generator/test-engine"]
 
 # Specifies that we're running in coverage testing mode. This disables tests
 # that raise signals because that interferes with tarpaulin.

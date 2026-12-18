@@ -8,6 +8,3 @@ license = "Apache-2.0 WITH LLVM-exception"
 [dependencies]
 anyhow.workspace = true
 target-lexicon.workspace = true
-
-[features]
-test-engine = []

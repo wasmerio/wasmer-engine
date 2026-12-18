@@ -30,8 +30,3 @@ compiler = ["sys", "wasmer-api/compiler"]
 v8 = ["wasmer-api/v8"]
 sys-default = ["sys", "wasmer-api/sys-default"]
 v8-default = ["v8", "wasmer-api/v8-default"]
-
-wasmer-artifact-load = ["wasmer-api/wasmer-artifact-load"]
-wasmer-artifact-create = ["wasmer-api/wasmer-artifact-create"]
-static-artifact-load = ["wasmer-api/static-artifact-load"]
-static-artifact-create = ["wasmer-api/static-artifact-create"]
