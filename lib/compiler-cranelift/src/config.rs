@@ -242,6 +242,27 @@ impl Cranelift {
 
     /// Generates the flags for the compiler
     pub fn flags(&self, target: &Target) -> settings::Flags {
+        self.frame_flags(target, true)
+    }
+
+    pub(crate) fn leaf_isa(
+        &self,
+        target: &Target,
+        isa: &dyn TargetIsa,
+    ) -> CodegenResult<Option<Arc<dyn TargetIsa>>> {
+        if !matches!(target.triple().architecture, Architecture::Aarch64(_))
+            || self.debugger.is_some()
+            || self.enable_perfmap
+            || self.debug_info_level == DebugInfoLevel::Source
+        {
+            return Ok(None);
+        }
+        cranelift_codegen::isa::Builder::from_target_isa(isa)
+            .finish(self.frame_flags(target, false))
+            .map(Some)
+    }
+
+    fn frame_flags(&self, target: &Target, preserve: bool) -> settings::Flags {
         let mut flags = settings::builder();
 
         // Enable probestack
@@ -260,7 +281,10 @@ impl Cranelift {
 
         // Cranelift's tail-call lowering requires frame pointers.
         flags
-            .enable("preserve_frame_pointers")
+            .set(
+                "preserve_frame_pointers",
+                if preserve { "true" } else { "false" },
+            )
             .expect("should be a valid flag");
 
         // These trampolines are always reachable through short jumps.
