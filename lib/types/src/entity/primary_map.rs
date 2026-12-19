@@ -49,11 +49,14 @@ where
     V: loupe::MemoryUsage,
 {
     fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
+        // The elements live in the heap buffer, not in `self`, so each counts in full, as
+        // loupe counts a `Vec`'s. Subtracting their inline size undercounted the buffer, and
+        // underflowed for values loupe sizes below that, such as a `String` shorter than 8 bytes.
         std::mem::size_of_val(self)
             + self
                 .elems
                 .iter()
-                .map(|value| value.size_of_val(tracker) - std::mem::size_of_val(value))
+                .map(|value| value.size_of_val(tracker))
                 .sum::<usize>()
     }
 }
