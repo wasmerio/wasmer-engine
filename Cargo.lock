@@ -4927,6 +4927,7 @@ dependencies = [
  "region",
  "scopeguard",
  "serde",
+ "tempfile",
  "thiserror 2.0.21",
  "tracing",
  "wasmer-types",

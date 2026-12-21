@@ -258,25 +258,27 @@ impl Mmap {
 
     /// Make the memory starting at `start` and extending for `len` bytes accessible.
     /// `start` and `len` must be native page-size multiples and describe a range within
-    /// `self`'s reserved memory.
+    /// `self`'s reserved memory that starts within or right after the accessible part.
     #[cfg(not(target_os = "windows"))]
     pub fn make_accessible(&mut self, start: usize, len: usize) -> Result<(), String> {
-        check_accessible_range(start, len, self.total_size)?;
+        check_accessible_range(start, len, self.total_size, self.accessible_size)?;
 
         // Commit the accessible size.
         let ptr = self.ptr as *const u8;
         unsafe { region::protect(ptr.add(start), len, region::Protection::READ_WRITE) }
-            .map_err(|e| e.to_string())
+            .map_err(|e| e.to_string())?;
+        self.accessible_size = self.accessible_size.max(start + len);
+        Ok(())
     }
 
     /// Make the memory starting at `start` and extending for `len` bytes accessible.
     /// `start` and `len` must be native page-size multiples and describe a range within
-    /// `self`'s reserved memory.
+    /// `self`'s reserved memory that starts within or right after the accessible part.
     #[cfg(target_os = "windows")]
     pub fn make_accessible(&mut self, start: usize, len: usize) -> Result<(), String> {
         use std::ffi::c_void;
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
-        check_accessible_range(start, len, self.len())?;
+        check_accessible_range(start, len, self.len(), self.accessible_size)?;
 
         // Commit the accessible size.
         let ptr = self.ptr as *const u8;
@@ -293,39 +295,33 @@ impl Mmap {
             return Err(io::Error::last_os_error().to_string());
         }
 
+        self.accessible_size = self.accessible_size.max(start + len);
         Ok(())
     }
 
-    /// Return the allocated memory as a slice of u8.
+    /// Return the accessible part of the allocated memory as a slice of u8.
+    ///
+    /// The inaccessible reserved pages are not included.
     pub fn as_slice(&self) -> &[u8] {
-        unsafe { slice::from_raw_parts(self.ptr as *const u8, self.total_size) }
-    }
-
-    /// Return the allocated memory as a slice of u8.
-    pub fn as_slice_accessible(&self) -> &[u8] {
         unsafe { slice::from_raw_parts(self.ptr as *const u8, self.accessible_size) }
     }
 
-    /// Return the allocated memory as a slice of u8.
+    /// Return at most `size` bytes of the accessible memory as a slice of u8.
     pub fn as_slice_arbitary(&self, size: usize) -> &[u8] {
-        let size = usize::min(size, self.total_size);
-        unsafe { slice::from_raw_parts(self.ptr as *const u8, size) }
+        &self.as_slice()[..usize::min(size, self.accessible_size)]
     }
 
-    /// Return the allocated memory as a mutable slice of u8.
+    /// Return the accessible part of the allocated memory as a mutable slice of u8.
+    ///
+    /// The inaccessible reserved pages are not included.
     pub fn as_mut_slice(&mut self) -> &mut [u8] {
-        unsafe { slice::from_raw_parts_mut(self.ptr as *mut u8, self.total_size) }
-    }
-
-    /// Return the allocated memory as a mutable slice of u8.
-    pub fn as_mut_slice_accessible(&mut self) -> &mut [u8] {
         unsafe { slice::from_raw_parts_mut(self.ptr as *mut u8, self.accessible_size) }
     }
 
-    /// Return the allocated memory as a mutable slice of u8.
+    /// Return at most `size` bytes of the accessible memory as a mutable slice of u8.
     pub fn as_mut_slice_arbitrary(&mut self, size: usize) -> &mut [u8] {
-        let size = usize::min(size, self.total_size);
-        unsafe { slice::from_raw_parts_mut(self.ptr as *mut u8, size) }
+        let size = usize::min(size, self.accessible_size);
+        &mut self.as_mut_slice()[..size]
     }
 
     /// Return the allocated memory as a pointer to u8.
@@ -350,8 +346,6 @@ impl Mmap {
 
     /// Duplicate in a new memory mapping.
     pub fn copy(&self, size_hint: Option<usize>) -> Result<Self, String> {
-        // NOTE: accessible_size != used size as the value is not
-        //       automatically updated when the pre-provisioned space is used
         let mut copy_size = self.accessible_size;
         if let Some(size_hint) = size_hint {
             copy_size = usize::max(copy_size, size_hint);
@@ -359,8 +353,8 @@ impl Mmap {
 
         let mut new =
             Self::accessible_reserved(copy_size, self.total_size, None, MmapType::Private, true)?;
-        new.as_mut_slice_arbitrary(copy_size)
-            .copy_from_slice(self.as_slice_arbitary(copy_size));
+        let src = self.as_slice();
+        new.as_mut_slice_arbitrary(src.len()).copy_from_slice(src);
         Ok(new)
     }
 }
@@ -385,7 +379,12 @@ fn check_reserved_sizes(accessible_size: usize, mapping_size: usize) -> Result<(
     Ok(())
 }
 
-fn check_accessible_range(start: usize, len: usize, total_size: usize) -> Result<(), String> {
+fn check_accessible_range(
+    start: usize,
+    len: usize,
+    total_size: usize,
+    accessible_size: usize,
+) -> Result<(), String> {
     let page_size = region::page::size();
     if !start.is_multiple_of(page_size) {
         return Err(format!(
@@ -400,6 +399,12 @@ fn check_accessible_range(start: usize, len: usize, total_size: usize) -> Result
     if start.checked_add(len).is_none_or(|end| end > total_size) {
         return Err(format!(
             "range {start}+{len} exceeds the mapping size ({total_size})"
+        ));
+    }
+    // Keep the accessible memory contiguous so `as_slice` never covers inaccessible pages.
+    if start > accessible_size {
+        return Err(format!(
+            "start ({start}) is past the end of the accessible memory ({accessible_size})"
         ));
     }
     Ok(())
@@ -451,4 +456,30 @@ impl Drop for Mmap {
 fn _assert() {
     fn _assert_send_sync<T: Send + Sync>() {}
     _assert_send_sync::<Mmap>();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Mmap, MmapType};
+
+    #[test]
+    fn slices_exclude_inaccessible_pages() {
+        let page = region::page::size();
+        let mut mmap =
+            Mmap::accessible_reserved(0, 2 * page, None, MmapType::Private, false).unwrap();
+        assert_eq!(mmap.len(), 2 * page);
+        assert!(mmap.as_slice().is_empty());
+        assert!(mmap.as_mut_slice().is_empty());
+        assert!(mmap.as_slice_arbitary(page).is_empty());
+        assert!(mmap.as_mut_slice_arbitrary(page).is_empty());
+
+        mmap.make_accessible(0, page).unwrap();
+        assert_eq!(mmap.as_slice().len(), page);
+        mmap.as_mut_slice()[page - 1] = 1;
+        assert_eq!(mmap.as_slice_arbitary(2 * page).len(), page);
+
+        let copy = mmap.copy(None).unwrap();
+        assert_eq!(copy.as_slice().len(), page);
+        assert_eq!(copy.as_slice()[page - 1], 1);
+    }
 }
