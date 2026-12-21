@@ -11,6 +11,7 @@ use crate::{
 use super::store::StoreHandle;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `tag` in the `v8` runtime.
 pub(crate) struct Exception {
     pub(crate) handle: VMException,

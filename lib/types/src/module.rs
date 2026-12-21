@@ -332,7 +332,7 @@ impl loupe::MemoryUsage for ModuleInfo {
             + self
                 .custom_sections_data
                 .values()
-                .map(Bytes::len)
+                .map(|data| size_of::<Bytes>() + data.len())
                 .sum::<usize>()
             + self
                 .passive_data
