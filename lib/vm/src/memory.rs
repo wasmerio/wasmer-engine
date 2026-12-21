@@ -125,8 +125,9 @@ impl WasmMmap {
                 Mmap::accessible_reserved(new_bytes, request_bytes, None, MmapType::Private, true)
                     .map_err(MemoryError::Region)?;
 
-            let copy_len = self.alloc.len() - conf.offset_guard_size;
-            new_mmap.as_mut_slice()[..copy_len].copy_from_slice(&self.alloc.as_slice()[..copy_len]);
+            let src = self.alloc.as_slice();
+            let copy_len = src.len().min(new_mmap.as_slice().len());
+            new_mmap.as_mut_slice()[..copy_len].copy_from_slice(&src[..copy_len]);
 
             self.alloc = new_mmap;
             // Only a memory that no other thread uses can move, so its base
@@ -374,11 +375,7 @@ impl VMOwnedMemory {
             .map_err(MemoryError::Region)?;
 
             let base_ptr = alloc.as_mut_ptr();
-            let mem_length = memory
-                .minimum()
-                .bytes()
-                .0
-                .max(alloc.as_slice_accessible().len());
+            let mem_length = memory.minimum().bytes().0.max(alloc.as_slice().len());
             let mmap = WasmMmap {
                 vm_memory_definition: if let Some(mem_loc) = vm_memory_location {
                     {
