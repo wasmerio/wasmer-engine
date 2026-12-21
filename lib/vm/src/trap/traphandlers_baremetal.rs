@@ -24,7 +24,7 @@ pub enum TrapHandlerFn<'a> {
 /// Configuration for the runtime VM
 pub struct VMConfig {
     /// Ignored in baremetal mode. Kept for API compatibility.
-    pub wasm_stack_size: Option<usize>,
+    pub wasm_stack_size: Option<super::StackSize>,
 }
 
 /// Always 0 in baremetal mode — no coroutine stacks to bound.

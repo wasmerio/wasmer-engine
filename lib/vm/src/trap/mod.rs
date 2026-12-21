@@ -33,6 +33,17 @@ pub use traphandlers::{
 pub use traphandlers::{init_traps, resume_panic};
 pub use wasmer_types::TrapCode;
 
+/// The size of the Wasm stack a call runs on, in bytes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StackSize {
+    /// A stack of at least this many bytes: a cached stack that is larger
+    /// is reused.
+    AtLeast(usize),
+    /// A stack of exactly this many bytes, rounded as a newly allocated stack
+    /// of this size is: a cached stack of any other size is not reused.
+    Exact(usize),
+}
+
 /// Call a Wasm trampoline.
 ///
 /// # Safety

@@ -99,7 +99,7 @@ mod tests {
         // Will use a minimum stack size of 8kb, not the 1Mb default
         fn vmconfig(&self) -> &wasmer_vm::VMConfig {
             &VMConfig {
-                wasm_stack_size: Some(8 * 1024),
+                wasm_stack_size: Some(wasmer_vm::StackSize::AtLeast(8 * 1024)),
             }
         }
     }

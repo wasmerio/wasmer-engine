@@ -6,6 +6,7 @@
 //! WebAssembly trap handling, which is built on top of the lower-level
 //! signalhandling mechanisms.
 
+use super::StackSize;
 use super::trap::UnwindReason;
 use crate::Trap;
 use backtrace::Backtrace;
@@ -38,7 +39,59 @@ impl<T: Stack> StackExt for T {}
 /// Currently only the stack size is configurable
 pub struct VMConfig {
     /// Optional stack size (in byte) of the VM. Value lower than 8K will be rounded to 8K.
-    pub wasm_stack_size: Option<usize>,
+    /// `None` asks for at least the process-wide default (see [`set_stack_size`]).
+    pub wasm_stack_size: Option<StackSize>,
+}
+
+impl VMConfig {
+    /// The stack size a call asks for.
+    #[inline(always)]
+    fn stack_size(&self) -> StackSize {
+        self.wasm_stack_size
+            .unwrap_or_else(|| StackSize::AtLeast(DEFAULT_STACK_SIZE.load(Ordering::Relaxed)))
+    }
+}
+
+impl StackSize {
+    /// The size to allocate a new stack with.
+    fn request(self) -> usize {
+        match self {
+            Self::AtLeast(size) | Self::Exact(size) => size,
+        }
+    }
+
+    /// Whether a stack whose mapping is `size` bytes (see [`StackExt::size`])
+    /// can serve this request.
+    fn fits(self, size: usize) -> bool {
+        match self {
+            Self::AtLeast(min) => size >= min,
+            Self::Exact(exact) => size == mapped_stack_size(exact),
+        }
+    }
+}
+
+/// The size of the mapping (see [`StackExt::size`]) of a stack allocated with
+/// `DefaultStack::new(size)`.
+fn mapped_stack_size(size: usize) -> usize {
+    let page_size = region::page::size();
+    let size = size.max(corosensei::stack::MIN_STACK_SIZE);
+    cfg_select! {
+        windows => {
+            // The guard pages that catch the fault, those of the thread stack
+            // guarantee, and the hard guard page at the end of the stack.
+            // 64-bit targets only: two guard pages.
+            let guard_size = 2 * page_size;
+            let mut guarantee = 0;
+            // SAFETY: 0 only queries the guarantee of the current thread.
+            unsafe { windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut guarantee) };
+            let guarantee = (guarantee as usize).max(page_size).next_multiple_of(page_size);
+            (size + guard_size + guarantee + page_size).next_multiple_of(page_size)
+        }
+        _ => {
+            // A guard page.
+            (size + page_size).next_multiple_of(page_size)
+        }
+    }
 }
 
 // TrapInformation can be stored in the "Undefined Instruction" itself.
@@ -113,26 +166,27 @@ pub const HOST_CALL_RESERVE: usize = ByteSize::kib(256).as_u64() as usize;
 static STACK_POOL: LazyLock<crossbeam_queue::SegQueue<DefaultStack>> =
     LazyLock::new(crossbeam_queue::SegQueue::new);
 
-/// Acquire a coroutine stack large enough for `min_size`. Prefers the
+/// Acquire a coroutine stack that fits `stack_size`. Prefers the
 /// thread-local cache (no atomics), falls back to the global `STACK_POOL`,
 /// then allocates a fresh stack.
-fn acquire_stack(min_size: usize) -> DefaultStack {
+fn acquire_stack(stack_size: StackSize) -> DefaultStack {
     // Fast path: thread-local cache. Steady-state per-thread reuse never
     // touches the SegQueue.
     if let Some(stack) = VmThread::get().stack_cache.take() {
-        if stack.size() >= min_size {
+        if stack_size.fits(stack.size()) {
             return stack;
         }
-        // Undersized — discard (mirrors the existing `STACK_POOL.pop().filter(...)`
-        // behavior of not holding undersized stacks in rotation).
+        // Undersized (or not the exact size) — discard (mirrors the existing
+        // `STACK_POOL.pop().filter(...)` behavior of not holding undersized
+        // stacks in rotation).
         drop(stack);
     }
     // Cross-thread overflow pool. Single pop, single filter — same semantics
     // as the pre-TLS implementation.
     STACK_POOL
         .pop()
-        .filter(|s| s.size() >= min_size)
-        .unwrap_or_else(|| DefaultStack::new(min_size).unwrap())
+        .filter(|s| stack_size.fits(s.size()))
+        .unwrap_or_else(|| DefaultStack::new(stack_size.request()).unwrap())
 }
 
 /// Release a coroutine stack. Prefers the thread-local slot if empty (no
@@ -931,9 +985,7 @@ pub unsafe fn catch_traps<F, R: 'static>(
 where
     F: FnOnce() -> R + 'static,
 {
-    let stack_size = config
-        .wasm_stack_size
-        .unwrap_or_else(|| DEFAULT_STACK_SIZE.load(Ordering::Relaxed));
+    let stack_size = config.stack_size();
     on_wasm_stack(stack_size, trap_handler, closure).map_err(UnwindReason::into_trap)
 }
 
@@ -1433,7 +1485,7 @@ unsafe fn unwind_with(reason: UnwindReason) -> ! {
 // `EntryJob`).
 #[inline(always)]
 fn on_wasm_stack<F: FnOnce() -> T + 'static, T: 'static>(
-    stack_size: usize,
+    stack_size: StackSize,
     trap_handler: Option<*const TrapHandlerFn<'static>>,
     f: F,
 ) -> Result<T, UnwindReason> {
@@ -1512,7 +1564,7 @@ impl EntrySlots {
     }
 
     /// The coroutine of slot `index`, made first if the slot has none, or
-    /// one whose stack is smaller than `stack_size` (which is discarded, as
+    /// one whose stack does not fit `stack_size` (which is discarded, as
     /// `acquire_stack` does with stacks).
     ///
     /// # Safety
@@ -1521,10 +1573,10 @@ impl EntrySlots {
     /// running call.
     #[inline(always)]
     #[allow(clippy::mut_from_ref)]
-    unsafe fn entry(&self, index: usize, stack_size: usize) -> &mut EntryCoroutine {
+    unsafe fn entry(&self, index: usize, stack_size: StackSize) -> &mut EntryCoroutine {
         // SAFETY: the slot is the caller's, so nothing else refers into it.
         let slot = unsafe { &mut *self.entries[index].get() };
-        if !matches!(slot, Some(entry) if entry.stack_size >= stack_size) {
+        if !matches!(slot, Some(entry) if stack_size.fits(entry.stack_size)) {
             fill_slot(slot, stack_size);
         }
         // SAFETY: filled above if it was empty.
@@ -1737,7 +1789,7 @@ unsafe fn entry_outcome(
 /// Fills an entry slot, retiring the coroutine it held.
 #[cold]
 #[inline(never)]
-fn fill_slot(slot: &mut Option<EntryCoroutine>, stack_size: usize) {
+fn fill_slot(slot: &mut Option<EntryCoroutine>, stack_size: StackSize) {
     if let Some(undersized) = slot.take() {
         drop(retire_entry(undersized));
     }
@@ -1760,7 +1812,7 @@ fn retire_slot(slot: &mut Option<EntryCoroutine>) {
 #[inline(never)]
 unsafe fn run_on_new_entry(
     thread: &VmThread,
-    stack_size: usize,
+    stack_size: StackSize,
     job: &EntryJob,
     trap_handler: Option<*const TrapHandlerFn<'static>>,
 ) -> Result<(), UnwindReason> {
@@ -1774,7 +1826,7 @@ unsafe fn run_on_new_entry(
 /// thread: it never leaves it.
 #[cold]
 #[inline(never)]
-fn new_entry(stack_size: usize) -> EntryCoroutine {
+fn new_entry(stack_size: StackSize) -> EntryCoroutine {
     let stack = acquire_stack(stack_size);
     let stack_size = stack.size();
     let limit = WasmStack::limit_of(&stack);
@@ -1847,9 +1899,7 @@ pub unsafe fn wasmer_call_trampoline_suspendable(
         }
     });
     let job = job_of(&f);
-    let stack_size = config
-        .wasm_stack_size
-        .unwrap_or_else(|| DEFAULT_STACK_SIZE.load(Ordering::Relaxed));
+    let stack_size = config.stack_size();
     let thread = VmThread::get();
     let keeps = thread.prepare()?;
     let slots = &thread.entries;
@@ -2475,7 +2525,7 @@ mod tests {
 
         // Request a larger stack via on_wasm_stack.
         let big_size = ByteSize::mib(1).as_u64() as usize;
-        let result = on_wasm_stack(big_size, None, || 42);
+        let result = on_wasm_stack(StackSize::AtLeast(big_size), None, || 42);
 
         assert_eq!(result.expect("on_wasm_stack should succeed"), 42);
         // The undersized stack was discarded; the call ran on a coroutine on
@@ -2507,7 +2557,7 @@ mod tests {
 
         // First call: nothing cached → a coroutine on a fresh stack, kept in
         // the first slot with its stack.
-        let first = on_wasm_stack(size, None, running_entry).unwrap();
+        let first = on_wasm_stack(StackSize::AtLeast(size), None, running_entry).unwrap();
         assert!(
             STACK_POOL.is_empty(),
             "pool should still be empty after the first call"
@@ -2516,7 +2566,7 @@ mod tests {
         assert!(!has_cached_stack(), "its stack is in the coroutine");
 
         // Second call: same coroutine; pool stays empty.
-        let second = on_wasm_stack(size, None, running_entry).unwrap();
+        let second = on_wasm_stack(StackSize::AtLeast(size), None, running_entry).unwrap();
         assert_eq!(first, second, "the second call runs on the same coroutine");
         assert!(
             STACK_POOL.is_empty(),
@@ -2537,9 +2587,11 @@ mod tests {
 
         let size = get_stack_size();
         let call = move || {
-            on_wasm_stack(size, None, move || {
+            on_wasm_stack(StackSize::AtLeast(size), None, move || {
                 let outer = running_entry();
-                let inner = on_host_stack(|| on_wasm_stack(size, None, running_entry).unwrap());
+                let inner = on_host_stack(|| {
+                    on_wasm_stack(StackSize::AtLeast(size), None, running_entry).unwrap()
+                });
                 (outer, inner)
             })
             .unwrap()
@@ -2564,12 +2616,14 @@ mod tests {
         clear_tls_stack();
 
         let size = get_stack_size();
-        let busy_in_third = on_wasm_stack(size, None, move || {
+        let busy_in_third = on_wasm_stack(StackSize::AtLeast(size), None, move || {
             on_host_stack(|| {
-                on_wasm_stack(size, None, move || {
+                on_wasm_stack(StackSize::AtLeast(size), None, move || {
                     on_host_stack(|| {
-                        on_wasm_stack(size, None, || with_entries(|slots| slots.busy.get()))
-                            .unwrap()
+                        on_wasm_stack(StackSize::AtLeast(size), None, || {
+                            with_entries(|slots| slots.busy.get())
+                        })
+                        .unwrap()
                     })
                 })
                 .unwrap()
@@ -2596,7 +2650,7 @@ mod tests {
 
         let size = get_stack_size();
         with_entries(|slots| slots.busy.set(0b01));
-        let in_second = on_wasm_stack(size, None, running_entry).unwrap();
+        let in_second = on_wasm_stack(StackSize::AtLeast(size), None, running_entry).unwrap();
         with_entries(|slots| {
             assert_eq!(slots.busy.get(), 0b01, "the held slot stays held");
             slots.busy.set(0);
@@ -2604,7 +2658,7 @@ mod tests {
         let [first, second] = cached_entries();
         assert!(first.is_none() && second.is_some(), "the call used slot 1");
 
-        let in_first = on_wasm_stack(size, None, running_entry).unwrap();
+        let in_first = on_wasm_stack(StackSize::AtLeast(size), None, running_entry).unwrap();
         assert_ne!(in_first, in_second, "slot 0 is free again and gets its own");
 
         clear_tls_stack();
@@ -2621,14 +2675,17 @@ mod tests {
         clear_tls_stack();
 
         let size = get_stack_size();
-        let r = on_wasm_stack(size, None, || -> () {
+        let r = on_wasm_stack(StackSize::AtLeast(size), None, || -> () {
             unsafe { raise_lib_trap(Trap::lib(TrapCode::UnreachableCodeReached)) }
         });
         assert!(matches!(r, Err(UnwindReason::LibTrap(_))));
         assert_eq!(cached_entries(), [None, None]);
         assert!(has_cached_stack(), "the stack is back in the stack cache");
 
-        assert_eq!(on_wasm_stack(size, None, || 5).unwrap(), 5);
+        assert_eq!(
+            on_wasm_stack(StackSize::AtLeast(size), None, || 5).unwrap(),
+            5
+        );
         assert!(cached_entries()[0].is_some());
         assert!(!has_cached_stack(), "the new coroutine took the stack");
 
@@ -2647,7 +2704,9 @@ mod tests {
 
         let size = get_stack_size();
         let r = std::panic::catch_unwind(|| {
-            on_wasm_stack(size, None, || -> () { panic!("panic in the call") })
+            on_wasm_stack(StackSize::AtLeast(size), None, || -> () {
+                panic!("panic in the call")
+            })
         });
         assert!(r.is_err());
         assert_eq!(with_entries(|slots| slots.busy.get()), 0);
@@ -2659,7 +2718,10 @@ mod tests {
                 .is_null()
         );
         assert_eq!(cached_entries(), [None, None]);
-        assert_eq!(on_wasm_stack(size, None, || 6).unwrap(), 6);
+        assert_eq!(
+            on_wasm_stack(StackSize::AtLeast(size), None, || 6).unwrap(),
+            6
+        );
 
         clear_tls_stack();
         drain_stack_pool();
@@ -2683,12 +2745,16 @@ mod tests {
                         for j in 0..50 {
                             let traps = (i + j) % 2 == 0;
                             let result: Result<(), UnwindReason> =
-                                on_wasm_stack(size, None, move || unsafe {
+                                on_wasm_stack(StackSize::AtLeast(size), None, move || unsafe {
                                     if traps {
                                         raise_lib_trap(Trap::lib(TrapCode::UnreachableCodeReached));
                                     }
                                     on_host_stack(|| {
-                                        assert_eq!(on_wasm_stack(size, None, || 3).unwrap(), 3);
+                                        assert_eq!(
+                                            on_wasm_stack(StackSize::AtLeast(size), None, || 3)
+                                                .unwrap(),
+                                            3
+                                        );
                                     });
                                 });
                             assert_eq!(result.is_err(), traps);
@@ -2724,7 +2790,7 @@ mod tests {
 
         let size = get_stack_size();
         let handle = std::thread::spawn(move || {
-            assert!(on_wasm_stack(size, None, || ()).is_ok());
+            assert!(on_wasm_stack(StackSize::AtLeast(size), None, || ()).is_ok());
         });
         handle.join().unwrap();
 
@@ -2818,7 +2884,7 @@ mod tests {
         clear_tls_stack();
 
         let size = get_stack_size();
-        let stack = acquire_stack(size);
+        let stack = acquire_stack(StackSize::AtLeast(size));
         assert!(
             stack.size() >= size,
             "freshly allocated stack must satisfy min_size"
@@ -2845,7 +2911,7 @@ mod tests {
         let pool_id = stack_id(&pool_stack);
         STACK_POOL.push(pool_stack);
 
-        let got = acquire_stack(size);
+        let got = acquire_stack(StackSize::AtLeast(size));
         assert_eq!(stack_id(&got), tls_id, "acquire must prefer TLS over pool");
         assert_ne!(stack_id(&got), pool_id);
 
@@ -2866,7 +2932,7 @@ mod tests {
         let pool_id = stack_id(&pool_stack);
         STACK_POOL.push(pool_stack);
 
-        let got = acquire_stack(size);
+        let got = acquire_stack(StackSize::AtLeast(size));
         assert_eq!(
             stack_id(&got),
             pool_id,
@@ -2894,7 +2960,7 @@ mod tests {
         VmThread::get().stack_cache.set(Some(undersized));
 
         let big_size = ByteSize::mib(2).as_u64() as usize;
-        let got = acquire_stack(big_size);
+        let got = acquire_stack(StackSize::AtLeast(big_size));
 
         // The acquired stack must be at least the requested size. We do NOT
         // compare base addresses: the OS can reuse a freshly munmap'd
@@ -2934,7 +3000,7 @@ mod tests {
         STACK_POOL.push(undersized);
 
         let big_size = ByteSize::mib(2).as_u64() as usize;
-        let got = acquire_stack(big_size);
+        let got = acquire_stack(StackSize::AtLeast(big_size));
 
         // Same caveat as the TLS variant: mmap may reuse the virtual
         // address of the dropped undersized stack for the new big stack,
@@ -2950,6 +3016,31 @@ mod tests {
         );
 
         drop(got);
+        clear_tls_stack();
+        drain_stack_pool();
+    }
+
+    #[test]
+    fn acquire_exact_skips_a_larger_stack_and_reuses_an_exact_one() {
+        let _lock = GLOBAL_STATE.lock().unwrap();
+        let _restore = RestoreStackSize(get_stack_size());
+        drain_stack_pool();
+        clear_tls_stack();
+
+        let size = ByteSize::kib(64).as_u64() as usize;
+        let larger = DefaultStack::new(ByteSize::mib(2).as_u64() as usize).unwrap();
+        STACK_POOL.push(larger);
+
+        let got = acquire_stack(StackSize::Exact(size));
+        assert_eq!(got.size(), mapped_stack_size(size), "exactly that big");
+        assert!(STACK_POOL.is_empty(), "the larger stack is discarded");
+
+        let id = stack_id(&got);
+        STACK_POOL.push(got);
+        let again = acquire_stack(StackSize::Exact(size));
+        assert_eq!(stack_id(&again), id, "a stack of the exact size is reused");
+
+        drop(again);
         clear_tls_stack();
         drain_stack_pool();
     }
@@ -3053,7 +3144,7 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || 12345u32);
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || 12345u32);
         assert_eq!(r.ok(), Some(12345));
 
         clear_tls_stack();
@@ -3070,7 +3161,9 @@ mod tests {
         // Use a heap-allocated value to verify the move-out path: the
         // closure produces a `Vec<u8>` that must travel from the coroutine
         // stack back to the host.
-        let r = on_wasm_stack(get_stack_size(), None, || vec![0u8, 1, 2, 3, 4]);
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
+            vec![0u8, 1, 2, 3, 4]
+        });
         assert_eq!(r.ok(), Some(vec![0u8, 1, 2, 3, 4]));
 
         clear_tls_stack();
@@ -3087,7 +3180,7 @@ mod tests {
         // With TLS caching, repeated single-threaded calls must keep
         // reusing the same TLS stack and never push to the global pool.
         for _ in 0..1000 {
-            assert!(on_wasm_stack(get_stack_size(), None, || ()).is_ok());
+            assert!(on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || ()).is_ok());
         }
         assert!(
             STACK_POOL.is_empty(),
@@ -3109,9 +3202,10 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r: Result<(), UnwindReason> = on_wasm_stack(get_stack_size(), None, || unsafe {
-            raise_user_trap(Box::new(io::Error::other("user trap from test")));
-        });
+        let r: Result<(), UnwindReason> =
+            on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || unsafe {
+                raise_user_trap(Box::new(io::Error::other("user trap from test")));
+            });
         assert!(r.is_err(), "raise_user_trap must produce Err");
 
         clear_tls_stack();
@@ -3125,9 +3219,10 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r: Result<(), UnwindReason> = on_wasm_stack(get_stack_size(), None, || unsafe {
-            raise_lib_trap(Trap::lib(TrapCode::IntegerDivisionByZero));
-        });
+        let r: Result<(), UnwindReason> =
+            on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || unsafe {
+                raise_lib_trap(Trap::lib(TrapCode::IntegerDivisionByZero));
+            });
         assert!(r.is_err(), "raise_lib_trap must produce Err");
 
         clear_tls_stack();
@@ -3145,9 +3240,10 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r: Result<(), UnwindReason> = on_wasm_stack(get_stack_size(), None, || unsafe {
-            resume_panic(Box::new("panic payload from test"));
-        });
+        let r: Result<(), UnwindReason> =
+            on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || unsafe {
+                resume_panic(Box::new("panic payload from test"));
+            });
         assert!(
             r.is_err(),
             "resume_panic must surface as Err to on_wasm_stack"
@@ -3167,13 +3263,14 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let trapped: Result<(), UnwindReason> = on_wasm_stack(get_stack_size(), None, || unsafe {
-            raise_user_trap(Box::new(io::Error::other("first call traps")));
-        });
+        let trapped: Result<(), UnwindReason> =
+            on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || unsafe {
+                raise_user_trap(Box::new(io::Error::other("first call traps")));
+            });
         assert!(trapped.is_err());
 
         // Subsequent normal call must still succeed.
-        let ok = on_wasm_stack(get_stack_size(), None, || 7u32);
+        let ok = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || 7u32);
         assert_eq!(ok.ok(), Some(7), "calls after a trap must still work");
 
         clear_tls_stack();
@@ -3200,7 +3297,9 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || on_host_stack(|| 88i32));
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
+            on_host_stack(|| 88i32)
+        });
         assert_eq!(r.ok(), Some(88));
 
         clear_tls_stack();
@@ -3237,7 +3336,7 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || {
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             let outer = current_wasm_stack().expect("running on a Wasm stack");
             assert!(current_in_place().is_none());
             let in_place = host_call_in_place().expect("a fresh Wasm stack has room");
@@ -3266,7 +3365,7 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || {
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             let outer = current_wasm_stack().expect("running on a Wasm stack");
             // The stack as a frame with less than the reserve left sees it.
             let short = WasmStack {
@@ -3302,27 +3401,28 @@ mod tests {
         clear_tls_stack();
 
         let size = get_stack_size();
-        let r: Result<(), UnwindReason> = on_wasm_stack(size, None, move || {
-            let outer = current_wasm_stack().expect("running on a Wasm stack");
-            let in_place = host_call_in_place().expect("a fresh Wasm stack has room");
-            let inner = on_wasm_stack(size, None, move || {
-                let inner = current_wasm_stack().expect("running on a Wasm stack");
-                assert_ne!(inner, outer);
-                assert!(current_in_place().is_none(), "Wasm runs");
-                // The inner call's coroutine was resumed from the native
-                // stack, which is where its host calls switch to.
-                on_host_stack(|| !on_stack(stack_pointer(), outer))
+        let r: Result<(), UnwindReason> =
+            on_wasm_stack(StackSize::AtLeast(size), None, move || {
+                let outer = current_wasm_stack().expect("running on a Wasm stack");
+                let in_place = host_call_in_place().expect("a fresh Wasm stack has room");
+                let inner = on_wasm_stack(StackSize::AtLeast(size), None, move || {
+                    let inner = current_wasm_stack().expect("running on a Wasm stack");
+                    assert_ne!(inner, outer);
+                    assert!(current_in_place().is_none(), "Wasm runs");
+                    // The inner call's coroutine was resumed from the native
+                    // stack, which is where its host calls switch to.
+                    on_host_stack(|| !on_stack(stack_pointer(), outer))
+                });
+                assert_eq!(inner.ok(), Some(true));
+                assert!(current_wasm_stack().is_none(), "still in host code");
+                assert_eq!(current_in_place(), Some(outer));
+                // Host code in place that wants the native stack goes there too.
+                assert!(on_host_stack(|| !on_stack(stack_pointer(), outer)));
+                assert_eq!(current_in_place(), Some(outer));
+                drop(in_place);
+                assert_eq!(current_wasm_stack(), Some(outer));
+                unsafe { raise_lib_trap(Trap::lib(TrapCode::IntegerDivisionByZero)) }
             });
-            assert_eq!(inner.ok(), Some(true));
-            assert!(current_wasm_stack().is_none(), "still in host code");
-            assert_eq!(current_in_place(), Some(outer));
-            // Host code in place that wants the native stack goes there too.
-            assert!(on_host_stack(|| !on_stack(stack_pointer(), outer)));
-            assert_eq!(current_in_place(), Some(outer));
-            drop(in_place);
-            assert_eq!(current_wasm_stack(), Some(outer));
-            unsafe { raise_lib_trap(Trap::lib(TrapCode::IntegerDivisionByZero)) }
-        });
         assert!(r.is_err(), "the outer call unwinds from its own stack");
 
         clear_tls_stack();
@@ -3340,7 +3440,7 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || {
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             let outer = current_wasm_stack().expect("running on a Wasm stack");
             // The stack as such a frame sees it: its limit above the frame.
             let below = WasmStack {
@@ -3369,7 +3469,7 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || {
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             let in_place = host_call_in_place().expect("a fresh Wasm stack has room");
             let sp = stack_pointer();
             let handled = unsafe {
@@ -3402,8 +3502,9 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let outer = on_wasm_stack(get_stack_size(), None, || {
-            on_wasm_stack(get_stack_size(), None, || 42i32).expect("inner must succeed")
+        let outer = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
+            on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || 42i32)
+                .expect("inner must succeed")
         });
         assert_eq!(outer.ok(), Some(42));
 
@@ -3434,9 +3535,9 @@ mod tests {
 
         let inner_completed = Arc::new(AtomicUsize::new(0));
         let inner_completed_outer = inner_completed.clone();
-        let _ = on_wasm_stack(get_stack_size(), None, move || {
+        let _ = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, move || {
             let inner_completed = inner_completed_outer.clone();
-            let inner = on_wasm_stack(get_stack_size(), None, move || {
+            let inner = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, move || {
                 inner_completed.fetch_add(1, O::Relaxed);
             });
             assert!(inner.is_ok(), "inner re-entrant call must succeed");
@@ -3458,9 +3559,9 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let outer = on_wasm_stack(get_stack_size(), None, || {
+        let outer = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             let inner: Result<i32, UnwindReason> =
-                on_wasm_stack(get_stack_size(), None, || unsafe {
+                on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || unsafe {
                     raise_user_trap(Box::new(io::Error::other("inner trap")));
                 });
             // Outer observes inner's Err and recovers.
@@ -3489,9 +3590,10 @@ mod tests {
         drain_stack_pool();
         clear_tls_stack();
 
-        let r = on_wasm_stack(get_stack_size(), None, || {
+        let r = on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || {
             on_host_stack(|| {
-                on_wasm_stack(get_stack_size(), None, || 5i32).expect("nested inner must succeed")
+                on_wasm_stack(StackSize::AtLeast(get_stack_size()), None, || 5i32)
+                    .expect("nested inner must succeed")
             })
         });
         assert_eq!(r.ok(), Some(5));
@@ -3523,7 +3625,7 @@ mod tests {
                 std::thread::spawn(move || {
                     let size = get_stack_size();
                     for _ in 0..CALLS_PER_THREAD {
-                        if on_wasm_stack(size, None, || 1u32).ok() == Some(1) {
+                        if on_wasm_stack(StackSize::AtLeast(size), None, || 1u32).ok() == Some(1) {
                             counter.fetch_add(1, O::Relaxed);
                         }
                     }
@@ -3565,7 +3667,7 @@ mod tests {
         // First call at a small size keeps a coroutine on a small stack.
         let small = ByteSize::mib(1).as_u64() as usize;
         set_stack_size(small);
-        assert!(on_wasm_stack(small, None, || ()).is_ok());
+        assert!(on_wasm_stack(StackSize::AtLeast(small), None, || ()).is_ok());
         let cached_size = cached_entries()[0].unwrap_or(0);
         assert!(
             cached_size >= small,
@@ -3576,7 +3678,7 @@ mod tests {
         // replaced by one on a stack that is big enough.
         let big = ByteSize::mib(4).as_u64() as usize;
         set_stack_size(big);
-        assert!(on_wasm_stack(big, None, || ()).is_ok());
+        assert!(on_wasm_stack(StackSize::AtLeast(big), None, || ()).is_ok());
         let cached_size = cached_entries()[0].unwrap_or(0);
         assert!(
             cached_size >= big,

@@ -7,7 +7,7 @@ use wasmer_engine::{
     MemoryError, MemoryStyle, MemoryType, Store, TableStyle, TableType,
     sys::{
         BaseTunables, CompilerConfig, ModuleMiddleware, Tunables,
-        vm::{VMConfig, VMMemory, VMMemoryDefinition, VMTable, VMTableDefinition},
+        vm::{StackSize, VMConfig, VMMemory, VMMemoryDefinition, VMTable, VMTableDefinition},
     },
 };
 
@@ -87,7 +87,7 @@ pub struct Config {
     pub canonicalize_nans: bool,
     pub allow_unaligned_memory_accesses: bool,
     pub dynamic_memory: bool,
-    pub wasm_stack_size: Option<usize>,
+    pub wasm_stack_size: Option<StackSize>,
     pub sse42: bool,
     pub non_neon: bool,
     pub host_interrupts: bool,
@@ -115,7 +115,7 @@ impl Config {
     }
 
     pub fn set_wasm_stack_size(&mut self, size: usize) {
-        self.wasm_stack_size = Some(size);
+        self.wasm_stack_size = Some(StackSize::Exact(size));
     }
 
     pub fn with_sse42(mut self) -> Self {
