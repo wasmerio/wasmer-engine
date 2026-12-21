@@ -138,7 +138,7 @@ pub fn make_trampoline_dynamic_function(
                 builder.ins().return_(&packed);
             }
         }
-        builder.finalize(frontend_config)
+        builder.finalize()
     }
 
     if let Some(callbacks) = callbacks.as_ref() {

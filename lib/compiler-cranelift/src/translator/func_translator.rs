@@ -134,7 +134,7 @@ impl FuncTranslator {
             self.allow_unaligned_memory_accesses,
         )?;
 
-        builder.finalize(environ.target_config());
+        builder.finalize();
         Ok(())
     }
 }

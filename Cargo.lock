@@ -210,7 +210,7 @@ dependencies = [
  "regex",
  "rustc-hash",
  "shlex",
- "syn 3.0.10",
+ "syn 2.0.119",
 ]
 
 [[package]]
@@ -631,7 +631,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-assembler-x64-meta 0.140.0-dev",
 ]
@@ -648,7 +648,7 @@ dependencies = [
 [[package]]
 name = "cranelift-assembler-x64-meta"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-srcgen 0.140.0-dev",
 ]
@@ -666,7 +666,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bforest"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-entity 0.140.0-dev",
  "wasmtime-internal-core 53.0.0-dev",
@@ -686,7 +686,7 @@ dependencies = [
 [[package]]
 name = "cranelift-bitset"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "serde",
  "serde_derive",
@@ -727,7 +727,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "bumpalo",
  "cranelift-assembler-x64 0.140.0-dev",
@@ -768,7 +768,7 @@ dependencies = [
 [[package]]
 name = "cranelift-codegen-meta"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-assembler-x64-meta 0.140.0-dev",
  "cranelift-codegen-shared 0.140.0-dev",
@@ -786,7 +786,7 @@ checksum = "041df7e0b0d62718eae8fc7f3760e8fe0a4f5f5d22742e10af69ea657048f6d9"
 [[package]]
 name = "cranelift-codegen-shared"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 
 [[package]]
 name = "cranelift-control"
@@ -800,7 +800,7 @@ dependencies = [
 [[package]]
 name = "cranelift-control"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "arbitrary",
 ]
@@ -820,7 +820,7 @@ dependencies = [
 [[package]]
 name = "cranelift-entity"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-bitset 0.140.0-dev",
  "serde",
@@ -844,7 +844,7 @@ dependencies = [
 [[package]]
 name = "cranelift-frontend"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-codegen 0.140.0-dev",
  "hashbrown 0.17.2",
@@ -861,7 +861,7 @@ checksum = "b2979ad82be7544eac09e1390588a954c874052bd506469baa79a53fb264b0cd"
 [[package]]
 name = "cranelift-isle"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 
 [[package]]
 name = "cranelift-native"
@@ -884,7 +884,7 @@ checksum = "315f24e933b8b99fc75f1955f2a4ec958408b5e92d8df596d199790ca69c5404"
 [[package]]
 name = "cranelift-srcgen"
 version = "0.140.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 
 [[package]]
 name = "crc32fast"
@@ -2951,7 +2951,7 @@ dependencies = [
 [[package]]
 name = "pulley-interpreter"
 version = "53.0.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "cranelift-bitset 0.140.0-dev",
 ]
@@ -5106,7 +5106,7 @@ dependencies = [
 [[package]]
 name = "wasmtime-internal-core"
 version = "53.0.0-dev"
-source = "git+https://github.com/bytecodealliance/wasmtime?rev=56813a9f2bd150a3928ca92e0329098b3ccc245a#56813a9f2bd150a3928ca92e0329098b3ccc245a"
+source = "git+https://github.com/bytecodealliance/wasmtime?rev=55577231da9fd3af128b3def10de515a8bdf9645#55577231da9fd3af128b3def10de515a8bdf9645"
 dependencies = [
  "hashbrown 0.17.2",
  "libm",

@@ -102,9 +102,9 @@ cbindgen = { version = "0.29", default-features = false }
 cc = "1.2.47"
 compiletest_rs = "0.11.2"
 corosensei = "0.3.0"
-cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime", rev = "56813a9f2bd150a3928ca92e0329098b3ccc245a", default-features = false }
-cranelift-entity = { git = "https://github.com/bytecodealliance/wasmtime", rev = "56813a9f2bd150a3928ca92e0329098b3ccc245a", default-features = false }
-cranelift-frontend = { git = "https://github.com/bytecodealliance/wasmtime", rev = "56813a9f2bd150a3928ca92e0329098b3ccc245a", default-features = false }
+cranelift-codegen = { git = "https://github.com/bytecodealliance/wasmtime", rev = "55577231da9fd3af128b3def10de515a8bdf9645", default-features = false }
+cranelift-entity = { git = "https://github.com/bytecodealliance/wasmtime", rev = "55577231da9fd3af128b3def10de515a8bdf9645", default-features = false }
+cranelift-frontend = { git = "https://github.com/bytecodealliance/wasmtime", rev = "55577231da9fd3af128b3def10de515a8bdf9645", default-features = false }
 criterion = { version = "0.8.1", default-features = false }
 crossbeam-channel = "0.5.15"
 crossbeam-queue = "0.3.8"
