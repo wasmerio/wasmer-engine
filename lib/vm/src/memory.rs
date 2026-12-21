@@ -126,7 +126,9 @@ impl WasmMmap {
                     .map_err(MemoryError::Region)?;
 
             let src = self.alloc.as_slice();
-            let copy_len = src.len().min(new_mmap.as_slice().len());
+            // A file-backed mapping can extend past the last whole Wasm page.
+            // Leave the newly grown pages zeroed.
+            let copy_len = src.len().min(prev_bytes);
             new_mmap.as_mut_slice()[..copy_len].copy_from_slice(&src[..copy_len]);
 
             self.alloc = new_mmap;
@@ -1043,5 +1045,32 @@ mod tests {
             Pages::ONE
         );
         assert_eq!(memory.size(), Pages::try_from_pages(4).unwrap());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn growing_a_copy_zeroes_the_partial_file_page() {
+        let page = region::page::size();
+        if page >= WASM_PAGE_SIZE {
+            // The file must end partway through a Wasm page on a native page boundary.
+            return;
+        }
+
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("memory.bin");
+        std::fs::write(&path, vec![42; WASM_PAGE_SIZE + page]).unwrap();
+
+        let two = Pages::try_from_pages(2).unwrap();
+        let ty = MemoryType::new(Pages::ONE, Some(two), false).unwrap();
+        let source =
+            VMOwnedMemory::new_with_file(&ty, &dynamic(), path, crate::MmapType::Private).unwrap();
+        let mut memory = source.copy().unwrap();
+        assert_eq!(memory.grow(Pages::ONE).unwrap(), Pages::ONE);
+        assert_eq!(memory.size(), two);
+
+        let bytes = memory.mmap.alloc.as_slice();
+        assert_eq!(bytes.len(), 2 * WASM_PAGE_SIZE);
+        assert!(bytes[..WASM_PAGE_SIZE].iter().all(|&b| b == 42));
+        assert!(bytes[WASM_PAGE_SIZE..].iter().all(|&b| b == 0));
     }
 }

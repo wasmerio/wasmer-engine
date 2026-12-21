@@ -42,6 +42,9 @@ libunwind.workspace = true
 [target.'cfg(unix)'.dependencies]
 memmap2.workspace = true
 
+[target.'cfg(unix)'.dev-dependencies]
+tempfile.workspace = true
+
 [target.'cfg(target_vendor = "apple")'.dependencies]
 mach2.workspace = true
 
