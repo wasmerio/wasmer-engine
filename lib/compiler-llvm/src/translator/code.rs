@@ -3834,7 +3834,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                     ))
                     .into_pointer_value();
 
-                    if !self.table_styles[table_index].is_readonly() {
+                    if !self.table_styles[table_index].readonly_codegen() {
                         // trap if we're trying to call a null funcref
                         let funcref_not_null = err!(
                             self.builder
@@ -3959,7 +3959,7 @@ impl<'ctx> LLVMFunctionCodeGenerator<'ctx, '_> {
                 err!(self.builder.build_unreachable());
                 self.builder.position_at_end(continue_block);
 
-                let callee_vmctx = if self.table_styles[table_index].is_readonly() {
+                let callee_vmctx = if self.table_styles[table_index].readonly_codegen() {
                     *vmctx
                 } else {
                     let ctx_ptr_ptr = self

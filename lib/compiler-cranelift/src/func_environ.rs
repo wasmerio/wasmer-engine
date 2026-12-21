@@ -28,7 +28,7 @@ use wasmer_compiler::abi::ReturnAbi;
 use wasmer_compiler::wasmparser::HeapType;
 use wasmer_types::{
     CompileError, FunctionIndex, GlobalIndex, LocalFunctionIndex, LocalMemoryIndex, MemoryIndex,
-    MemoryStyle, ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TableStyle, TagIndex,
+    MemoryStyle, ModuleInfo, SignatureHash, SignatureIndex, TableIndex, TagIndex,
     Type as WasmerType, VMBuiltinFunctionIndex, VMOffset, VMOffsets, WasmError, WasmResult,
     entity::{EntityRef, PrimaryMap, SecondaryMap},
 };
@@ -194,7 +194,6 @@ pub struct FuncEnvironment<'module_environment> {
     /// Cranelift tables we have created to implement Wasm tables.
     tables: SecondaryMap<TableIndex, Option<TableData>>,
 
-    table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
     host_interrupts: bool,
 }
 
@@ -207,7 +206,6 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
         signatures: &'module_environment PrimaryMap<SignatureIndex, ir::Signature>,
         signature_hashes: &'module_environment PrimaryMap<SignatureIndex, SignatureHash>,
         memory_styles: &'module_environment PrimaryMap<MemoryIndex, MemoryStyle>,
-        table_styles: &'module_environment PrimaryMap<TableIndex, TableStyle>,
         host_interrupts: bool,
     ) -> Result<Self, CompileError> {
         Ok(Self {
@@ -249,7 +247,6 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                 .map_err(CompileError::Resource)?,
             memory_styles,
             tables: Default::default(),
-            table_styles,
             host_interrupts,
         })
     }
@@ -1923,30 +1920,26 @@ impl FuncEnvironment<'_> {
         }
 
         // If necessary, check the signature.
-        match self.table_styles[table_index] {
-            TableStyle::CallerChecksSignature | TableStyle::ReadonlyCallerChecksSignature => {
-                let sig_hash_type = ir::types::I64;
-                let expected_sig_hash = builder.ins().iconst(
-                    sig_hash_type,
-                    self.signature_hashes[sig_index].as_u64() as i64,
-                );
+        let sig_hash_type = ir::types::I64;
+        let expected_sig_hash = builder.ins().iconst(
+            sig_hash_type,
+            self.signature_hashes[sig_index].as_u64() as i64,
+        );
 
-                // Load the callee signature hash.
-                let mem_flags = ir::MemFlagsData::trusted();
-                let callee_sig_hash = builder.ins().load(
-                    sig_hash_type,
-                    mem_flags,
-                    anyfunc_ptr,
-                    i32::from(self.offsets.vmcaller_checked_anyfunc_signature_hash()),
-                );
+        // Load the callee signature hash.
+        let mem_flags = ir::MemFlagsData::trusted();
+        let callee_sig_hash = builder.ins().load(
+            sig_hash_type,
+            mem_flags,
+            anyfunc_ptr,
+            i32::from(self.offsets.vmcaller_checked_anyfunc_signature_hash()),
+        );
 
-                // Check that they match.
-                let cmp = builder
-                    .ins()
-                    .icmp(IntCC::Equal, callee_sig_hash, expected_sig_hash);
-                builder.ins().trapz(cmp, crate::TRAP_BAD_SIGNATURE);
-            }
-        }
+        // Check that they match.
+        let cmp = builder
+            .ins()
+            .icmp(IntCC::Equal, callee_sig_hash, expected_sig_hash);
+        builder.ins().trapz(cmp, crate::TRAP_BAD_SIGNATURE);
 
         // Load the callee vmctx address.
         let vmctx = builder.ins().load(

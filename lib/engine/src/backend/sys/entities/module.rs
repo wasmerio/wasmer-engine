@@ -311,4 +311,15 @@ impl crate::Module {
             _ => None,
         }
     }
+
+    /// Returns the style (including the mutability analysis) of each table
+    /// computed by the compiler, or `None` if this is not a `sys`-backend module.
+    pub fn table_styles(
+        &self,
+    ) -> Option<
+        &wasmer_types::entity::PrimaryMap<wasmer_types::TableIndex, wasmer_types::TableStyle>,
+    > {
+        self.sys_artifact()
+            .map(|artifact| artifact.table_styles())
+    }
 }

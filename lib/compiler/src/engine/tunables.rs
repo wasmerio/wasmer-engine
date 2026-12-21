@@ -220,7 +220,7 @@ impl Tunables for BaseTunables {
 
     /// Get a [`TableStyle`] for the provided [`TableType`].
     fn table_style(&self, _table: &TableType) -> TableStyle {
-        TableStyle::CallerChecksSignature
+        TableStyle::default()
     }
 
     /// Create a memory owned by the host given a [`MemoryType`] and a [`MemoryStyle`].
