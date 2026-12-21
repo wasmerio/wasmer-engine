@@ -100,6 +100,10 @@ cranelift+riscv64 wasmer::simd_generated_ext_ops
 cranelift+riscv64 wasmer::simd
 
 # https://github.com/bytecodealliance/wasmtime/pull/15706
+# https://github.com/wasmerio/wasmer-engine/issues/221
+# These tests are fragile: they recurse until the stack is exhausted, so their
+# outcome depends on the default 1 MiB stack size of the coroutine stacks taken
+# from STACK_POOL (see DEFAULT_STACK_SIZE in lib/vm/src/trap/traphandlers.rs).
 cranelift+riscv64 issues::issue_41_chained_throw_ref_on_exhausted_stack::cranelift
 cranelift+riscv64 issues::issue_37_recursive_try_table_throw
 

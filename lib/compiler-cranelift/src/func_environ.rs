@@ -420,7 +420,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_fill_sig = Some(sig);
@@ -447,7 +447,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(self.reference_type())],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.func_ref_sig = Some(sig);
@@ -475,7 +475,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(self.reference_type())],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_get_sig = Some(sig);
@@ -512,7 +512,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(self.reference_type()),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_set_sig = Some(sig);
@@ -550,7 +550,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_grow_sig = Some(sig);
@@ -588,7 +588,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory_grow_sig = Some(sig);
@@ -625,7 +625,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_size_sig = Some(sig);
@@ -662,7 +662,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory32_size_sig = Some(sig);
@@ -708,7 +708,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_copy_sig = Some(sig);
@@ -747,7 +747,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.table_init_sig = Some(sig);
@@ -777,7 +777,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.elem_drop_sig = Some(sig);
@@ -806,7 +806,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory_copy_sig = Some(sig);
@@ -838,7 +838,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory_fill_sig = Some(sig);
@@ -883,7 +883,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory_init_sig = Some(sig);
@@ -907,7 +907,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.data_drop_sig = Some(sig);
@@ -934,7 +934,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I64),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory32_atomic_wait32_sig = Some(sig);
@@ -979,7 +979,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I64),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory32_atomic_wait64_sig = Some(sig);
@@ -1022,7 +1022,7 @@ impl<'module_environment> FuncEnvironment<'module_environment> {
                     AbiParam::new(I32),
                 ],
                 returns: vec![AbiParam::new(I32)],
-                call_conv: self.target_config.default_call_conv,
+                ..Signature::new(self.target_config.default_call_conv)
             })
         });
         self.memory32_atomic_notify_sig = Some(sig);

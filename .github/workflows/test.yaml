@@ -263,7 +263,7 @@ jobs:
       - name: Run RISC-V tests
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$GITHUB_WORKSPACE:/project" -w /project wasmer/riscv64 \
-            cargo test --target riscv64gc-unknown-linux-gnu --release --features cranelift --locked
+            cargo nextest run --profile ci --target riscv64gc-unknown-linux-gnu --release --features cranelift --locked
   test:
     name: ${{ matrix.stage.description }} - ${{ matrix.metadata.build }}
     runs-on: ${{ (matrix.metadata.build == 'linux-x64' || matrix.metadata.build == 'linux-musl') && (github.event_name == 'pull_request' && 'aux-pub-16cpu-amd64' || 'aux-pub-trusted-16cpu-amd64') || matrix.metadata.build == 'linux-arm64' && (github.event_name == 'pull_request' && 'aux-pub-16cpu-arm64' || 'aux-pub-trusted-16cpu-arm64') || matrix.metadata.os }}
