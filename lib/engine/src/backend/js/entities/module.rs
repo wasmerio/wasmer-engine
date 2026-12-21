@@ -508,7 +508,10 @@ impl Module {
             let hints = self.type_hints.as_ref().map(|hints| &hints.imports);
             let iter = info.imports().enumerate().map(move |(i, import)| {
                 match hints.and_then(|hints| hints.get(i)) {
-                    Some(ty) => ImportType::new(import.module(), import.name(), ty.clone()),
+                    Some(ty) => {
+                        let (module, name, _) = import.into_parts();
+                        ImportType::new(module, name, ty.clone())
+                    }
                     None => import,
                 }
             });
@@ -563,7 +566,7 @@ impl Module {
                             _ => unimplemented!(),
                         }
                     };
-                    ImportType::new(&module, &field, extern_type)
+                    ImportType::new(module, field, extern_type)
                 }
             })
             .collect::<Vec<_>>()

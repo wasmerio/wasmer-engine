@@ -467,7 +467,7 @@ impl Wast {
                 .get(module_name)
                 .ok_or_else(|| anyhow!("constant expression required"))?;
             imports.register_namespace(
-                module_name,
+                module_name.to_owned(),
                 instance
                     .exports
                     .iter()

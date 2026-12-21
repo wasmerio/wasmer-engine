@@ -22,19 +22,6 @@ compile_error!(
     "The Cranelift compiler backend is not supported on Windows. Use the V8 backend instead."
 );
 
-#[cfg(not(feature = "std"))]
-#[macro_use]
-extern crate alloc as std;
-#[cfg(feature = "std")]
-#[macro_use]
-extern crate std;
-
-#[cfg(not(feature = "std"))]
-use hashbrown::{
-    HashMap, hash_map,
-    hash_map::Entry::{Occupied, Vacant},
-};
-#[cfg(feature = "std")]
 use std::collections::{
     HashMap, hash_map,
     hash_map::Entry::{Occupied, Vacant},

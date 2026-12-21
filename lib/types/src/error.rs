@@ -159,6 +159,10 @@ pub enum ImportError {
     /// Memory Error
     #[error("memory error. {0}")]
     MemoryError(String),
+
+    /// The import requires a WebAssembly feature that is not supported.
+    #[error("unsupported feature: {0}")]
+    UnsupportedFeature(crate::WasmFeature),
 }
 
 /// An error while preinstantiating a module.

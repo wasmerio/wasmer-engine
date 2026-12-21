@@ -130,8 +130,7 @@ fn load_dwarf_context(
         let data: Vec<u8> = object_file
             .section_by_name(id.name())
             .and_then(|section| section.uncompressed_data().ok())
-            .map(|data| data.into_owned())
-            .unwrap_or_default();
+            .map_or_default(|data| data.into_owned());
         Ok(gimli::EndianReader::new(Arc::from(data), endian))
     };
 

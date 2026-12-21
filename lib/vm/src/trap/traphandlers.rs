@@ -1387,7 +1387,7 @@ impl<R: FromUnwind> TrapHandlerContextInner<R> {
             let backtrace = if signal_trap == Some(TrapCode::StackOverflow) {
                 Backtrace::from(vec![])
             } else {
-                Backtrace::new_unresolved()
+                crate::capture_backtrace()
             };
 
             // Set up the register state for exception return to force the

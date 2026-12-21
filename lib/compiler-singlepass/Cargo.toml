@@ -18,10 +18,7 @@ wasmer-compiler = { workspace = true, default-features = true, features = [
   "translator",
   "compiler",
 ] }
-wasmer-types = { workspace = true, features = [
-  "std",
-], default-features = false }
-hashbrown = { workspace = true, optional = true }
+wasmer-types = { workspace = true, default-features = false }
 gimli = { workspace = true, optional = true }
 enumset.workspace = true
 more-asserts.workspace = true
@@ -33,10 +30,6 @@ smallvec.workspace = true
 itertools.workspace = true
 target-lexicon.workspace = true
 fixedbitset.workspace = true
-serde_derive = { workspace = true, optional = true }
-serde = { workspace = true, default-features = false, features = [
-  "derive",
-], optional = true }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 rayon.workspace = true
@@ -48,14 +41,8 @@ target-lexicon.workspace = true
 maintenance = { status = "actively-developed" }
 
 [features]
-default = ["std", "unwind", "avx"]
-wasm = ["std", "unwind", "avx"]
-std = ["wasmer-compiler/std", "wasmer-types/std"]
-core = ["hashbrown", "wasmer-types/core"]
+default = ["unwind"]
 unwind = ["gimli"]
-sse = []
-avx = []
-enable-serde = ["serde", "serde_derive"]
 
 [package.metadata.docs.rs]
 rustc-args = ["--cfg", "docsrs"]

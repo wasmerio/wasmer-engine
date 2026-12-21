@@ -19,7 +19,6 @@ env:
   # Job containers do not inherit the runner pod env; keep equal to the aux pod value.
   RUNS_ON_S3_BUCKET_CACHE: gha-cache-ci-aux-eu-west-3-public
   RUNS_ON_AWS_REGION: eu-west-3
-  ARTIFACT_FEATURES: wasmer-artifact-create,static-artifact-create,wasmer-artifact-load,static-artifact-load
 jobs:
   dependency_cooldown:
     name: Dependency cooldown
@@ -30,9 +29,9 @@ jobs:
         with:
           submodules: true
       - name: Install nightly Rust
-        uses: dtolnay/rust-toolchain@nightly
+        uses: dtolnay/rust-toolchain@stable
       - name: Check for eligible dependency updates
-        run: cargo +nightly update
+        run: cargo update
   lint:
     name: Code lint
     runs-on: ${{ github.event_name == 'pull_request' && 'aux-pub-16cpu-amd64' || 'aux-pub-trusted-16cpu-amd64' }}
@@ -90,7 +89,7 @@ jobs:
         shell: bash
         run: |
           cargo fmt --all -- --check
-          native_features="cranelift,singlepass,llvm,$ARTIFACT_FEATURES"
+          native_features="cranelift,singlepass,llvm"
           cargo clippy --workspace --examples --features "$native_features,async" --locked -- -D clippy::all
           cargo clippy -p wasmer-bin-fuzz --features "$native_features" --locked -- -D clippy::all
       - name: Lint JavaScript backend
@@ -264,7 +263,7 @@ jobs:
       - name: Run RISC-V tests
         run: |
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$GITHUB_WORKSPACE:/project" -w /project wasmer/riscv64 \
-            cargo test --target riscv64gc-unknown-linux-gnu --release --features "cranelift,$ARTIFACT_FEATURES" --locked
+            cargo test --target riscv64gc-unknown-linux-gnu --release --features cranelift --locked
   test:
     name: ${{ matrix.stage.description }} - ${{ matrix.metadata.build }}
     runs-on: ${{ (matrix.metadata.build == 'linux-x64' || matrix.metadata.build == 'linux-musl') && (github.event_name == 'pull_request' && 'aux-pub-16cpu-amd64' || 'aux-pub-trusted-16cpu-amd64') || matrix.metadata.build == 'linux-arm64' && (github.event_name == 'pull_request' && 'aux-pub-16cpu-arm64' || 'aux-pub-trusted-16cpu-arm64') || matrix.metadata.os }}
@@ -274,8 +273,8 @@ jobs:
         stage:
           - key: test-all
             description: All tests
-          - key: check-compilers-only-std
-            description: Compilers (std only)
+          - key: check-compilers-no-default-features
+            description: Compilers (no default features)
           - key: check-baremetal
             description: VM (baremetal)
           - key: test-examples
@@ -427,7 +426,7 @@ jobs:
           # them with its own feature sets.
           args=(--workspace --release --locked --exclude wasmer-c-api --exclude wasmer-c-api-imports
             --exclude wasmer-c-api-test-runner --exclude wasmer-capi-examples-runner)
-          features="$ARTIFACT_FEATURES,async"
+          features=async
           if [[ "$TEST_PLATFORM" == windows-x64 ]]; then
             # Use V8 as the default backend on Windows, as the Makefile did.
             features+=,v8-default
@@ -442,12 +441,12 @@ jobs:
           fi
           cargo nextest run "${args[@]}" --features "$features"
           cargo test --doc "${args[@]}" --features "$features"
-      - name: Check compilers with std only
-        if: matrix.stage.key == 'check-compilers-only-std'
+      - name: Check compilers with no default features
+        if: matrix.stage.key == 'check-compilers-no-default-features'
         shell: bash
         run: |
-          cargo check -p wasmer-compiler-cranelift --no-default-features --features std --locked
-          cargo check -p wasmer-compiler-singlepass --no-default-features --features std --locked
+          cargo check -p wasmer-compiler-cranelift --no-default-features --locked
+          cargo check -p wasmer-compiler-singlepass --no-default-features --locked
       - name: Check baremetal VM
         if: matrix.stage.key == 'check-baremetal'
         run: cargo check -p wasmer-vm --features baremetal --locked
@@ -455,19 +454,19 @@ jobs:
         if: matrix.stage.key == 'test-examples'
         shell: bash
         run: |
-          features="$COMPILERS,$ARTIFACT_FEATURES"
+          features="$COMPILERS"
           if [[ "$TEST_V8" == true ]]; then
             features+=,v8
           fi
           cargo test -p wasmer-workspace --examples --features "$features" --locked
       - name: Check sys API features
         if: matrix.stage.key == 'check-api-features'
-        run: cargo check -p wasmer-engine --features "$COMPILERS,$ARTIFACT_FEATURES,artifact-size,core,enable-serde" --locked
+        run: cargo check -p wasmer-engine --features "$COMPILERS,artifact-size,enable-serde" --locked
       - name: Check C API feature sets
         if: matrix.stage.key == 'test-capi'
         shell: bash
         run: |
-          for features in compiler-headless wat,compiler,middlewares,singlepass "wat,compiler,middlewares,cranelift,singlepass,$ARTIFACT_FEATURES"; do
+          for features in compiler-headless wat,compiler,middlewares,singlepass wat,compiler,middlewares,cranelift,singlepass; do
             cargo check -p wasmer-c-api --no-default-features --features "$features" --locked
           done
       - name: Test C API imports
@@ -479,7 +478,7 @@ jobs:
         uses: ./.github/actions/test_capi
         with:
           backend: cranelift
-          features: wat,compiler,middlewares,cranelift,singlepass,${{ env.ARTIFACT_FEATURES }}
+          features: wat,compiler,middlewares,cranelift,singlepass
       # Linking V8 into the shared library needs its Linux archive to have
       # library-safe TLS, which this covers.
       - name: Test C API (V8)

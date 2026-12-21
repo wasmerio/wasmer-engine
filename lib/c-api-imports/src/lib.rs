@@ -1905,7 +1905,8 @@ fn wasm_instance_new(
         let Some(ext) = clone_extern_from_handle(&env, handle) else {
             return INVALID_HANDLE;
         };
-        imports.define(import.module(), import.name(), ext);
+        let (module, name, _) = import.into_parts();
+        imports.define(module, name, ext);
     }
 
     // Instantiation runs data-segment initialization and the start function,

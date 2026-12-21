@@ -2794,6 +2794,55 @@ fn many_results(mut config: crate::Config) -> Result<()> {
     Ok(())
 }
 
+/// Singlepass cannot call imported functions returning multiple values, so
+/// it must reject such imports at instantiation; other compilers support them.
+#[compiler_test(issues)]
+fn import_multi_value_return(mut config: crate::Config) -> Result<()> {
+    let wat = r#"(module
+        (import "host" "pair" (func $pair (result i32 i64)))
+        (func (export "run") (result i32 i64)
+            call $pair))"#;
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat)?;
+    let pair = Function::new(
+        &mut store,
+        FunctionType::new(vec![], vec![Type::I32, Type::I64]),
+        |_| Ok(vec![Value::I32(1), Value::I64(2)]),
+    );
+    let result = Instance::new(
+        &mut store,
+        &module,
+        &imports! { "host" => { "pair" => pair } },
+    );
+
+    if config.compiler == crate::Compiler::Singlepass {
+        let err = result.unwrap_err();
+        assert!(
+            matches!(
+                &err,
+                InstantiationError::Link(LinkError::Import(
+                    module,
+                    field,
+                    wasmer_types::ImportError::UnsupportedFeature(
+                        wasmer_types::WasmFeature::MultiValue
+                    ),
+                )) if module == "host" && field == "pair"
+            ),
+            "unexpected error: {err}"
+        );
+    } else {
+        let instance = result?;
+        let results = instance
+            .exports
+            .get_function("run")?
+            .call(&mut store, &[])?;
+        assert_eq!(&*results, &[Value::I32(1), Value::I64(2)]);
+    }
+
+    Ok(())
+}
+
 /// Exercise the import trampoline, rather than passing the arguments through
 /// the host-to-Wasm entry trampoline.
 #[compiler_test(issues)]
@@ -3075,5 +3124,41 @@ fn issue_41_chained_throw_ref_on_exhausted_stack(config: crate::Config) -> Resul
         assert_exceptions_stack_exhaustion(config.clone(), &wat)
             .with_context(|| format!("depth {depth}"))?;
     }
+    Ok(())
+}
+
+/// A function with a very deep value stack (`N` pushed constants) followed by a
+/// huge `br_table` (`T` targets) must compile and instantiate.
+#[compiler_test(issues)]
+fn huge_value_stack_and_br_table(mut config: crate::Config) -> Result<()> {
+    // V8 rejects the module (exceeds its implementation limits).
+    if config.compiler == crate::Compiler::V8 {
+        return Ok(());
+    }
+
+    const N: usize = 60_000;
+    const T: usize = 120_000;
+
+    let pushes = "i32.const 0\n".repeat(N);
+    let targets = "0 ".repeat(T);
+    let wat = format!(
+        r#"
+        (module
+          (memory (export "memory") 1)
+          (func (export "allocate") (param i32) (result i32) i32.const 0)
+          (func (export "deallocate") (param i32))
+          (func (export "interface_version_8"))
+          (func $adv
+            {pushes}
+            i32.const 0
+            br_table {targets}0
+          )
+        )
+        "#
+    );
+
+    let mut store = config.store();
+    let module = Module::new(&store, wat2wasm(wat.as_bytes())?)?;
+    Instance::new(&mut store, &module, &imports! {})?;
     Ok(())
 }

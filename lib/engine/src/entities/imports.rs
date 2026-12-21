@@ -2,9 +2,13 @@
 //! manipulate and access a wasm module's imports including memories, tables, globals, and
 //! functions.
 use crate::{Exports, Extern, Module, error::LinkError};
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 use wasmer_types::ImportError;
+
+/// Key of an import in [`Imports`]: a `(namespace, name)` pair.
+pub type ImportKey = (Cow<'static, str>, Cow<'static, str>);
 
 /// All of the import data used when instantiating.
 ///
@@ -35,7 +39,7 @@ use wasmer_types::ImportError;
 /// ```
 #[derive(Clone, Default)]
 pub struct Imports {
-    pub(crate) map: HashMap<(String, String), Extern>,
+    pub(crate) map: HashMap<ImportKey, Extern>,
 }
 
 impl Imports {
@@ -53,11 +57,7 @@ impl Imports {
     /// import_object.get_export("module", "name");
     /// ```
     pub fn get_export(&self, module: &str, name: &str) -> Option<Extern> {
-        if self.exists(module, name) {
-            let ext = &self.map[&(module.to_string(), name.to_string())];
-            return Some(ext.clone());
-        }
-        None
+        self.map.get(&(module.into(), name.into())).cloned()
     }
 
     /// Returns if an export exist for a given module and name.
@@ -69,8 +69,7 @@ impl Imports {
     /// import_object.exists("module", "name");
     /// ```
     pub fn exists(&self, module: &str, name: &str) -> bool {
-        self.map
-            .contains_key(&(module.to_string(), name.to_string()))
+        self.map.contains_key(&(module.into(), name.into()))
     }
 
     /// Returns true if the Imports contains namespace with the provided name.
@@ -92,13 +91,14 @@ impl Imports {
     /// // ...
     /// # }
     /// ```
-    pub fn register_namespace(
+    pub fn register_namespace<N: Into<Cow<'static, str>>>(
         &mut self,
-        ns: &str,
-        contents: impl IntoIterator<Item = (String, Extern)>,
+        ns: impl Into<Cow<'static, str>>,
+        contents: impl IntoIterator<Item = (N, Extern)>,
     ) {
-        for (name, extern_) in contents.into_iter() {
-            self.map.insert((ns.to_string(), name.clone()), extern_);
+        let ns = ns.into();
+        for (name, extern_) in contents {
+            self.map.insert((ns.clone(), name.into()), extern_);
         }
     }
 
@@ -115,20 +115,24 @@ impl Imports {
     /// let mut import_object = Imports::new();
     /// import_object.define("env", "foo", Function::new_typed(&mut store, foo));
     /// ```
-    pub fn define(&mut self, ns: &str, name: &str, val: impl Into<Extern>) {
-        self.map
-            .insert((ns.to_string(), name.to_string()), val.into());
+    pub fn define(
+        &mut self,
+        ns: impl Into<Cow<'static, str>>,
+        name: impl Into<Cow<'static, str>>,
+        val: impl Into<Extern>,
+    ) {
+        self.map.insert((ns.into(), name.into()), val.into());
     }
 
     /// Returns the contents of a namespace as an `Exports`.
     ///
     /// Returns `None` if the namespace doesn't exist.
-    pub fn get_namespace_exports(&self, name: &str) -> Option<Exports> {
+    pub fn get_namespace_exports(&self, module: &str) -> Option<Exports> {
         let ret: Exports = self
             .map
             .iter()
-            .filter(|((ns, _), _)| ns == name)
-            .map(|((_, name), e)| (name.clone(), e.clone()))
+            .filter(|((ns, _), _)| ns == module)
+            .map(|((_, name), e)| (name.to_string(), e.clone()))
             .collect();
         if ret.is_empty() { None } else { Some(ret) }
     }
@@ -140,16 +144,16 @@ impl Imports {
     pub fn imports_for_module(&self, module: &Module) -> Result<Vec<Extern>, LinkError> {
         let mut ret = vec![];
         for import in module.imports() {
-            if let Some(imp) = self
-                .map
-                .get(&(import.module().to_string(), import.name().to_string()))
-            {
+            let (module, name, ty) = import.into_parts();
+            let key = (module, name);
+            if let Some(imp) = self.map.get(&key) {
                 ret.push(imp.clone());
             } else {
+                let (module, name) = key;
                 return Err(LinkError::Import(
-                    import.module().to_string(),
-                    import.name().to_string(),
-                    ImportError::UnknownImport(import.ty().clone()),
+                    module.into_owned(),
+                    name.into_owned(),
+                    ImportError::UnknownImport(ty),
                 ));
             }
         }
@@ -164,7 +168,7 @@ impl Imports {
 
 /// An iterator over module imports.
 pub struct ImportsIterator<'a> {
-    iter: std::collections::hash_map::Iter<'a, (String, String), Extern>,
+    iter: std::collections::hash_map::Iter<'a, ImportKey, Extern>,
 }
 
 impl<'a> ImportsIterator<'a> {
@@ -180,24 +184,22 @@ impl<'a> Iterator for ImportsIterator<'a> {
     fn next(&mut self) -> Option<Self::Item> {
         self.iter
             .next()
-            .map(|(k, v)| (k.0.as_str(), k.1.as_str(), v))
+            .map(|(k, v)| (k.0.as_ref(), k.1.as_ref(), v))
     }
 }
 
 impl IntoIterator for &Imports {
-    type IntoIter = std::collections::hash_map::IntoIter<(String, String), Extern>;
-    type Item = ((String, String), Extern);
+    type IntoIter = std::collections::hash_map::IntoIter<ImportKey, Extern>;
+    type Item = (ImportKey, Extern);
 
     fn into_iter(self) -> Self::IntoIter {
         self.map.clone().into_iter()
     }
 }
 
-impl Extend<((String, String), Extern)> for Imports {
-    fn extend<T: IntoIterator<Item = ((String, String), Extern)>>(&mut self, iter: T) {
-        for ((ns, name), ext) in iter.into_iter() {
-            self.define(&ns, &name, ext);
-        }
+impl Extend<(ImportKey, Extern)> for Imports {
+    fn extend<T: IntoIterator<Item = (ImportKey, Extern)>>(&mut self, iter: T) {
+        self.map.extend(iter);
     }
 }
 
@@ -258,16 +260,28 @@ impl fmt::Debug for Imports {
 /// ```
 #[macro_export]
 macro_rules! imports {
+    // Names are converted with `Cow::from`, so `&'static str` literals are
+    // borrowed and `String`s are moved without copying.
+    (@namespace $io:ident, $ns_name:expr, { $( $import_name:expr => $import_item:expr ),* $(,)? }) => {{
+        #[allow(unused_variables)]
+        let ns: ::std::borrow::Cow<'static, str> = ::std::borrow::Cow::from($ns_name);
+        $(
+            $io.define(ns.clone(), $import_name, $import_item);
+        )*
+    }};
+
+    (@namespace $io:ident, $ns_name:expr, $namespace:ident) => {
+        $io.register_namespace($ns_name, $namespace);
+    };
+
     ( $( $ns_name:expr => $ns:tt ),* $(,)? ) => {
         {
             #[allow(unused_mut)]
             let mut import_object = $crate::Imports::new();
 
-            $({
-                let namespace = $crate::import_namespace!($ns);
-
-                import_object.register_namespace($ns_name, namespace);
-            })*
+            $(
+                $crate::imports!(@namespace import_object, $ns_name, $ns);
+            )*
 
             import_object
         }
@@ -277,15 +291,7 @@ macro_rules! imports {
 #[macro_export]
 #[doc(hidden)]
 macro_rules! namespace {
-    ($( $import_name:expr => $import_item:expr ),* $(,)? ) => {
-        $crate::import_namespace!( { $( $import_name => $import_item, )* } )
-    };
-}
-
-#[macro_export]
-#[doc(hidden)]
-macro_rules! import_namespace {
-    ( { $( $import_name:expr => $import_item:expr ),* $(,)? } ) => {{
+    ($( $import_name:expr => $import_item:expr ),* $(,)? ) => {{
         let mut namespace = $crate::Exports::new();
 
         $(
@@ -294,10 +300,6 @@ macro_rules! import_namespace {
 
         namespace
     }};
-
-    ( $namespace:ident ) => {
-        $namespace
-    };
 }
 
 #[cfg(test)]

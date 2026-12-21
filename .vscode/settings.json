@@ -4,8 +4,6 @@
         "wasmer-workspace/cranelift",
         "wasmer-workspace/singlepass",
         "wasmer-workspace/v8",
-        "wasmer-workspace/wasmer-artifact-create",
-        "wasmer-workspace/wasmer-artifact-load",
         "wasmer-engine/llvm",
         "wasmer-engine/cranelift",
         "wasmer-engine/singlepass",
