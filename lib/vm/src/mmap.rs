@@ -4,7 +4,6 @@
 //! Low-level abstraction for allocating and managing zero-filled pages
 //! of memory.
 
-use more_asserts::assert_le;
 use std::io;
 use std::ptr;
 use std::slice;
@@ -75,10 +74,7 @@ impl Mmap {
     ) -> Result<Self, String> {
         use std::os::fd::IntoRawFd;
 
-        let page_size = region::page::size();
-        assert_le!(accessible_size, mapping_size);
-        assert_eq!(mapping_size & (page_size - 1), 0);
-        assert_eq!(accessible_size & (page_size - 1), 0);
+        check_reserved_sizes(accessible_size, mapping_size)?;
 
         // Mmap may return EINVAL if the size is zero, so just
         // special-case that.
@@ -208,10 +204,7 @@ impl Mmap {
             MEM_COMMIT, MEM_RESERVE, PAGE_NOACCESS, PAGE_READWRITE, VirtualAlloc,
         };
 
-        let page_size = region::page::size();
-        assert_le!(accessible_size, mapping_size);
-        assert_eq!(mapping_size & (page_size - 1), 0);
-        assert_eq!(accessible_size & (page_size - 1), 0);
+        check_reserved_sizes(accessible_size, mapping_size)?;
 
         // VirtualAlloc may return ERROR_INVALID_PARAMETER if the size is zero,
         // so just special-case that.
@@ -268,13 +261,7 @@ impl Mmap {
     /// `self`'s reserved memory that starts within or right after the accessible part.
     #[cfg(not(target_os = "windows"))]
     pub fn make_accessible(&mut self, start: usize, len: usize) -> Result<(), String> {
-        let page_size = region::page::size();
-        assert_eq!(start & (page_size - 1), 0);
-        assert_eq!(len & (page_size - 1), 0);
-        assert_le!(len, self.total_size);
-        assert_le!(start, self.total_size - len);
-        // Keep the accessible memory contiguous so `as_slice` never covers inaccessible pages.
-        assert_le!(start, self.accessible_size);
+        check_accessible_range(start, len, self.total_size, self.accessible_size)?;
 
         // Commit the accessible size.
         let ptr = self.ptr as *const u8;
@@ -291,13 +278,7 @@ impl Mmap {
     pub fn make_accessible(&mut self, start: usize, len: usize) -> Result<(), String> {
         use std::ffi::c_void;
         use windows_sys::Win32::System::Memory::{MEM_COMMIT, PAGE_READWRITE, VirtualAlloc};
-        let page_size = region::page::size();
-        assert_eq!(start & (page_size - 1), 0);
-        assert_eq!(len & (page_size - 1), 0);
-        assert_le!(len, self.len());
-        assert_le!(start, self.len() - len);
-        // Keep the accessible memory contiguous so `as_slice` never covers inaccessible pages.
-        assert_le!(start, self.accessible_size);
+        check_accessible_range(start, len, self.len(), self.accessible_size)?;
 
         // Commit the accessible size.
         let ptr = self.ptr as *const u8;
@@ -376,6 +357,57 @@ impl Mmap {
         new.as_mut_slice_arbitrary(src.len()).copy_from_slice(src);
         Ok(new)
     }
+}
+
+fn check_reserved_sizes(accessible_size: usize, mapping_size: usize) -> Result<(), String> {
+    let page_size = region::page::size();
+    if accessible_size > mapping_size {
+        return Err(format!(
+            "accessible size ({accessible_size}) exceeds mapping size ({mapping_size})"
+        ));
+    }
+    if !mapping_size.is_multiple_of(page_size) {
+        return Err(format!(
+            "mapping size ({mapping_size}) is not a multiple of the page size ({page_size})"
+        ));
+    }
+    if !accessible_size.is_multiple_of(page_size) {
+        return Err(format!(
+            "accessible size ({accessible_size}) is not a multiple of the page size ({page_size})"
+        ));
+    }
+    Ok(())
+}
+
+fn check_accessible_range(
+    start: usize,
+    len: usize,
+    total_size: usize,
+    accessible_size: usize,
+) -> Result<(), String> {
+    let page_size = region::page::size();
+    if !start.is_multiple_of(page_size) {
+        return Err(format!(
+            "start ({start}) is not a multiple of the page size ({page_size})"
+        ));
+    }
+    if !len.is_multiple_of(page_size) {
+        return Err(format!(
+            "length ({len}) is not a multiple of the page size ({page_size})"
+        ));
+    }
+    if start.checked_add(len).is_none_or(|end| end > total_size) {
+        return Err(format!(
+            "range {start}+{len} exceeds the mapping size ({total_size})"
+        ));
+    }
+    // Keep the accessible memory contiguous so `as_slice` never covers inaccessible pages.
+    if start > accessible_size {
+        return Err(format!(
+            "start ({start}) is past the end of the accessible memory ({accessible_size})"
+        ));
+    }
+    Ok(())
 }
 
 #[cfg(not(target_os = "windows"))]
