@@ -84,9 +84,6 @@ llvm+riscv64      spec::simd::simd_f32x4_rounding::llvm
 llvm+riscv64      spec::simd::simd_f64x2_rounding::llvm
 llvm+riscv64      wasmer::nan_canonicalization::llvm
 
-#6032
-llvm+riscv64      wasmer::stack_overflow_sret::llvm
-
 # riscv support on Cranelift is also very young
 cranelift+riscv64 spec::align::cranelift
 cranelift+riscv64 spec::memory_copy::cranelift
