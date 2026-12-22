@@ -120,7 +120,10 @@ impl Module {
     }
 
     pub(crate) fn serialize(&self) -> Result<Bytes, SerializeError> {
-        self.artifact.artifact().serialize().map(|bytes| bytes.into())
+        self.artifact
+            .artifact()
+            .serialize()
+            .map(|bytes| bytes.into())
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -344,6 +347,16 @@ impl crate::Module {
             #[allow(unreachable_patterns)]
             _ => None,
         }
+    }
+
+    /// Returns an estimate, in bytes, of the heap memory the module's
+    /// metadata needs, based on the size of the serialized compilation
+    /// metadata embedded in its artifact.
+    ///
+    /// Returns `None` if this is not a `sys`-backend module.
+    pub fn heap_allocation_estimate(&self) -> Option<usize> {
+        self.sys_artifact()
+            .map(Artifact::compile_info_serialized_size)
     }
 
     /// Returns the [`AllocatedArtifact`] backing this module, with its code

@@ -22,7 +22,7 @@ use crate::{
 #[cfg(feature = "compiler")]
 use crate::{
     ModuleEnvironment, ModuleMiddlewareChain, engine::EngineCompiler,
-    translator::analyze_readonly_funcref_table, types::function::Compilation,
+    translator::analyze_readonly_funcref_table, types::module::CompiledModule,
 };
 use itertools::Itertools;
 #[cfg(feature = "compiler")]
@@ -89,6 +89,8 @@ pub struct Artifact {
     #[cfg_attr(feature = "artifact-size", loupe(skip))]
     file: Arc<OwnedFile>,
     compile_info: CompileModuleInfo,
+    /// The size of the serialized `compile_info` embedded in the image.
+    compile_info_serialized_size: usize,
 }
 
 impl Artifact {
@@ -116,7 +118,11 @@ impl Artifact {
 
         // The engine is not locked during the compile, so that it can be
         // used, for example to instantiate other modules, in the meantime.
-        let (image, compile_info) = Self::compile(
+        let CompiledModule {
+            image,
+            compile_info,
+            compile_info_serialized_size,
+        } = Self::compile(
             &engine.compiler(),
             data,
             engine.target(),
@@ -129,6 +135,7 @@ impl Artifact {
             id: Default::default(),
             file: Arc::new(OwnedFile::from(image)),
             compile_info,
+            compile_info_serialized_size,
         })
     }
 
@@ -152,7 +159,7 @@ impl Artifact {
             TableStyle,
         >,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<(Compilation, CompileModuleInfo), CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         let environ = ModuleEnvironment::new();
         let features = engine_compiler.features().clone();
         let translation = environ.translate(data).map_err(CompileError::Wasm)?;
@@ -185,7 +192,7 @@ impl Artifact {
         let data_initializers =
             DataInitializers::new(segments.into_boxed_slice(), payloads.concat().into())
                 .map_err(|e| CompileError::Codegen(e.to_string()))?;
-        let mut compile_info = CompileModuleInfo {
+        let compile_info = CompileModuleInfo {
             module: Arc::new(module),
             features,
             memory_styles,
@@ -195,17 +202,16 @@ impl Artifact {
             cpu_features: cpu_features.as_u64(),
             host_interrupts: compiler.host_interrupts_enabled(),
         };
-        let image = compiler.compile_module(
+        compiler.compile_module(
             target,
-            &mut compile_info,
+            compile_info,
             // SAFETY: Calling `unwrap` is correct since
             // `environ.translate()` above will write some data into
             // `module_translation_state`.
             translation.module_translation_state.as_ref().unwrap(),
             translation.function_body_inputs,
             progress_callback,
-        )?;
-        Ok((image, compile_info))
+        )
     }
 
     /// Load a native artifact from a file, mapping it into memory.
@@ -281,11 +287,13 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
+        let compile_info_serialized_size = metadata.len();
         let compile_info = CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?;
         Ok(Self {
             id: Default::default(),
             file,
             compile_info,
+            compile_info_serialized_size,
         })
     }
 
@@ -367,6 +375,11 @@ impl Artifact {
     /// Available only for the Singlepass compiler
     pub fn get_function_max_stack_usage(&self) -> &PrimaryMap<LocalFunctionIndex, Option<usize>> {
         &self.compile_info.function_max_stack_usage
+    }
+
+    /// The size of the serialized compilation metadata embedded in the image.
+    pub fn compile_info_serialized_size(&self) -> usize {
+        self.compile_info_serialized_size
     }
 }
 

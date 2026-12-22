@@ -597,7 +597,7 @@ mod tests {
             entity::PrimaryMap, target::Target,
         };
 
-        use crate::types::{function::Compilation, module::CompileModuleInfo};
+        use crate::types::module::{CompileModuleInfo, CompiledModule};
         use crate::{
             Compiler, CompilerConfig, Engine, FunctionBodyData, ModuleMiddleware,
             ModuleTranslationState,
@@ -648,11 +648,11 @@ mod tests {
             fn compile_module(
                 &self,
                 _: &Target,
-                _: &mut CompileModuleInfo,
+                _: CompileModuleInfo,
                 _: &ModuleTranslationState,
                 _: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
                 _: Option<&CompilationProgressCallback>,
-            ) -> Result<Compilation, CompileError> {
+            ) -> Result<CompiledModule, CompileError> {
                 unreachable!("the test only validates")
             }
 
