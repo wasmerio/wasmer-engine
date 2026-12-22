@@ -116,7 +116,7 @@ impl Artifact {
 
         // The engine is not locked during the compile, so that it can be
         // used, for example to instantiate other modules, in the meantime.
-        let image = Self::compile(
+        let (image, compile_info) = Self::compile(
             &engine.compiler(),
             data,
             engine.target(),
@@ -125,12 +125,10 @@ impl Artifact {
             progress_callback.as_ref(),
         )?;
 
-        // Load the metadata back from the image, like a deserialized artifact,
-        // so that it shares its payloads with the image instead of keeping
-        // a second copy of them.
-        Self::from_file(OwnedFile::from(image)).map_err(|e| match e {
-            DeserializeError::Compiler(e) => e,
-            e => CompileError::Codegen(format!("cannot load the compiled image: {e}")),
+        Ok(Self {
+            id: Default::default(),
+            file: Arc::new(OwnedFile::from(image)),
+            compile_info,
         })
     }
 
@@ -142,7 +140,7 @@ impl Artifact {
         ))
     }
 
-    /// Compile `data` into a native image.
+    /// Compile `data` into a native image and its compilation metadata.
     #[cfg(feature = "compiler")]
     fn compile(
         engine_compiler: &EngineCompiler,
@@ -154,7 +152,7 @@ impl Artifact {
             TableStyle,
         >,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<(Compilation, CompileModuleInfo), CompileError> {
         let environ = ModuleEnvironment::new();
         let features = engine_compiler.features().clone();
         let translation = environ.translate(data).map_err(CompileError::Wasm)?;
@@ -197,7 +195,7 @@ impl Artifact {
             cpu_features: cpu_features.as_u64(),
             host_interrupts: compiler.host_interrupts_enabled(),
         };
-        compiler.compile_module(
+        let image = compiler.compile_module(
             target,
             &mut compile_info,
             // SAFETY: Calling `unwrap` is correct since
@@ -206,7 +204,8 @@ impl Artifact {
             translation.module_translation_state.as_ref().unwrap(),
             translation.function_body_inputs,
             progress_callback,
-        )
+        )?;
+        Ok((image, compile_info))
     }
 
     /// Load a native artifact from a file, mapping it into memory.
