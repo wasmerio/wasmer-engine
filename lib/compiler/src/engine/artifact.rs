@@ -261,7 +261,8 @@ impl Artifact {
             let image = object::File::parse(bytes).map_err(|e| {
                 DeserializeError::CorruptedBinary(format!("cannot parse image: {e}"))
             })?;
-            Self::check_native_image(&image)?;
+            // `from_file` checks the artifact version.
+            Self::check_host_image(&image)?;
         }
         Self::from_file(file)
     }
@@ -270,12 +271,15 @@ impl Artifact {
     /// the life of the artifact.
     ///
     /// The image may target any platform: unlike [`Self::deserialize`], this
-    /// does not check that it can run on the host.
+    /// does not check that it can run on the host. It must still be built for
+    /// the ABI version of this runtime, so that its metadata is read with the
+    /// right layout.
     pub fn from_file(file: OwnedFile) -> Result<Self, DeserializeError> {
         let file = Arc::new(file);
         let bytes = file.bytes();
         let image = object::File::parse(&bytes[..])
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
+        Self::check_artifact_version(&image)?;
         let metadata = image
             .section_by_name_bytes(crate::WASMER_MODULE_INFO_SECTION_NAME)
             .ok_or_else(|| {
@@ -297,7 +301,17 @@ impl Artifact {
         })
     }
 
+    /// Check that the image can run on the host and was built for the ABI
+    /// of this runtime.
     fn check_native_image<'a, R: ReadRef<'a>>(
+        image: &object::File<'a, R>,
+    ) -> Result<(), DeserializeError> {
+        Self::check_host_image(image)?;
+        Self::check_artifact_version(image)
+    }
+
+    /// Check that the format and architecture of the image match the host.
+    fn check_host_image<'a, R: ReadRef<'a>>(
         image: &object::File<'a, R>,
     ) -> Result<(), DeserializeError> {
         let host = get_object_for_target(&target_lexicon::Triple::host())
@@ -316,7 +330,7 @@ impl Artifact {
                 host.architecture()
             )));
         }
-        Self::check_artifact_version(image)
+        Ok(())
     }
 
     /// Check that the artifact was built for the ABI of this runtime: an
@@ -493,6 +507,8 @@ impl AllocatedArtifact {
         let debug_info: DebugInfoSource = artifact.file.clone();
         let image = object::File::parse(debug_info.as_slice())
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
+        // An artifact from `Artifact::from_file` may target another platform.
+        Artifact::check_native_image(&image)?;
         let mut code = MemoryMappedBinary::try_from_owned_file(&image, &artifact.file)
             .map_err(CompileError::Resource)?;
         let engine_inner = engine.inner();
