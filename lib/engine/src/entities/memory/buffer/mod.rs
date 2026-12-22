@@ -29,14 +29,6 @@ impl MemoryBuffer<'_> {
         self.0.write(offset, data)
     }
 
-    pub(crate) fn len(&self) -> usize {
-        self.0.len()
-    }
-
-    pub(crate) fn base(&self) -> *mut u8 {
-        self.0.base()
-    }
-
     /// This is used to determine if the buffer is owned by the memory.
     ///
     /// This is only useful for JS memory buffers, as they will slowdown
