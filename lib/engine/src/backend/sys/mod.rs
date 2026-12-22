@@ -17,7 +17,8 @@ pub use wasmer_compiler::{
 };
 
 pub use wasmer_compiler::{
-    Artifact, EngineBuilder, Features, FunctionExtent, Tunables, WasmFeature,
+    AllocatedArtifact, Artifact, EngineBuilder, Features, FunctionExtent, OwnedFile, Tunables,
+    WasmFeature,
 };
 
 pub use wasmer_types::MiddlewareError;

@@ -1829,10 +1829,9 @@ fn functions_max_stack_usage(mut config: crate::Config) -> Result<()> {
 
     let module = Module::new(&store, wasm_bytes)?;
     let finished_functions_max_stack_usage = module
-        .sys_artifact()
-        .expect("sys back-end expected")
-        .finished_functions_max_stack_usage()
+        .sys_allocated_artifact()
         .expect("max stack usage must be available")
+        .finished_functions_max_stack_usage()
         .iter()
         .map(|(_, stack_usage)| *stack_usage)
         .collect_vec();
