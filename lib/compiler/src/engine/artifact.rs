@@ -84,8 +84,9 @@ impl Default for ArtifactId {
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Artifact {
     id: ArtifactId,
-    /// The native image, kept for the life of the artifact. The payloads of
-    /// `compile_info` point into it.
+    /// The native image, kept for the life of the artifact. For deserialized
+    /// artifacts, the payloads of `compile_info` point into it; freshly
+    /// compiled artifacts own their data initializers.
     #[cfg_attr(feature = "artifact-size", loupe(skip))]
     file: Arc<OwnedFile>,
     compile_info: CompileModuleInfo,
@@ -228,8 +229,8 @@ impl Artifact {
         let artifact = Self::deserialize(file)?;
 
         // A Wasm start function can run memory.init during Instance::new. Fault
-        // in the source pages once, before taking the engine lock, without
-        // copying the segments or touching passive data in modules without start.
+        // in the source pages once, up front, without copying the segments or
+        // touching passive data in modules without start.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
         if artifact.compile_info.module.start_function.is_some()
             && !artifact.compile_info.module.passive_data.is_empty()
@@ -742,7 +743,7 @@ impl AllocatedArtifact {
         Ok(())
     }
 
-    /// Crate an `Instance` from this artifact.
+    /// Create an `Instance` from this artifact.
     ///
     /// # Safety
     ///

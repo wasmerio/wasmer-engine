@@ -230,20 +230,6 @@ impl Engine {
         ))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
-    /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer_engine::Module::serialize`].
-    ///
-    /// # Safety
-    ///
-    /// See [`Self::deserialize`].
-    pub unsafe fn deserialize_unchecked(
-        &self,
-        bytes: OwnedFile,
-    ) -> Result<Artifact, DeserializeError> {
-        unsafe { self.deserialize(bytes) }
-    }
-
     /// Deserializes a WebAssembly module which was previously serialized with
     /// [`wasmer_engine::Module::serialize`].
     ///
@@ -268,19 +254,6 @@ impl Engine {
         file_ref: &Path,
     ) -> Result<Artifact, DeserializeError> {
         unsafe { Artifact::deserialize_file(file_ref) }
-    }
-
-    /// Deserialize from a file path.
-    ///
-    /// # Safety
-    ///
-    /// See [`Self::deserialize_from_file`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub unsafe fn deserialize_from_file_unchecked(
-        &self,
-        file_ref: &Path,
-    ) -> Result<Artifact, DeserializeError> {
-        unsafe { self.deserialize_from_file(file_ref) }
     }
 
     /// A unique identifier for this object.

@@ -134,7 +134,7 @@ impl Module {
         let engine = engine.as_engine_ref();
         let engine = engine.engine().as_sys();
         unsafe {
-            let artifact = engine.deserialize_unchecked(bytes.into_bytes().into())?;
+            let artifact = engine.deserialize(bytes.into_bytes().into())?;
             Self::from_artifact(engine, artifact)
         }
     }
@@ -159,7 +159,7 @@ impl Module {
         let engine = engine.as_engine_ref();
         let engine = engine.engine().as_sys();
         unsafe {
-            let artifact = engine.deserialize_from_file_unchecked(path.as_ref())?;
+            let artifact = engine.deserialize_from_file(path.as_ref())?;
             Self::from_artifact(engine, artifact)
         }
     }
