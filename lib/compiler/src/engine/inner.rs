@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 
 use crate::engine::builder::EngineBuilder;
 #[cfg(feature = "compiler")]
-use crate::{Compiler, CompilerConfig, Debugger};
+use crate::{Compiler, CompilerConfig};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_types::CompilationProgressCallback;
@@ -15,14 +15,8 @@ use wasmer_types::CompileError;
 use wasmer_types::Features;
 use wasmer_types::target::Target;
 
-#[cfg(not(target_arch = "wasm32"))]
-use shared_buffer::OwnedBuffer;
-#[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
-use std::ffi::c_void;
 #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
 use std::io::Write;
-#[cfg(not(target_arch = "wasm32"))]
-use std::io::{Read, Seek};
 #[cfg(not(target_arch = "wasm32"))]
 use std::path::Path;
 #[cfg(not(target_arch = "wasm32"))]
@@ -33,7 +27,7 @@ use wasmer_types::{LocalFunctionIndex, ModuleInfo, entity::PrimaryMap};
 #[cfg(all(not(target_arch = "wasm32"), feature = "compiler"))]
 use crate::FunctionExtent;
 #[cfg(not(target_arch = "wasm32"))]
-use crate::{Artifact, BaseTunables, Tunables};
+use crate::{Artifact, BaseTunables, OwnedFile, Tunables};
 
 #[cfg(not(target_arch = "wasm32"))]
 use wasmer_vm::{SignatureRegistry, VMSignatureHash};
@@ -198,13 +192,8 @@ impl Engine {
     /// Compile a WebAssembly binary
     #[cfg(feature = "compiler")]
     #[cfg(not(target_arch = "wasm32"))]
-    pub fn compile(&self, binary: &[u8]) -> Result<Arc<Artifact>, CompileError> {
-        Ok(Arc::new(Artifact::new(
-            self,
-            binary,
-            self.tunables.as_ref(),
-            None,
-        )?))
+    pub fn compile(&self, binary: &[u8]) -> Result<Artifact, CompileError> {
+        Artifact::new(self, binary, self.tunables.as_ref(), None)
     }
 
     /// Compile a WebAssembly binary with a progress callback.
@@ -213,13 +202,8 @@ impl Engine {
         &self,
         binary: &[u8],
         progress_callback: Option<CompilationProgressCallback>,
-    ) -> Result<Arc<Artifact>, CompileError> {
-        Ok(Arc::new(Artifact::new(
-            self,
-            binary,
-            self.tunables.as_ref(),
-            progress_callback,
-        )?))
+    ) -> Result<Artifact, CompileError> {
+        Artifact::new(self, binary, self.tunables.as_ref(), progress_callback)
     }
 
     /// Compile a WebAssembly binary (the progress_callback argument is unused).
@@ -229,7 +213,7 @@ impl Engine {
         &self,
         binary: &[u8],
         _progress_callback: Option<CompilationProgressCallback>,
-    ) -> Result<Arc<Artifact>, CompileError> {
+    ) -> Result<Artifact, CompileError> {
         self.compile(binary, self.tunables.as_ref())
     }
 
@@ -240,85 +224,36 @@ impl Engine {
         &self,
         _binary: &[u8],
         _tunables: &dyn Tunables,
-    ) -> Result<Arc<Artifact>, CompileError> {
+    ) -> Result<Artifact, CompileError> {
         Err(CompileError::Codegen(
             "The Engine is operating in headless mode, so it can not compile Modules.".to_string(),
         ))
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     /// Deserializes a WebAssembly module which was previously serialized with
     /// [`wasmer_engine::Module::serialize`].
     ///
     /// # Safety
     ///
-    /// See [`Artifact::deserialize_unchecked`].
-    pub unsafe fn deserialize_unchecked(
-        &self,
-        bytes: OwnedBuffer,
-    ) -> Result<Arc<Artifact>, DeserializeError> {
-        unsafe { Ok(Arc::new(Artifact::deserialize_unchecked(self, bytes)?)) }
-    }
-
-    /// Deserializes a WebAssembly module which was previously serialized with
-    /// [`wasmer_engine::Module::serialize`].
-    ///
-    /// # Safety
-    ///
-    /// See [`Artifact::deserialize`].
+    /// The code of the artifact is trusted once it is loaded: see
+    /// [`crate::AllocatedArtifact::new`].
     #[cfg(not(target_arch = "wasm32"))]
-    pub unsafe fn deserialize(
-        &self,
-        bytes: OwnedBuffer,
-    ) -> Result<Arc<Artifact>, DeserializeError> {
-        unsafe { Ok(Arc::new(Artifact::deserialize(self, bytes)?)) }
+    pub unsafe fn deserialize(&self, bytes: OwnedFile) -> Result<Artifact, DeserializeError> {
+        Artifact::deserialize(bytes)
     }
 
-    /// Deserializes a WebAssembly module from a path.
+    /// Deserializes a WebAssembly module from a path, mapping it into memory.
     ///
     /// # Safety
-    /// See [`Artifact::deserialize`]. A native artifact is mapped from the
-    /// file ([`Artifact::deserialize_file`]): the file must not be modified
-    /// while the artifact, any store that instantiated it, or any clones of
-    /// its mapped metadata exist.
+    /// See [`Self::deserialize`] and [`Artifact::deserialize_file`]: the file
+    /// must not be modified while the artifact, any store that instantiated
+    /// it, or any clones of its mapped metadata exist.
     #[cfg(not(target_arch = "wasm32"))]
     pub unsafe fn deserialize_from_file(
         &self,
         file_ref: &Path,
-    ) -> Result<Arc<Artifact>, DeserializeError> {
-        unsafe {
-            let mut file = std::fs::File::open(file_ref)?;
-            let mut magic = [0; 4];
-            let is_native = file.read_exact(&mut magic).is_ok()
-                && crate::ArtifactBuild::is_deserializable(&magic);
-            if is_native {
-                return Ok(Arc::new(Artifact::deserialize_file(self, file_ref)?));
-            }
-            file.rewind()?;
-            self.deserialize(
-                OwnedBuffer::from_file(&file)
-                    .map_err(|e| DeserializeError::Generic(e.to_string()))?,
-            )
-        }
-    }
-
-    /// Deserialize from a file path.
-    ///
-    /// # Safety
-    ///
-    /// See [`Artifact::deserialize_unchecked`].
-    #[cfg(not(target_arch = "wasm32"))]
-    pub unsafe fn deserialize_from_file_unchecked(
-        &self,
-        file_ref: &Path,
-    ) -> Result<Arc<Artifact>, DeserializeError> {
-        unsafe {
-            let file = std::fs::File::open(file_ref)?;
-            self.deserialize_unchecked(
-                OwnedBuffer::from_file(&file)
-                    .map_err(|e| DeserializeError::Generic(e.to_string()))?,
-            )
-        }
+    ) -> Result<Artifact, DeserializeError> {
+        unsafe { Artifact::deserialize_file(file_ref) }
     }
 
     /// A unique identifier for this object.
@@ -490,65 +425,6 @@ impl EngineInner {
         self.compiler.features()
     }
 
-    /// What the engine compiles with, to use without its lock.
-    #[cfg(feature = "compiler")]
-    pub(crate) fn engine_compiler(&self) -> &EngineCompiler {
-        &self.compiler
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
-    pub(crate) fn debugger(&self) -> Option<Debugger> {
-        self.compiler()
-            .ok()
-            .and_then(|compiler| compiler.get_debugger())
-    }
-
-    #[cfg(all(not(target_arch = "wasm32"), unix, feature = "compiler"))]
-    pub(crate) fn register_debugger(
-        &self,
-        path: &Path,
-        base: *mut c_void,
-        debugger: Debugger,
-    ) -> Result<(), CompileError> {
-        use std::io::Write as _;
-
-        let path = path
-            .canonicalize()
-            .unwrap_or_else(|_| path.to_path_buf())
-            .to_string_lossy()
-            .to_string();
-        let (command, source_command) = match debugger {
-            Debugger::Gdb => (
-                format!("add-symbol-file \"{path}\" -o 0x{:x}", base as usize),
-                "source",
-            ),
-            Debugger::Lldb => (
-                format!(
-                    "target modules add \"{path}\"\ntarget modules load --file \"{path}\" --slide 0x{:x}",
-                    base as usize
-                ),
-                "command source",
-            ),
-        };
-        let filename = format!(
-            "/tmp/wasmer-{}.{}",
-            debugger.to_string().to_lowercase(),
-            std::process::id()
-        );
-        let mut file = std::fs::OpenOptions::new()
-            .append(true)
-            .create(true)
-            .open(&filename)
-            .map_err(|error| CompileError::Resource(format!("Cannot open {filename}: {error}")))?;
-        writeln!(file, "{command}")
-            .map_err(|error| CompileError::Resource(format!("Cannot write {filename}: {error}")))?;
-
-        eprintln!("**************************");
-        eprintln!("For debugging under {debugger}, use: {source_command} {filename}");
-        eprintln!("**************************");
-        Ok(())
-    }
-
     /// Shared signature registry.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn signatures(&self) -> &SignatureRegistry {
@@ -694,7 +570,7 @@ mod tests {
             entity::PrimaryMap, target::Target,
         };
 
-        use crate::types::{function::Compilation, module::CompileModuleInfo};
+        use crate::types::module::{CompileModuleInfo, CompiledModule};
         use crate::{
             Compiler, CompilerConfig, Engine, FunctionBodyData, ModuleMiddleware,
             ModuleTranslationState,
@@ -745,11 +621,11 @@ mod tests {
             fn compile_module(
                 &self,
                 _: &Target,
-                _: &mut CompileModuleInfo,
+                _: CompileModuleInfo,
                 _: &ModuleTranslationState,
                 _: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
                 _: Option<&CompilationProgressCallback>,
-            ) -> Result<Compilation, CompileError> {
+            ) -> Result<CompiledModule, CompileError> {
                 unreachable!("the test only validates")
             }
 

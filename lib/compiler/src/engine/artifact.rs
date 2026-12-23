@@ -1,44 +1,43 @@
-//! Define `Artifact`, based on `ArtifactBuild`
-//! to allow compiling and instantiating to be done as separate steps.
+//! Define `Artifact`, a compiled native image with its metadata, and
+//! `AllocatedArtifact`, an artifact whose code is mapped into memory to be
+//! instantiated.
 
 use std::{
     fs::File,
-    io::BufReader,
     mem::size_of,
-    path::{Path, PathBuf},
+    path::Path,
     sync::{
         Arc,
         atomic::{AtomicUsize, Ordering::SeqCst},
     },
 };
 
-#[cfg(feature = "compiler")]
-use crate::ModuleEnvironment;
 use crate::{
-    ArtifactBuild, ArtifactCreate, Engine, EngineInner, Features, FunctionExtent,
-    InstantiationError, LinkError, Tunables, WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME,
-    WASMER_TRAPS_SECTION_NAME,
+    ArtifactCreate, Engine, Features, FunctionExtent, InstantiationError, LinkError, OwnedFile,
+    Tunables, WASMER_TRAP_FUNCTION_OFFSETS_SECTION_NAME, WASMER_TRAPS_SECTION_NAME,
     engine::{resolver::resolve_tags, trap::register_frame_info_source},
     get_object_for_target, resolve_imports,
     types::module::CompileModuleInfo,
 };
-use itertools::Itertools;
-#[cfg(unix)]
-use std::os::fd::AsRawFd;
 #[cfg(feature = "compiler")]
-use wasmer_types::CompilationProgressCallback;
+use crate::{
+    ModuleEnvironment, ModuleMiddlewareChain, engine::EngineCompiler,
+    translator::analyze_readonly_funcref_table, types::module::CompiledModule,
+};
+use itertools::Itertools;
+#[cfg(feature = "compiler")]
+use wasmer_types::{CompilationProgressCallback, ModuleHash, target::Target};
 
 use enumset::EnumSet;
-use object::{Object as _, ObjectSection as _, ReadCache, ReadRef};
-use shared_buffer::OwnedBuffer;
+use object::{Object as _, ObjectSection as _, ReadRef};
 
 use crate::engine::mapped_binary::{DebugInfoSource, MemoryMappedBinary};
 
 use wasmer_types::{
-    CompileError, DeserializeError, FunctionIndex, LocalFunctionIndex, MemoryIndex, ModuleInfo,
-    SerializeError, SignatureIndex, TableIndex, TrapCode, TrapInformation,
+    CompileError, DataInitializers, DeserializeError, FunctionIndex, LocalFunctionIndex,
+    MemoryIndex, ModuleInfo, SerializeError, SignatureIndex, TableIndex, TrapCode, TrapInformation,
     entity::{BoxedSlice, EntityRef, PrimaryMap},
-    target::{CpuFeature, Target},
+    target::CpuFeature,
 };
 
 use wasmer_types::VMOffsets;
@@ -46,52 +45,6 @@ use wasmer_vm::{
     FunctionBodyPtr, InstanceAllocator, MemoryStyle, StoreObjects, TableStyle, TrapHandlerFn,
     VMConfig, VMExtern, VMInstance, VMSignatureHash, VMTrampoline,
 };
-
-#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
-pub struct AllocatedArtifact {
-    /// The mapped native image, with its unwind and frame-info registrations.
-    /// Every pointer below points into it. Stores that instantiate the
-    /// artifact hold a clone (see `StoreObjects::keep_alive`).
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    code: Arc<MemoryMappedBinary>,
-    finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
-
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
-    finished_dynamic_function_trampolines: BoxedSlice<FunctionIndex, FunctionBodyPtr>,
-    signatures: BoxedSlice<SignatureIndex, VMSignatureHash>,
-    finished_function_lengths: BoxedSlice<LocalFunctionIndex, usize>,
-
-    /// Precomputed `VMOffsets` for this artifact's module, cloned by
-    /// `Artifact::instantiate` instead of recomputing on every call.
-    ///
-    /// Safe to cache because `VMOffsets::try_new(pointer_size, module_info)`
-    /// is deterministic, `module_info` is immutable after compile, and the
-    /// host's pointer size is a runtime constant.
-    ///
-    /// Built once during native ELF allocation; `VMOffsets::try_new` was ~9% of
-    /// `Instance::new` time on profile traces of a per-request wasm
-    /// host calling `Module::instantiate` in a tight loop.
-    #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    vm_offsets: VMOffsets,
-}
-
-impl AllocatedArtifact {
-    fn function_extents(&self) -> PrimaryMap<LocalFunctionIndex, FunctionExtent> {
-        assert_eq!(
-            self.finished_functions.len(),
-            self.finished_function_lengths.len(),
-            "finished_functions and finished_function_lengths must have equal length"
-        );
-        self.finished_functions
-            .iter()
-            .map(|(index, &ptr)| {
-                let length = self.finished_function_lengths[index];
-                FunctionExtent { ptr, length }
-            })
-            .collect()
-    }
-}
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
@@ -123,20 +76,26 @@ impl Default for ArtifactId {
     }
 }
 
-/// A compiled wasm module, ready to be instantiated.
+/// A compiled wasm module: its native image and the compilation metadata
+/// loaded from it.
+///
+/// The image may target any platform. To run it on the host, move it into an
+/// [`AllocatedArtifact`].
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 pub struct Artifact {
     id: ArtifactId,
-    artifact: ArtifactBuild,
+    /// The native image, kept for the life of the artifact. For deserialized
+    /// artifacts, the payloads of `compile_info` point into it; freshly
+    /// compiled artifacts own their data initializers.
     #[cfg_attr(feature = "artifact-size", loupe(skip))]
-    module_file: Option<PathBuf>,
-    // The artifact will only be allocated in memory in case we can execute it
-    // (that means, if the target != host then this will be None).
-    allocated: Option<AllocatedArtifact>,
+    file: Arc<OwnedFile>,
+    compile_info: CompileModuleInfo,
+    /// The size of the serialized `compile_info` embedded in the image.
+    compile_info_serialized_size: usize,
 }
 
 impl Artifact {
-    /// Compile a data buffer into a `ArtifactBuild`, which may then be instantiated.
+    /// Compile a data buffer into an `Artifact`.
     #[cfg(feature = "compiler")]
     pub fn new(
         engine: &Engine,
@@ -158,9 +117,13 @@ impl Artifact {
             .map(|table_type| tunables.table_style(table_type))
             .collect();
 
-        // The engine is only locked to publish the result, so that it can be
-        // used, for example to instantiate other modules, during the compile.
-        let artifact = ArtifactBuild::compile(
+        // The engine is not locked during the compile, so that it can be
+        // used, for example to instantiate other modules, in the meantime.
+        let CompiledModule {
+            image,
+            compile_info,
+            compile_info_serialized_size,
+        } = Self::compile(
             &engine.compiler(),
             data,
             engine.target(),
@@ -169,49 +132,15 @@ impl Artifact {
             progress_callback.as_ref(),
         )?;
 
-        let mut inner_engine = engine.inner_mut();
-        Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), None)
-            .map_err(|e| match e {
-                DeserializeError::Compiler(c) => c,
-                DeserializeError::Generic(c) => CompileError::Resource(c),
-                other => CompileError::Codegen(other.to_string()),
-            })
+        Ok(Self {
+            id: Default::default(),
+            file: Arc::new(OwnedFile::from(image)),
+            compile_info,
+            compile_info_serialized_size,
+        })
     }
 
-    /// This indicates if the Artifact is allocated and can be run by the current
-    /// host. In case it can't be run (for example, if the artifact is cross compiled to
-    /// other architecture), it will return false.
-    pub fn allocated(&self) -> bool {
-        self.allocated.is_some()
-    }
-
-    /// The size in bytes of this artifact's native image: the length of what
-    /// [`ArtifactCreate::serialize`] returns, without making that copy.
-    ///
-    /// For an artifact that was loaded from a file, this is the length of the
-    /// file.
-    pub fn size(&self) -> Result<usize, SerializeError> {
-        if let Some(module_file) = &self.module_file {
-            let length = std::fs::metadata(module_file)
-                .map_err(|e| {
-                    SerializeError::Generic(format!("Failed to read Artifact file size: {e}"))
-                })?
-                .len();
-            return usize::try_from(length).map_err(|e| SerializeError::Generic(e.to_string()));
-        }
-        self.artifact.size()
-    }
-
-    /// A unique identifier for this object.
-    ///
-    /// This exists to allow us to compare two Artifacts for equality. Otherwise,
-    /// comparing two trait objects unsafely relies on implementation details
-    /// of trait representation.
-    pub fn id(&self) -> &ArtifactId {
-        &self.id
-    }
-
-    /// Compile a data buffer into a `ArtifactBuild`, which may then be instantiated.
+    /// Compile a data buffer into an `Artifact`.
     #[cfg(not(feature = "compiler"))]
     pub fn new(_engine: &Engine, _data: &[u8]) -> Result<Self, CompileError> {
         Err(CompileError::Codegen(
@@ -219,37 +148,95 @@ impl Artifact {
         ))
     }
 
-    /// Load a native artifact directly from a file-backed memory map.
+    /// Compile `data` into a native image and its compilation metadata.
+    #[cfg(feature = "compiler")]
+    fn compile(
+        engine_compiler: &EngineCompiler,
+        data: &[u8],
+        target: &Target,
+        memory_styles: PrimaryMap<MemoryIndex, MemoryStyle>,
+        #[cfg_attr(not(feature = "translator"), allow(unused_mut))] mut table_styles: PrimaryMap<
+            TableIndex,
+            TableStyle,
+        >,
+        progress_callback: Option<&CompilationProgressCallback>,
+    ) -> Result<CompiledModule, CompileError> {
+        let environ = ModuleEnvironment::new();
+        let features = engine_compiler.features().clone();
+        let translation = environ.translate(data).map_err(CompileError::Wasm)?;
+        let compiler = engine_compiler.compiler()?;
+        let _middlewares_guard = engine_compiler.lock_middlewares();
+
+        // We try to apply the middleware first
+        let mut module = translation.module;
+        let middlewares = compiler.get_middlewares();
+        middlewares
+            .apply_on_module_info(&mut module)
+            .map_err(|err| CompileError::MiddlewareError(err.to_string()))?;
+        #[cfg(feature = "translator")]
+        if compiler.enable_readonly_funcref_table()
+            && let Some(table_index) =
+                analyze_readonly_funcref_table(&module, &translation.function_body_inputs)?
+        {
+            table_styles[table_index] = TableStyle::ReadonlyCallerChecksSignature;
+        }
+
+        module.m0_pass_param_enabled = compiler.m0_pass_param_enabled(&memory_styles);
+        module.uses_tail_call_conv = compiler.uses_tail_call_conv();
+        module.compiler = Some(compiler.kind());
+        module.hash = Some(ModuleHash::new(data));
+        let cpu_features = compiler.get_cpu_features_used(target.cpu_features());
+        // Only materialize the payload when building an artifact. Translation
+        // for memory/table style selection can keep borrowing the Wasm input.
+        let (segments, payloads): (Vec<_>, Vec<_>) =
+            translation.data_initializers.into_iter().unzip();
+        let data_initializers =
+            DataInitializers::new(segments.into_boxed_slice(), payloads.concat().into())
+                .map_err(|e| CompileError::Codegen(e.to_string()))?;
+        let compile_info = CompileModuleInfo {
+            module: Arc::new(module),
+            features,
+            memory_styles,
+            table_styles,
+            function_max_stack_usage: PrimaryMap::new(),
+            data_initializers,
+            cpu_features: cpu_features.as_u64(),
+            host_interrupts: compiler.host_interrupts_enabled(),
+        };
+        compiler.compile_module(
+            target,
+            compile_info,
+            // SAFETY: Calling `unwrap` is correct since
+            // `environ.translate()` above will write some data into
+            // `module_translation_state`.
+            translation.module_translation_state.as_ref().unwrap(),
+            translation.function_body_inputs,
+            progress_callback,
+        )
+    }
+
+    /// Load a native artifact from a file, mapping it into memory.
     ///
-    /// Like [`Self::deserialize`], this entrypoint only accepts ELF or Mach-O artifacts.
+    /// Like [`Self::deserialize`], this entrypoint only accepts ELF or Mach-O
+    /// artifacts for the host.
     ///
     /// # Safety
-    /// This function loads executable code into memory. The file must be trusted
-    /// and must stay unchanged while the artifact, any store that instantiated
-    /// it, or any clones of its file-backed metadata remain alive.
-    pub unsafe fn deserialize_file(
-        engine: &Engine,
-        path: impl AsRef<Path>,
-    ) -> Result<Self, DeserializeError> {
-        let path = path.as_ref().to_path_buf();
-        let compile_info = {
-            let file = File::open(&path)?;
-            // SAFETY: the caller guarantees the file is not modified while in use.
-            let mmap = unsafe { memmap2::Mmap::map(&file)? };
-            let bytes = bytes::Bytes::from_owner(mmap);
-            let metadata = Self::compile_info_section(&bytes)?;
-            CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?
-        };
+    /// The file must stay unchanged while the artifact, any store that
+    /// instantiated it, or any clones of its file-backed metadata remain alive.
+    pub unsafe fn deserialize_file(path: impl AsRef<Path>) -> Result<Self, DeserializeError> {
+        // SAFETY: the caller guarantees the file is not modified while in use.
+        let file = unsafe { OwnedFile::from_file(File::open(path)?)? };
+        let artifact = Self::deserialize(file)?;
 
         // A Wasm start function can run memory.init during Instance::new. Fault
-        // in the source pages once, before taking the engine lock, without
-        // copying the segments or touching passive data in modules without start.
+        // in the source pages once, up front, without copying the segments or
+        // touching passive data in modules without start.
         #[cfg(any(target_os = "macos", target_os = "linux"))]
-        if compile_info.module.start_function.is_some()
-            && !compile_info.module.passive_data.is_empty()
+        if artifact.compile_info.module.start_function.is_some()
+            && !artifact.compile_info.module.passive_data.is_empty()
         {
             let page_size = region::page::size();
-            for data in compile_info.module.passive_data.values() {
+            for data in artifact.compile_info.module.passive_data.values() {
                 for byte in page_samples(data, page_size) {
                     // SAFETY: each byte is in the validated, live mapping. Volatile
                     // keeps the read even though we do not use its value.
@@ -257,27 +244,44 @@ impl Artifact {
                 }
             }
         }
-
-        let artifact = ArtifactBuild {
-            compilation: Vec::new(),
-            compile_info,
-        };
-        let mut inner_engine = engine.inner_mut();
-        Self::from_parts_with_module_file(&mut inner_engine, artifact, engine.target(), Some(path))
+        Ok(artifact)
     }
 
-    fn compile_info_section(bytes: &[u8]) -> Result<&[u8], DeserializeError> {
-        if !ArtifactBuild::is_deserializable(bytes) {
-            return Err(DeserializeError::Incompatible(
-                "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
-            ));
+    /// Load a native ELF or Mach-O artifact for the host.
+    ///
+    /// The metadata is validated; the code is only loaded, and trusted, by
+    /// [`AllocatedArtifact::new`].
+    pub fn deserialize(file: OwnedFile) -> Result<Self, DeserializeError> {
+        {
+            let bytes = file.as_slice();
+            if !Self::is_deserializable(bytes) {
+                return Err(DeserializeError::Incompatible(
+                    "The provided bytes are not a native Wasmer ELF or Mach-O artifact".to_string(),
+                ));
+            }
+            let image = object::File::parse(bytes).map_err(|e| {
+                DeserializeError::CorruptedBinary(format!("cannot parse image: {e}"))
+            })?;
+            // `from_file` checks the artifact version.
+            Self::check_host_image(&image)?;
         }
+        Self::from_file(file)
+    }
 
-        let image = object::File::parse(bytes)
+    /// Load the compilation metadata of a native image, which is kept for
+    /// the life of the artifact.
+    ///
+    /// The image may target any platform: unlike [`Self::deserialize`], this
+    /// does not check that it can run on the host. It must still be built for
+    /// the ABI version of this runtime, so that its metadata is read with the
+    /// right layout.
+    pub fn from_file(file: OwnedFile) -> Result<Self, DeserializeError> {
+        let file = Arc::new(file);
+        let bytes = file.bytes();
+        let image = object::File::parse(&bytes[..])
             .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        Self::check_native_image(&image)?;
-
-        let module_info = image
+        Self::check_artifact_version(&image)?;
+        let metadata = image
             .section_by_name_bytes(crate::WASMER_MODULE_INFO_SECTION_NAME)
             .ok_or_else(|| {
                 DeserializeError::CorruptedBinary("missing ModuleInfo section".to_string())
@@ -288,10 +292,27 @@ impl Artifact {
                     "cannot load ModuleInfo section data: {e}"
                 ))
             })?;
-        Ok(module_info)
+        let compile_info_serialized_size = metadata.len();
+        let compile_info = CompileModuleInfo::deserialize_mapped(bytes.slice_ref(metadata))?;
+        Ok(Self {
+            id: Default::default(),
+            file,
+            compile_info,
+            compile_info_serialized_size,
+        })
     }
 
+    /// Check that the image can run on the host and was built for the ABI
+    /// of this runtime.
     fn check_native_image<'a, R: ReadRef<'a>>(
+        image: &object::File<'a, R>,
+    ) -> Result<(), DeserializeError> {
+        Self::check_host_image(image)?;
+        Self::check_artifact_version(image)
+    }
+
+    /// Check that the format and architecture of the image match the host.
+    fn check_host_image<'a, R: ReadRef<'a>>(
         image: &object::File<'a, R>,
     ) -> Result<(), DeserializeError> {
         let host = get_object_for_target(&target_lexicon::Triple::host())
@@ -310,7 +331,7 @@ impl Artifact {
                 host.architecture()
             )));
         }
-        Self::check_artifact_version(image)
+        Ok(())
     }
 
     /// Check that the artifact was built for the ABI of this runtime: an
@@ -338,177 +359,161 @@ impl Artifact {
         }
     }
 
-    /// Deserialize a native ELF or Mach-O artifact.
+    /// Check if the provided bytes look like a serialized `Artifact`.
+    pub fn is_deserializable(bytes: &[u8]) -> bool {
+        bytes.starts_with(&object::elf::ELFMAG)
+            || bytes.starts_with(&object::macho::MH_MAGIC_64.to_le_bytes())
+    }
+
+    /// A unique identifier for this object.
+    ///
+    /// This exists to allow us to compare two Artifacts for equality. Otherwise,
+    /// comparing two trait objects unsafely relies on implementation details
+    /// of trait representation.
+    pub fn id(&self) -> &ArtifactId {
+        &self.id
+    }
+
+    /// The native image.
+    pub fn image(&self) -> &OwnedFile {
+        &self.file
+    }
+
+    /// The size in bytes of the native image: the length of what
+    /// [`ArtifactCreate::serialize`] returns, without making that copy.
+    pub fn size(&self) -> usize {
+        self.file.as_slice().len()
+    }
+
+    /// The maximum stack allocation directly connected to the function itself
+    /// if tracked (does not include any potential function calls).
+    /// Available only for the Singlepass compiler
+    pub fn get_function_max_stack_usage(&self) -> &PrimaryMap<LocalFunctionIndex, Option<usize>> {
+        &self.compile_info.function_max_stack_usage
+    }
+
+    /// The size of the serialized compilation metadata embedded in the image.
+    pub fn compile_info_serialized_size(&self) -> usize {
+        self.compile_info_serialized_size
+    }
+}
+
+impl PartialEq for Artifact {
+    fn eq(&self, other: &Self) -> bool {
+        self.id == other.id
+    }
+}
+impl Eq for Artifact {}
+
+impl std::fmt::Debug for Artifact {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Artifact")
+            .field("artifact_id", &self.id)
+            .field("module_info", &self.module_info())
+            .finish()
+    }
+}
+
+impl<'a> ArtifactCreate<'a> for Artifact {
+    fn create_module_info(&self) -> Arc<ModuleInfo> {
+        self.compile_info.module.clone()
+    }
+
+    fn module_info(&self) -> &ModuleInfo {
+        &self.compile_info.module
+    }
+
+    fn features(&self) -> &Features {
+        &self.compile_info.features
+    }
+
+    fn cpu_features(&self) -> EnumSet<CpuFeature> {
+        EnumSet::from_u64(self.compile_info.cpu_features)
+    }
+
+    fn data_initializers(&self) -> &DataInitializers {
+        &self.compile_info.data_initializers
+    }
+
+    fn memory_styles(&self) -> &PrimaryMap<MemoryIndex, MemoryStyle> {
+        &self.compile_info.memory_styles
+    }
+
+    fn table_styles(&self) -> &PrimaryMap<TableIndex, TableStyle> {
+        &self.compile_info.table_styles
+    }
+
+    fn serialize(&self) -> Result<Vec<u8>, SerializeError> {
+        Ok(self.file.as_slice().to_vec())
+    }
+}
+
+/// An [`Artifact`] whose code is mapped into memory, ready to be instantiated.
+#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
+pub struct AllocatedArtifact {
+    artifact: Artifact,
+    /// The mapped native image, with its unwind and frame-info registrations.
+    /// Every pointer below points into it. Stores that instantiate the
+    /// artifact hold a clone (see `StoreObjects::keep_alive`).
+    #[cfg_attr(feature = "artifact-size", loupe(skip))]
+    code: Arc<MemoryMappedBinary>,
+    finished_functions: BoxedSlice<LocalFunctionIndex, FunctionBodyPtr>,
+
+    #[cfg_attr(feature = "artifact-size", loupe(skip))]
+    finished_function_call_trampolines: BoxedSlice<SignatureIndex, VMTrampoline>,
+    finished_dynamic_function_trampolines: BoxedSlice<FunctionIndex, FunctionBodyPtr>,
+    signatures: BoxedSlice<SignatureIndex, VMSignatureHash>,
+    finished_function_lengths: BoxedSlice<LocalFunctionIndex, usize>,
+
+    /// Precomputed `VMOffsets` for this artifact's module, cloned by
+    /// `AllocatedArtifact::instantiate` instead of recomputing on every call.
+    ///
+    /// Safe to cache because `VMOffsets::try_new(pointer_size, module_info)`
+    /// is deterministic, `module_info` is immutable after compile, and the
+    /// host's pointer size is a runtime constant.
+    ///
+    /// Built once during native ELF allocation; `VMOffsets::try_new` was ~9% of
+    /// `Instance::new` time on profile traces of a per-request wasm
+    /// host calling `Module::instantiate` in a tight loop.
+    #[cfg_attr(feature = "artifact-size", loupe(skip))]
+    vm_offsets: VMOffsets,
+}
+
+impl AllocatedArtifact {
+    /// Map the code of `artifact` into memory and register it with `engine`:
+    /// its unwind info, frame info and signatures.
     ///
     /// # Safety
-    /// This function loads executable code into memory.
-    /// You must trust the loaded bytes to be valid for the chosen engine and
-    /// for the host CPU architecture.
-    /// The artifact layout is validated before loading.
-    pub unsafe fn deserialize(
-        engine: &Engine,
-        bytes: OwnedBuffer,
-    ) -> Result<Self, DeserializeError> {
-        let bytes = bytes.as_ref();
-        let compile_info = CompileModuleInfo::deserialize(Self::compile_info_section(bytes)?)?;
-        let artifact = ArtifactBuild {
-            compilation: bytes.to_vec(),
-            compile_info,
-        };
-        let mut inner_engine = engine.inner_mut();
-        Self::from_parts(&mut inner_engine, artifact, engine.target())
-    }
-
-    /// Deserialize a serialized artifact.
-    ///
-    /// NOTE: You should prefer [`Self::deserialize`].
-    ///
-    /// # Safety
-    /// See [`Self::deserialize`].
-    /// This is equivalent to [`Self::deserialize`] for native artifacts.
-    pub unsafe fn deserialize_unchecked(
-        engine: &Engine,
-        bytes: OwnedBuffer,
-    ) -> Result<Self, DeserializeError> {
-        unsafe { Self::deserialize(engine, bytes) }
-    }
-
-    /// Construct a `ArtifactBuild` from component parts.
-    pub fn from_parts(
-        engine_inner: &mut EngineInner,
-        artifact: ArtifactBuild,
-        target: &Target,
-    ) -> Result<Self, DeserializeError> {
-        Self::from_parts_with_module_file(engine_inner, artifact, target, None)
-    }
-
-    fn from_parts_with_module_file(
-        engine_inner: &mut EngineInner,
-        artifact: ArtifactBuild,
-        target: &Target,
-        module_file: Option<PathBuf>,
-    ) -> Result<Self, DeserializeError> {
+    /// This function loads executable code into memory. You must trust the
+    /// image of the artifact to be valid for the engine and for the host CPU.
+    pub unsafe fn new(engine: &Engine, artifact: Artifact) -> Result<Self, DeserializeError> {
+        let target = engine.target();
         if !target.is_native() {
-            return Ok(Self {
-                id: Default::default(),
-                artifact,
-                module_file,
-                allocated: None,
-            });
-        } else {
-            // check if cpu features are compatible before anything else
-            let cpu_features = artifact.cpu_features();
-            if !target.cpu_features().is_superset(cpu_features) {
-                return Err(DeserializeError::Incompatible(format!(
-                    "Some CPU Features needed for the artifact are missing: {:?}",
-                    cpu_features.difference(*target.cpu_features())
-                )));
-            }
-        }
-        let module_info = artifact.create_module_info();
-
-        let elf_file_data = artifact.compilation.as_slice();
-        let allocated = if let Some(module_file) = module_file.as_ref() {
-            Self::allocate_elf_artifact_from_path(engine_inner, module_info, module_file)?
-        } else {
-            Self::allocate_elf_artifact(engine_inner, module_info, elf_file_data)?
-        };
-
-        Ok(Self {
-            id: Default::default(),
-            artifact,
-            module_file,
-            allocated: Some(allocated),
-        })
-    }
-
-    /// Build an [`AllocatedArtifact`] from a compiled native ELF image.
-    ///
-    /// Note that, unlike [`Self::allocate_elf_artifact_from_path`], no debugger
-    /// command file is registered here: the image only exists in memory, so
-    /// there is no path a debugger could load symbols from.
-    fn allocate_elf_artifact(
-        engine_inner: &mut EngineInner,
-        module_info: Arc<ModuleInfo>,
-        elf_file_data: &[u8],
-    ) -> Result<AllocatedArtifact, DeserializeError> {
-        let image = object::File::parse(elf_file_data)
-            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        let code = MemoryMappedBinary::try_from_bytes(&image, elf_file_data)
-            .map_err(CompileError::Resource)?;
-        Self::allocate_elf_artifact_from_image(
-            engine_inner,
-            module_info,
-            &image,
-            code,
-            DebugInfoSource::Bytes(Arc::from(elf_file_data)),
-        )
-    }
-
-    #[cfg(unix)]
-    fn allocate_elf_artifact_from_path(
-        engine_inner: &mut EngineInner,
-        module_info: Arc<ModuleInfo>,
-        path: &Path,
-    ) -> Result<AllocatedArtifact, DeserializeError> {
-        use std::sync::Mutex;
-
-        let file = File::open(path)?;
-        let fd = file.as_raw_fd();
-        let debug_file = file.try_clone()?;
-
-        // Mach-O needs the full loadable segments for MAP_JIT. Borrow their
-        // bytes from the file mapping instead of buffering them in ReadCache.
-        #[cfg(target_os = "macos")]
-        // SAFETY: deserialize_file requires the artifact to remain unchanged.
-        let mapping = unsafe { memmap2::Mmap::map(&file)? };
-        #[cfg(target_os = "macos")]
-        let source = &mapping[..];
-        #[cfg(not(target_os = "macos"))]
-        let source = &ReadCache::new(BufReader::new(file));
-
-        let image = object::File::parse(source)
-            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
-        if !matches!(
-            image.format(),
-            object::BinaryFormat::Elf | object::BinaryFormat::MachO
-        ) {
             return Err(DeserializeError::Incompatible(
-                "file-backed Artifact is not ELF or Mach-O".to_string(),
+                "The engine does not target the host, so it cannot load code".to_string(),
             ));
         }
-        let code = MemoryMappedBinary::try_from_file(&image, fd).map_err(CompileError::Resource)?;
-        #[cfg(feature = "compiler")]
-        if let Some(debugger) = engine_inner.debugger() {
-            engine_inner.register_debugger(path, code.base(), debugger)?;
+        // check if cpu features are compatible before anything else
+        let cpu_features = artifact.cpu_features();
+        if !target.cpu_features().is_superset(cpu_features) {
+            return Err(DeserializeError::Incompatible(format!(
+                "Some CPU Features needed for the artifact are missing: {:?}",
+                cpu_features.difference(*target.cpu_features())
+            )));
         }
-        Self::allocate_elf_artifact_from_image(
-            engine_inner,
-            module_info,
-            &image,
-            code,
-            DebugInfoSource::File(Arc::new(Mutex::new(debug_file))),
-        )
-    }
 
-    #[cfg(not(unix))]
-    fn allocate_elf_artifact_from_path(
-        _engine_inner: &mut EngineInner,
-        _module_info: Arc<ModuleInfo>,
-        _path: &Path,
-    ) -> Result<AllocatedArtifact, DeserializeError> {
-        Err(DeserializeError::Incompatible(
-            "file-backed ELF artifacts are only supported on Unix".to_string(),
-        ))
-    }
+        let module_info = artifact.create_module_info();
+        // The frame info reads the traps and the DWARF from the image while a
+        // store keeps the code alive, possibly after this artifact is gone.
+        let debug_info: DebugInfoSource = artifact.file.clone();
+        let image = object::File::parse(debug_info.as_slice())
+            .map_err(|e| DeserializeError::CorruptedBinary(format!("cannot parse image: {e}")))?;
+        // An artifact from `Artifact::from_file` may target another platform.
+        Artifact::check_native_image(&image)?;
+        let mut code = MemoryMappedBinary::try_from_owned_file(&image, &artifact.file)
+            .map_err(CompileError::Resource)?;
+        let engine_inner = engine.inner();
 
-    fn allocate_elf_artifact_from_image<'a, R: object::ReadRef<'a>>(
-        engine_inner: &mut EngineInner,
-        module_info: Arc<ModuleInfo>,
-        image: &object::File<'a, R>,
-        mut code: MemoryMappedBinary,
-        debug_info: DebugInfoSource,
-    ) -> Result<AllocatedArtifact, DeserializeError> {
         const FN_OFFSET_SIZE: usize = std::mem::size_of::<usize>();
         let base = code.base();
         let map_size = code.size();
@@ -649,7 +654,8 @@ impl Artifact {
             code.register_frame_info(registration);
         }
 
-        Ok(AllocatedArtifact {
+        Ok(Self {
+            artifact,
             code: Arc::new(code),
             finished_functions: finished_functions.into_boxed_slice(),
             finished_function_call_trampolines,
@@ -660,87 +666,23 @@ impl Artifact {
         })
     }
 
-    /// Check if the provided bytes look like a serialized `ArtifactBuild`.
-    pub fn is_deserializable(bytes: &[u8]) -> bool {
-        ArtifactBuild::is_deserializable(bytes)
-    }
-}
-
-impl PartialEq for Artifact {
-    fn eq(&self, other: &Self) -> bool {
-        self.id == other.id
-    }
-}
-impl Eq for Artifact {}
-
-impl std::fmt::Debug for Artifact {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Artifact")
-            .field("artifact_id", &self.id)
-            .field("module_info", &self.module_info())
-            .finish()
-    }
-}
-
-impl<'a> ArtifactCreate<'a> for Artifact {
-    fn create_module_info(&self) -> Arc<ModuleInfo> {
-        self.artifact.create_module_info()
+    /// The artifact whose code this maps.
+    pub fn artifact(&self) -> &Artifact {
+        &self.artifact
     }
 
-    fn module_info(&self) -> &ModuleInfo {
-        self.artifact.module_info()
-    }
-
-    fn features(&self) -> &Features {
-        self.artifact.features()
-    }
-
-    fn cpu_features(&self) -> EnumSet<CpuFeature> {
-        self.artifact.cpu_features()
-    }
-
-    fn data_initializers(&self) -> &wasmer_types::DataInitializers {
-        self.artifact.data_initializers()
-    }
-
-    fn memory_styles(&self) -> &PrimaryMap<MemoryIndex, MemoryStyle> {
-        self.artifact.memory_styles()
-    }
-
-    fn table_styles(&self) -> &PrimaryMap<TableIndex, TableStyle> {
-        self.artifact.table_styles()
-    }
-
-    fn serialize(&self) -> Result<Vec<u8>, SerializeError> {
-        if let Some(module_file) = &self.module_file {
-            return std::fs::read(module_file).map_err(|e| {
-                SerializeError::Generic(format!("Failed to serialize Artifact file: {e}"))
-            });
-        }
-        self.artifact.serialize()
-    }
-}
-
-impl Artifact {
-    /// Returns the functions allocated in memory or this `Artifact`
-    /// ready to be run.
+    /// Returns the functions allocated in memory of this artifact, ready to
+    /// be run.
     ///
     /// Like every pointer this artifact hands out, they point into its code,
     /// which is unmapped once the artifact and all the stores that
     /// instantiated it ([`Self::instantiate`]) are gone.
     pub fn finished_functions(&self) -> &BoxedSlice<LocalFunctionIndex, FunctionBodyPtr> {
-        &self
-            .allocated
-            .as_ref()
-            .expect("It must be allocated")
-            .finished_functions
+        &self.finished_functions
     }
 
     /// Returns the start address and byte length of each locally-defined
     /// function body in this artifact.
-    ///
-    /// Returns `None` for cross-compiled artifacts (where the artifact has not
-    /// been allocated into the host process).
     ///
     /// The addresses are only valid while the code is mapped: see
     /// [`Self::finished_functions`].
@@ -750,63 +692,49 @@ impl Artifact {
     /// The returned addresses are host-process pointers. They are not stable
     /// across runs and must not be forwarded to untrusted parties, as they
     /// reveal ASLR layout information.
-    pub fn finished_function_extents(&self) -> Option<Vec<(LocalFunctionIndex, FunctionExtent)>> {
-        let allocated = self.allocated.as_ref()?;
-        Some(allocated.function_extents().into_iter().collect())
+    pub fn finished_function_extents(&self) -> Vec<(LocalFunctionIndex, FunctionExtent)> {
+        assert_eq!(
+            self.finished_functions.len(),
+            self.finished_function_lengths.len(),
+            "finished_functions and finished_function_lengths must have equal length"
+        );
+        self.finished_functions
+            .iter()
+            .map(|(index, &ptr)| {
+                let length = self.finished_function_lengths[index];
+                (index, FunctionExtent { ptr, length })
+            })
+            .collect()
     }
 
     /// Return the maximum stack size used for each function (available only for the Singlepass compiler).
-    pub fn finished_functions_max_stack_usage(
-        &self,
-    ) -> Option<Vec<(LocalFunctionIndex, Option<usize>)>> {
-        let allocated = self.allocated.as_ref()?;
+    pub fn finished_functions_max_stack_usage(&self) -> Vec<(LocalFunctionIndex, Option<usize>)> {
         let stack_usage = self.artifact.get_function_max_stack_usage();
-        Some(
-            allocated
-                .finished_functions
-                .iter()
-                .map(|(index, _)| {
-                    let usage = stack_usage
-                        .and_then(|usage| usage.get(index))
-                        .copied()
-                        .flatten();
-                    (index, usage)
-                })
-                .collect(),
-        )
+        self.finished_functions
+            .keys()
+            .map(|index| (index, stack_usage.get(index).copied().flatten()))
+            .collect()
     }
 
     /// Returns the function call trampolines allocated in memory of this
-    /// `Artifact`, ready to be run, for as long as its code is mapped: see
+    /// artifact, ready to be run, for as long as its code is mapped: see
     /// [`Self::finished_functions`].
     pub fn finished_function_call_trampolines(&self) -> &BoxedSlice<SignatureIndex, VMTrampoline> {
-        &self
-            .allocated
-            .as_ref()
-            .expect("It must be allocated")
-            .finished_function_call_trampolines
+        &self.finished_function_call_trampolines
     }
 
-    /// Returns the dynamic function trampolines allocated in memory
-    /// of this `Artifact`, ready to be run, for as long as its code is
-    /// mapped: see [`Self::finished_functions`].
+    /// Returns the dynamic function trampolines allocated in memory of this
+    /// artifact, ready to be run, for as long as its code is mapped: see
+    /// [`Self::finished_functions`].
     pub fn finished_dynamic_function_trampolines(
         &self,
     ) -> &BoxedSlice<FunctionIndex, FunctionBodyPtr> {
-        &self
-            .allocated
-            .as_ref()
-            .expect("It must be allocated")
-            .finished_dynamic_function_trampolines
+        &self.finished_dynamic_function_trampolines
     }
 
-    /// Returns the associated VM signatures for this `Artifact`.
+    /// Returns the associated VM signatures for this artifact.
     pub fn signatures(&self) -> &BoxedSlice<SignatureIndex, VMSignatureHash> {
-        &self
-            .allocated
-            .as_ref()
-            .expect("It must be allocated")
-            .signatures
+        &self.signatures
     }
 
     /// Do preinstantiation logic that is executed before instantiating
@@ -815,7 +743,7 @@ impl Artifact {
         Ok(())
     }
 
-    /// Crate an `Instance` from this `Artifact`.
+    /// Create an `Instance` from this artifact.
     ///
     /// # Safety
     ///
@@ -831,10 +759,10 @@ impl Artifact {
             // Validate the CPU features this module was compiled with against the
             // host CPU features.
             let host_cpu_features = CpuFeature::for_host();
-            if !host_cpu_features.is_superset(self.cpu_features()) {
+            if !host_cpu_features.is_superset(self.artifact.cpu_features()) {
                 return Err(InstantiationError::CpuFeature(format!(
                     "{:?}",
-                    self.cpu_features().difference(host_cpu_features)
+                    self.artifact.cpu_features().difference(host_cpu_features)
                 )));
             }
 
@@ -856,11 +784,6 @@ impl Artifact {
                     )))
                 })?;
 
-            let allocated = self
-                .allocated
-                .as_ref()
-                .expect("Artifact::instantiate called on a non-host artifact");
-
             // The store keeps the code alive for everything of it that points
             // into it: the instance, and the functions and tables that receive
             // its functions and trampolines. `resolve_imports` already writes
@@ -869,9 +792,9 @@ impl Artifact {
             // before resolving anything. A failed instantiation keeps it for
             // the life of the store, like the memories, tables and globals it
             // may already have created there.
-            context.keep_alive(allocated.code.clone());
+            context.keep_alive(self.code.clone());
 
-            let module = self.create_module_info();
+            let module = self.artifact.create_module_info();
 
             let tags = resolve_tags(&module, imports, context).map_err(InstantiationError::Link)?;
 
@@ -880,15 +803,15 @@ impl Artifact {
                 imports,
                 context,
                 self.finished_dynamic_function_trampolines(),
-                self.memory_styles(),
-                self.table_styles(),
+                self.artifact.memory_styles(),
+                self.artifact.table_styles(),
             )
             .map_err(InstantiationError::Link)?;
 
             // Get pointers to where metadata about local memories should live in VM memory.
             // Get pointers to where metadata about local tables should live in VM memory.
 
-            let cached_offsets = allocated.vm_offsets.clone();
+            let cached_offsets = self.vm_offsets.clone();
 
             let (
                 allocator,
@@ -900,7 +823,7 @@ impl Artifact {
                 .create_memories(
                     context,
                     &module,
-                    self.memory_styles(),
+                    self.artifact.memory_styles(),
                     &memory_definition_locations,
                 )
                 .map_err(InstantiationError::Link)?
@@ -919,7 +842,7 @@ impl Artifact {
                 .create_tables(
                     context,
                     &module,
-                    self.table_styles(),
+                    self.artifact.table_styles(),
                     &table_definition_locations,
                 )
                 .map_err(InstantiationError::Link)?
@@ -961,7 +884,7 @@ impl Artifact {
     ) -> Result<(), InstantiationError> {
         unsafe {
             handle
-                .finish_instantiation(config, trap_handler, self.data_initializers())
+                .finish_instantiation(config, trap_handler, self.artifact.data_initializers())
                 .map_err(InstantiationError::Start)
         }
     }
@@ -993,18 +916,8 @@ impl TrapReader {
         local_index: LocalFunctionIndex,
         rel_pos: u32,
     ) -> Option<TrapInformation> {
-        match &self.source {
-            DebugInfoSource::Bytes(data) => {
-                let image = object::File::parse(&data[..]).ok()?;
-                self.lookup_in_image(&image, local_index, rel_pos)
-            }
-            DebugInfoSource::File(file) => {
-                let file = file.lock().unwrap();
-                let cache = ReadCache::new(BufReader::new(file.try_clone().ok()?));
-                let image = object::File::parse(&cache).ok()?;
-                self.lookup_in_image(&image, local_index, rel_pos)
-            }
-        }
+        let image = object::File::parse(self.source.as_slice()).ok()?;
+        self.lookup_in_image(&image, local_index, rel_pos)
     }
 
     fn lookup_in_image<'data, R: ReadRef<'data>>(

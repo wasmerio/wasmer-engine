@@ -18,7 +18,7 @@ use wasmer_compiler::progress::ProgressContext;
 use wasmer_compiler::{
     Compiler, FunctionBinaryReader, FunctionBodyData, MiddlewareBinaryReader, ModuleMiddleware,
     ModuleMiddlewareChain, ModuleTranslationState, WasmSourceMap,
-    types::{function::Compilation, module::CompileModuleInfo},
+    types::module::{CompileModuleInfo, CompiledModule},
 };
 use wasmer_types::entity::PrimaryMap;
 use wasmer_types::target::{Architecture, CallingConvention, CpuFeature, Target};
@@ -45,11 +45,11 @@ impl SinglepassCompiler {
         &self,
         pool: &rayon::ThreadPool,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        mut compile_info: CompileModuleInfo,
         module_translation: &ModuleTranslationState,
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         wasmer_compiler::validate_module_fixed_table_size(
             &compile_info.module,
             self.config.max_table_elements,
@@ -288,7 +288,7 @@ impl SinglepassCompiler {
         let compile_info_blob = compile_info.serialize().map_err(|e| {
             CompileError::Codegen(format!("cannot serialize CompileModuleInfo: {e}"))
         })?;
-        let compilation = elf::link_module(
+        let image = elf::link_module(
             pool,
             target,
             &compile_info_blob,
@@ -302,7 +302,11 @@ impl SinglepassCompiler {
                 .map(|callbacks| callbacks.debug_dir().clone()),
             module_hash,
         )?;
-        Ok(compilation)
+        Ok(CompiledModule {
+            image,
+            compile_info,
+            compile_info_serialized_size: compile_info_blob.len(),
+        })
     }
 }
 
@@ -353,11 +357,11 @@ impl Compiler for SinglepassCompiler {
     fn compile_module(
         &self,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        compile_info: CompileModuleInfo,
         module_translation: &ModuleTranslationState,
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         let num_threads = self.config.num_threads.get();
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(num_threads)
@@ -425,8 +429,8 @@ mod tests {
 
         // Compile for 32bit Linux
         let linux32 = Target::new(triple!("i686-unknown-linux-gnu"), CpuFeature::for_host());
-        let (mut info, translation, inputs) = dummy_compilation_ingredients();
-        let result = compiler.compile_module(&linux32, &mut info, &translation, inputs, None);
+        let (info, translation, inputs) = dummy_compilation_ingredients();
+        let result = compiler.compile_module(&linux32, info, &translation, inputs, None);
         match result {
             Err(CompileError::UnsupportedTarget(name)) => assert_eq!(name, "i686"),
             Err(error) => panic!("Unexpected error: {error:?}"),
@@ -435,8 +439,8 @@ mod tests {
 
         // Compile for win32
         let win32 = Target::new(triple!("i686-pc-windows-gnu"), CpuFeature::for_host());
-        let (mut info, translation, inputs) = dummy_compilation_ingredients();
-        let result = compiler.compile_module(&win32, &mut info, &translation, inputs, None);
+        let (info, translation, inputs) = dummy_compilation_ingredients();
+        let result = compiler.compile_module(&win32, info, &translation, inputs, None);
         match result {
             Err(CompileError::UnsupportedTarget(name)) => assert_eq!(name, "i686"), // Windows should be checked before architecture
             Err(error) => panic!("Unexpected error: {error:?}"),
@@ -455,8 +459,8 @@ mod tests {
 
         for (triple, features, reason) in cases {
             let target = Target::new(triple, features);
-            let (mut info, translation, inputs) = dummy_compilation_ingredients();
-            match compiler.compile_module(&target, &mut info, &translation, inputs, None) {
+            let (info, translation, inputs) = dummy_compilation_ingredients();
+            match compiler.compile_module(&target, info, &translation, inputs, None) {
                 Err(CompileError::UnsupportedTarget(message)) => assert!(
                     message.contains(reason),
                     "Expected UnsupportedTarget mentioning {reason:?}, got {message:?}"

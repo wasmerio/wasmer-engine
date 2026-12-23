@@ -10,7 +10,10 @@ use std::sync::{LazyLock, Mutex};
 use crate::elf::{CompileOutput, wasmer_metadata_segment};
 use crate::misc::{CompiledFunctionExt, CompiledKind};
 use crate::progress::ProgressContext;
-use crate::types::{function::Compilation, module::CompileModuleInfo};
+use crate::types::{
+    function::Compilation,
+    module::{CompileModuleInfo, CompiledModule},
+};
 use crate::{ELF_EH_FRAME_SECTION_NAME, MACHO_EH_FRAME_SECTION_NAME, get_object_for_target};
 use crate::{
     FunctionBodyData, ModuleTranslationState, WASMER_FUNCTION_OFFSETS_SECTION_NAME,
@@ -283,17 +286,17 @@ pub trait Compiler: Send + Sync + std::fmt::Debug {
     /// [`Compiler::host_interrupts_enabled`]. The compiler uses that value to
     /// decide whether to emit polls and must preserve it in the artifact.
     ///
-    /// Updates compilation metadata and returns the compiled native container
-    /// or a [`CompileError`].
+    /// Returns the compiled native container together with the updated
+    /// compilation metadata, or a [`CompileError`].
     fn compile_module(
         &self,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        compile_info: CompileModuleInfo,
         module_translation: &ModuleTranslationState,
         // The list of function bodies
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError>;
+    ) -> Result<CompiledModule, CompileError>;
 
     /// Get the middlewares for this compiler
     fn get_middlewares(&self) -> &[Arc<dyn ModuleMiddleware>];

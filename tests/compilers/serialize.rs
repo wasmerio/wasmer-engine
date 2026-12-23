@@ -39,7 +39,7 @@ fn test_artifact_size(config: crate::Config) -> Result<()> {
         return Ok(());
     };
     let serialized_bytes = module.serialize()?;
-    assert_eq!(artifact.size()?, serialized_bytes.len());
+    assert_eq!(artifact.size(), serialized_bytes.len());
 
     // An artifact that is loaded from a file has the size of that file.
     let dir = tempfile::tempdir()?;
@@ -50,7 +50,7 @@ fn test_artifact_size(config: crate::Config) -> Result<()> {
     let artifact = deserialized_module
         .sys_artifact()
         .expect("a sys module has an artifact");
-    assert_eq!(artifact.size()?, serialized_bytes.len());
+    assert_eq!(artifact.size(), serialized_bytes.len());
     Ok(())
 }
 
