@@ -87,7 +87,7 @@ pub struct V128(pub(crate) [u8; 16]);
 #[cfg(feature = "artifact-size")]
 impl loupe::MemoryUsage for V128 {
     fn size_of_val(&self, _tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
-        16 * 8
+        size_of_val(self)
     }
 }
 

@@ -304,8 +304,14 @@ pub struct ModuleInfo {
 impl loupe::MemoryUsage for ModuleInfo {
     fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
         use std::mem::{size_of, size_of_val};
-        let mut heap =
-            |field: &dyn loupe::MemoryUsage| field.size_of_val(tracker) - size_of_val(field);
+        // A field's heap part: its deep size less its inline size, which `size_of_val(self)`
+        // already counts. loupe sizes some values (a `String`, a `&str`) below their inline
+        // size, so this saturates rather than underflow.
+        let mut heap = |field: &dyn loupe::MemoryUsage| {
+            field
+                .size_of_val(tracker)
+                .saturating_sub(size_of_val(field))
+        };
         size_of_val(self)
             + heap(&self.hash)
             + heap(&self.name)
@@ -326,7 +332,7 @@ impl loupe::MemoryUsage for ModuleInfo {
             + self
                 .custom_sections_data
                 .values()
-                .map(Bytes::len)
+                .map(|data| size_of::<Bytes>() + data.len())
                 .sum::<usize>()
             + self
                 .passive_data
@@ -941,5 +947,23 @@ impl<I: Iterator<Item = ImportType> + Sized> Iterator for ImportsIterator<I> {
     type Item = ImportType;
     fn next(&mut self) -> Option<Self::Item> {
         self.iter.next()
+    }
+}
+
+#[cfg(all(test, feature = "artifact-size"))]
+mod memory_usage_tests {
+    use super::*;
+
+    /// Short function names, which loupe sizes below a `String`'s inline size, are counted
+    /// rather than underflowing the module's size.
+    #[test]
+    fn module_info_counts_short_function_names() {
+        let mut info = ModuleInfo::new();
+        let empty = loupe::size_of_val(&info);
+        for (index, name) in ["a", "main", "_start"].into_iter().enumerate() {
+            info.function_names[FunctionIndex::new(index)] = name.to_owned();
+        }
+        let size = loupe::size_of_val(&info);
+        assert!(size >= empty + "a".len() + "main".len() + "_start".len());
     }
 }

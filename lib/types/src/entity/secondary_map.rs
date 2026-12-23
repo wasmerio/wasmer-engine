@@ -45,11 +45,14 @@ where
     V: Clone + loupe::MemoryUsage,
 {
     fn size_of_val(&self, tracker: &mut dyn loupe::MemoryUsageTracker) -> usize {
+        // The elements live in the heap buffer, not in `self`, so each counts in full, as
+        // loupe counts a `Vec`'s. Subtracting their inline size undercounted the buffer, and
+        // underflowed for values loupe sizes below that, such as a `String` shorter than 8 bytes.
         std::mem::size_of_val(self)
             + self
                 .elems
                 .iter()
-                .map(|value| value.size_of_val(tracker) - std::mem::size_of_val(value))
+                .map(|value| value.size_of_val(tracker))
                 .sum::<usize>()
     }
 }
@@ -331,6 +334,22 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The elements count in full, as a `Vec`'s do, including values loupe sizes below their
+    /// inline size, such as short `String`s.
+    #[cfg(feature = "artifact-size")]
+    #[test]
+    fn memory_usage_counts_every_element() {
+        let mut map: SecondaryMap<E, String> = SecondaryMap::new();
+        map[E(0)] = "a".to_owned();
+        map[E(1)] = "main".to_owned();
+        // loupe sizes a `String` as its `&str`: two words and the bytes.
+        let string = |len: usize| 2 * std::mem::size_of::<usize>() + len;
+        assert_eq!(
+            loupe::size_of_val(&map),
+            std::mem::size_of_val(&map) + string(1) + string(4)
+        );
+    }
 
     // `EntityRef` impl for testing.
     #[derive(Clone, Copy, Debug, PartialEq, Eq)]
