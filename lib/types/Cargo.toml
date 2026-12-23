@@ -39,6 +39,10 @@ blake3.workspace = true
 workspace = true
 features = ["wasm_js"]
 
+# Used to detect RISC-V extensions through `getauxval(AT_HWCAP)`.
+[target.'cfg(all(target_arch = "riscv64", target_os = "linux"))'.dependencies]
+libc.workspace = true
+
 [dev-dependencies]
 criterion.workspace = true
 

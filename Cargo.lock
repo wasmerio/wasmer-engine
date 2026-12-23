@@ -4889,6 +4889,7 @@ dependencies = [
  "hex",
  "indexmap",
  "itertools 0.16.0",
+ "libc",
  "loupe",
  "more-asserts",
  "num_enum",

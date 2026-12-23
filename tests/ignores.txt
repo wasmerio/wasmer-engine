@@ -84,21 +84,6 @@ llvm+riscv64      spec::simd::simd_f32x4_rounding::llvm
 llvm+riscv64      spec::simd::simd_f64x2_rounding::llvm
 llvm+riscv64      wasmer::nan_canonicalization::llvm
 
-# riscv support on Cranelift is also very young
-cranelift+riscv64 spec::align::cranelift
-cranelift+riscv64 spec::memory_copy::cranelift
-cranelift+riscv64 spec::memory_trap::cranelift
-cranelift+riscv64 spec::r#if::cranelift
-
-# no SIMD on riscv, Cranelift will not handle them
-cranelift+riscv64 spec::simd
-cranelift+riscv64 relaxed
-cranelift+riscv64 wasmer::llvm_compile_time_hog
-
-# 6078
-cranelift+riscv64 wasmer::simd_generated_ext_ops
-cranelift+riscv64 wasmer::simd
-
 # https://github.com/bytecodealliance/wasmtime/pull/15706
 cranelift+riscv64 issues::issue_41_chained_throw_ref_on_exhausted_stack::cranelift
 cranelift+riscv64 issues::issue_37_recursive_try_table_throw

@@ -42,6 +42,9 @@ pub enum CpuFeature {
     // ARM features
     NEON,
     DOTPROD,
+    // RISC-V features
+    /// The V (vector) extension, which implies 128-bit minimum vector length.
+    V,
 }
 
 impl CpuFeature {
@@ -113,7 +116,31 @@ impl CpuFeature {
         features
     }
 
-    #[cfg(not(any(target_arch = "x86", target_arch = "x86_64", target_arch = "aarch64")))]
+    #[cfg(all(target_arch = "riscv64", target_os = "linux"))]
+    /// Retrieves the features for the current Host
+    pub fn for_host() -> EnumSet<Self> {
+        let mut features = EnumSet::new();
+
+        // The `is_riscv_feature_detected!` macro is stable, but its "v" feature is
+        // still unstable (`stdarch_riscv_feature_detection`). Switch to
+        // `is_riscv_feature_detected!("v")` once it is stabilized:
+        // https://github.com/rust-lang/rust/issues/111192
+        //
+        // Until then, read HWCAP, where each single-letter extension has its own bit.
+        let hwcap = unsafe { libc::getauxval(libc::AT_HWCAP) };
+        if hwcap & (1 << (b'v' - b'a')) != 0 {
+            features.insert(Self::V);
+        }
+
+        features
+    }
+
+    #[cfg(not(any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "aarch64",
+        all(target_arch = "riscv64", target_os = "linux")
+    )))]
     /// Retrieves the features for the current Host
     pub fn for_host() -> EnumSet<Self> {
         // We default to an empty hash set
@@ -155,6 +182,7 @@ impl FromStr for CpuFeature {
             "lzcnt" => Ok(Self::LZCNT),
             "neon" => Ok(Self::NEON),
             "dotprod" => Ok(Self::DOTPROD),
+            "v" => Ok(Self::V),
             _ => Err(ParseCpuFeatureError::Missing(s.to_string())),
         }
     }
@@ -183,6 +211,7 @@ impl std::fmt::Display for CpuFeature {
                 Self::LZCNT => "lzcnt",
                 Self::NEON => "neon",
                 Self::DOTPROD => "dotprod",
+                Self::V => "v",
             }
         )
     }

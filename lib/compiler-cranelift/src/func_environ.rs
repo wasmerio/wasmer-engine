@@ -2568,7 +2568,13 @@ impl FuncEnvironment<'_> {
                 builder.ins().return_(&[]);
             }
             _ => {
-                let packed = abi::pack_register_returns(builder, &return_abi, values);
+                let packed = abi::pack_register_returns(
+                    builder,
+                    &return_abi,
+                    values,
+                    self.target_config,
+                    self.architecture,
+                );
                 builder.ins().return_(&packed);
             }
         }

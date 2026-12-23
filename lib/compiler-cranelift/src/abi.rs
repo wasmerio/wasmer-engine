@@ -31,6 +31,18 @@ fn natural_type(ty: Type, config: TargetFrontendConfig) -> ir::Type {
     type_to_irtype(ty, config).expect("supported WebAssembly signature type")
 }
 
+/// The register type carrying a single return value.
+///
+/// RISC-V has no vector registers in its standard calling convention, so a
+/// `v128` is returned like an `i128` in the `a0`/`a1` integer register pair.
+fn single_type(ty: Type, config: TargetFrontendConfig, arch: Architecture) -> ir::Type {
+    match (ty, arch) {
+        (Type::V128, Architecture::Riscv64(_)) => ir::types::I128,
+        (Type::V128, _) => ir::types::I8X16,
+        _ => natural_type(ty, config),
+    }
+}
+
 fn slot_type(slot: ReturnSlot, config: TargetFrontendConfig) -> ir::Type {
     match slot {
         ReturnSlot::Natural(ty) => natural_type(ty, config),
@@ -73,7 +85,9 @@ pub(crate) fn signature_to_ir(
 
     match return_abi {
         ReturnAbi::Void => {}
-        ReturnAbi::Single(ty) => sig.returns.push(AbiParam::new(natural_type(ty, config))),
+        ReturnAbi::Single(ty) => sig
+            .returns
+            .push(AbiParam::new(single_type(ty, config, arch))),
         ReturnAbi::Pair(a, b) => {
             sig.returns.push(AbiParam::new(slot_type(a, config)));
             sig.returns.push(AbiParam::new(slot_type(b, config)));
@@ -262,14 +276,14 @@ pub(crate) fn pack_register_returns(
     builder: &mut FunctionBuilder,
     abi: &ReturnAbi,
     values: &[ir::Value],
+    config: TargetFrontendConfig,
+    arch: Architecture,
 ) -> SmallVec<[ir::Value; 4]> {
     match abi {
         ReturnAbi::Void => SmallVec::new(),
-        ReturnAbi::Single(ty) => smallvec![if *ty == Type::V128 {
-            bitcast(builder, ir::types::I8X16, values[0])
-        } else {
-            values[0]
-        }],
+        ReturnAbi::Single(ty) => {
+            smallvec![bitcast(builder, single_type(*ty, config, arch), values[0])]
+        }
         ReturnAbi::Pair(a, b) => smallvec![
             pack_slot(builder, values[0], *a),
             pack_slot(builder, values[1], *b)
@@ -324,7 +338,7 @@ pub(crate) fn unpack_register_returns(
     };
     match abi {
         ReturnAbi::Void => SmallVec::new(),
-        ReturnAbi::Single(_) => smallvec![values[0]],
+        ReturnAbi::Single(ty) => smallvec![bitcast(builder, natural_type(*ty, config), values[0])],
         ReturnAbi::Pair(a, b) => smallvec![
             unpack_slot(builder, values[0], *a),
             unpack_slot(builder, values[1], *b)

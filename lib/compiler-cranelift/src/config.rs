@@ -236,6 +236,10 @@ impl Cranelift {
         if cpu_features.contains(CpuFeature::LZCNT) {
             builder.enable("has_lzcnt").expect("should be valid flag");
         }
+        // V implies Zvl128b.
+        if cpu_features.contains(CpuFeature::V) {
+            builder.enable("has_v").expect("should be valid flag");
+        }
 
         builder.finish(self.flags(target))
     }
