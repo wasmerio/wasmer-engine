@@ -134,7 +134,13 @@ pub fn make_trampoline_dynamic_function(
                 builder.ins().return_(&[]);
             }
             _ => {
-                let packed = abi::pack_register_returns(&mut builder, &return_abi, &results);
+                let packed = abi::pack_register_returns(
+                    &mut builder,
+                    &return_abi,
+                    &results,
+                    frontend_config,
+                    arch,
+                );
                 builder.ins().return_(&packed);
             }
         }
