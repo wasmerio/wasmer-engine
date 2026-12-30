@@ -82,13 +82,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     // What about changing the contents of the memory with a more
     // appropriate string?
     //
-    // To do that, we'll make a slice from our pointer and change the content
-    // of each element.
+    // To do that, we'll make a slice from our pointer and copy the new
+    // bytes into it.
     let new_str = b"Hello, Wasmer!";
-    let values = ptr.slice(&memory_view, new_str.len() as u32).unwrap();
-    for (i, &str) in new_str.iter().enumerate() {
-        values.index(i as u64).write(str).unwrap();
-    }
+    let values = ptr.slice(&memory_view, new_str.len() as u32)?;
+    values.write_slice(new_str)?;
 
     // And now, let's see the result.
     //

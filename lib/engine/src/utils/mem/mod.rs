@@ -1,4 +1,3 @@
-pub(crate) mod access;
 pub(crate) mod ptr;
 pub use ptr::*;
 
@@ -11,7 +10,6 @@ use std::{
 };
 
 use crate::{buffer::MemoryBuffer, error::RuntimeError, view::MemoryView};
-use access::{WasmRefAccess, WasmSliceAccess};
 use thiserror::Error;
 pub use wasmer_types::{Memory32, Memory64, MemorySize, ValueType};
 
@@ -31,6 +29,9 @@ pub enum MemoryAccessError {
     /// Pointer to memory is unaligned.
     #[error("unaligned pointer read")]
     UnalignedPointerRead,
+    /// Destination buffer is too small.
+    #[error("destination buffer is too small")]
+    BufferTooSmall,
 }
 
 impl From<MemoryAccessError> for RuntimeError {
@@ -50,13 +51,13 @@ impl From<FromUtf8Error> for MemoryAccessError {
 /// trait which guarantees that reading and writing such a value to untrusted
 /// memory is safe.
 ///
-/// The address is required to be aligned: unaligned accesses cause undefined behavior.
+/// The address is not required to be aligned: unaligned accesses are fully
+/// supported.
 ///
 /// This wrapper safely handles concurrent modifications of the data by another
 /// thread.
 #[derive(Clone, Copy)]
 pub struct WasmRef<'a, T: ValueType> {
-    #[allow(unused)]
     pub(crate) buffer: MemoryBuffer<'a>,
     pub(crate) offset: u64,
     marker: PhantomData<*mut T>,
@@ -110,20 +111,23 @@ impl<'a, T: ValueType> WasmRef<'a, T> {
             unsafe { slice::from_raw_parts_mut(out.as_mut_ptr() as *mut u8, mem::size_of::<T>()) };
         self.buffer.read(self.offset, buf)?;
         Ok(unsafe { out.assume_init() })
-        // Ok(self.access()?.read())
     }
 
     /// Writes to the location pointed to by this `WasmRef`.
+    ///
+    /// The value is copied into Wasm memory with its padding bytes zeroed.
     #[inline]
     pub fn write(self, val: T) -> Result<(), MemoryAccessError> {
-        self.access()?.write(val);
-        Ok(())
-    }
-
-    /// Gains direct access to the memory of this slice
-    #[inline]
-    pub fn access(self) -> Result<WasmRefAccess<'a, T>, MemoryAccessError> {
-        WasmRefAccess::new(self, self.buffer.is_owned())
+        let mut data = MaybeUninit::new(val);
+        let bytes = unsafe {
+            slice::from_raw_parts_mut(
+                data.as_mut_ptr() as *mut MaybeUninit<u8>,
+                mem::size_of::<T>(),
+            )
+        };
+        val.zero_padding_bytes(bytes);
+        let bytes = unsafe { slice::from_raw_parts(bytes.as_ptr() as *const u8, bytes.len()) };
+        self.buffer.write(self.offset, bytes)
     }
 }
 
@@ -252,12 +256,6 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
         WasmSliceIter { slice: self }
     }
 
-    /// Gains direct access to the memory of this slice
-    #[inline]
-    pub fn access(self) -> Result<WasmSliceAccess<'a, T>, MemoryAccessError> {
-        WasmSliceAccess::new(self, self.buffer.is_owned())
-    }
-
     /// Reads an element of this slice.
     #[inline]
     pub fn read(self, idx: u64) -> Result<T, MemoryAccessError> {
@@ -315,6 +313,8 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
     /// Write the given slice into this `WasmSlice`.
     ///
     /// The length of the slice must match the length of the `WasmSlice`.
+    ///
+    /// The values are copied into Wasm memory with their padding bytes zeroed.
     #[inline]
     pub fn write_slice(self, data: &[T]) -> Result<(), MemoryAccessError> {
         assert_eq!(
@@ -322,17 +322,39 @@ impl<'a, T: ValueType> WasmSlice<'a, T> {
             self.len,
             "slice length doesn't match WasmSlice length"
         );
+        // Stage the values in a host buffer so padding bytes can be zeroed
+        // before the raw bytes are copied into Wasm memory.
+        let mut staging: Vec<MaybeUninit<T>> = data.iter().map(|v| MaybeUninit::new(*v)).collect();
+        for (elem, val) in staging.iter_mut().zip(data) {
+            let bytes = unsafe {
+                slice::from_raw_parts_mut(
+                    elem.as_mut_ptr() as *mut MaybeUninit<u8>,
+                    mem::size_of::<T>(),
+                )
+            };
+            val.zero_padding_bytes(bytes);
+        }
         let size = std::mem::size_of_val(data);
-        let bytes = unsafe { slice::from_raw_parts(data.as_ptr() as *const u8, size) };
+        let bytes = unsafe { slice::from_raw_parts(staging.as_ptr() as *const u8, size) };
         self.buffer.write(self.offset, bytes)
     }
 
-    /// Reads this `WasmSlice` into a `slice`.
+    /// Reads the raw bytes of this `WasmSlice` into the start of `buf`.
+    ///
+    /// Returns the number of bytes written to `buf`, or
+    /// [`MemoryAccessError::BufferTooSmall`] if `buf` is shorter than
+    /// `len * size_of::<T>()` bytes.
     #[inline]
     pub fn read_to_slice(self, buf: &mut [MaybeUninit<u8>]) -> Result<usize, MemoryAccessError> {
-        let len = self.len.try_into().expect("WasmSlice length overflow");
+        let len: usize = self.len.try_into().expect("WasmSlice length overflow");
+        let byte_len = len
+            .checked_mul(mem::size_of::<T>())
+            .expect("WasmSlice length overflow");
+        let buf = buf
+            .get_mut(..byte_len)
+            .ok_or(MemoryAccessError::BufferTooSmall)?;
         self.buffer.read_uninit(self.offset, buf)?;
-        Ok(len)
+        Ok(byte_len)
     }
 
     /// Reads this `WasmSlice` into a `Vec`.

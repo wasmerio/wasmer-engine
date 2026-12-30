@@ -41,37 +41,11 @@ impl BackendMemoryBuffer<'_> {
     }
 
     #[inline]
-    pub(crate) fn len(&self) -> usize {
-        match self {
-            #[cfg(feature = "sys")]
-            Self::Sys(s) => s.len,
-
-            #[cfg(feature = "v8")]
-            Self::V8(s) => s.len,
-
-            #[cfg(feature = "js")]
-            Self::Js(s) => s.len(),
-        }
-    }
-
-    #[inline]
     pub(crate) fn is_owned(&self) -> bool {
         match self {
             #[cfg(feature = "js")]
             Self::Js(_) => true,
             _ => false,
-        }
-    }
-
-    #[inline]
-    pub(crate) fn base(&self) -> *mut u8 {
-        match self {
-            #[cfg(feature = "sys")]
-            Self::Sys(s) => s.base,
-            #[cfg(feature = "v8")]
-            Self::V8(s) => s.base,
-            #[cfg(feature = "js")]
-            Self::Js(_) => panic!("js memory buffers do not support the `base` function!"),
         }
     }
 }
