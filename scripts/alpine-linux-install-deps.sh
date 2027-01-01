@@ -11,12 +11,6 @@ apk update
 # images that no longer ship a host C toolchain by default.
 apk add build-base bash make curl cmake ninja clang23 zstd-static llvm23-dev clang23-static llvm23-static ncurses-static zlib-static tar libxml2-static xz-static
 
-# Alpine builds libzstd.a with `-flto -ffat-lto-objects`. GCC only reads LTO
-# bytecode of its own version, so linking fails whenever Alpine edge has a newer
-# GCC than the one that built the package. Drop the bytecode and link the
-# regular object code, which fat objects also contain.
-objcopy --remove-section='.gnu.lto_*' --remove-section='.gnu.debuglto_*' /usr/lib/libzstd.a
-
 # A workaround for an unreleased clang-sys crate fix:
 # https://github.com/rust-lang/rust-bindgen/issues/2360#issuecomment-2367084230
 cat >/usr/bin/llvm-config <<'EOF'
