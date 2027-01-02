@@ -9,7 +9,7 @@ use rayon::prelude::{IntoParallelRefIterator, ParallelIterator};
 use std::sync::Arc;
 use wasmer_compiler::elf::CompileOutput;
 use wasmer_compiler::progress::ProgressContext;
-use wasmer_compiler::types::{function::Compilation, module::CompileModuleInfo};
+use wasmer_compiler::types::module::{CompileModuleInfo, CompiledModule};
 use wasmer_compiler::{
     CompiledObjects, Compiler, FunctionBodyData, ModuleMiddleware, ModuleTranslationState,
     WasmSourceMap, emit_metadata_and_link,
@@ -118,11 +118,11 @@ impl Compiler for LLVMCompiler {
     fn compile_module(
         &self,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        mut compile_info: CompileModuleInfo,
         module_translation: &ModuleTranslationState,
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         wasmer_compiler::validate_module_fixed_table_size(
             &compile_info.module,
             self.config.max_table_elements,
@@ -241,7 +241,7 @@ impl Compiler for LLVMCompiler {
                             (*sig).clone(),
                         );
                         let trampoline =
-                            func_trampoline.trampoline(sig, self.config(), &kind, compile_info);
+                            func_trampoline.trampoline(sig, self.config(), &kind, &compile_info);
                         if let Some(progress) = progress.as_ref() {
                             progress.notify_steps(WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE)?;
                         }
@@ -311,7 +311,7 @@ impl Compiler for LLVMCompiler {
         let compile_info_blob = compile_info.serialize().map_err(|e| {
             CompileError::Codegen(format!("cannot serialize CompileModuleInfo: {e}"))
         })?;
-        emit_metadata_and_link(
+        let image = emit_metadata_and_link(
             &pool,
             target,
             &compile_info_blob,
@@ -327,6 +327,11 @@ impl Compiler for LLVMCompiler {
                 .as_ref()
                 .map(|callbacks| callbacks.debug_dir().clone()),
             module_hash,
-        )
+        )?;
+        Ok(CompiledModule {
+            image,
+            compile_info,
+            compile_info_serialized_size: compile_info_blob.len(),
+        })
     }
 }

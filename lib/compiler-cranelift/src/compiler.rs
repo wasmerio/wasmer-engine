@@ -25,7 +25,10 @@ use wasmer_compiler::WASM_TRAMPOLINE_ESTIMATED_BODY_SIZE;
 use wasmer_compiler::elf::CompileOutput;
 use wasmer_compiler::elf::{add_libcall_symbol, add_undefined_symbol};
 use wasmer_compiler::misc::{CompiledFunctionExt, CompiledKind};
-use wasmer_compiler::types::{function::Compilation, module::CompileModuleInfo};
+use wasmer_compiler::types::{
+    function::Compilation,
+    module::{CompileModuleInfo, CompiledModule},
+};
 
 use wasmer_compiler::progress::ProgressContext;
 use wasmer_compiler::{
@@ -71,11 +74,11 @@ impl CraneliftCompiler {
     fn compile_module_internal(
         &self,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        mut compile_info: CompileModuleInfo,
         module_translation_state: &ModuleTranslationState,
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         wasmer_compiler::validate_module_fixed_table_size(
             &compile_info.module,
             self.config.max_table_elements,
@@ -348,7 +351,7 @@ impl CraneliftCompiler {
         let compile_info_blob = compile_info.serialize().map_err(|e| {
             CompileError::Codegen(format!("cannot serialize CompileModuleInfo: {e}"))
         })?;
-        let compilation = wasmer_compiler::elf::link_module(
+        let image = wasmer_compiler::elf::link_module(
             &pool,
             target,
             &compile_info_blob,
@@ -362,7 +365,11 @@ impl CraneliftCompiler {
                 .map(|callbacks| callbacks.debug_dir().clone()),
             module_hash,
         )?;
-        Ok(compilation)
+        Ok(CompiledModule {
+            image,
+            compile_info,
+            compile_info_serialized_size: compile_info_blob.len(),
+        })
     }
 }
 
@@ -429,11 +436,11 @@ impl Compiler for CraneliftCompiler {
     fn compile_module(
         &self,
         target: &Target,
-        compile_info: &mut CompileModuleInfo,
+        compile_info: CompileModuleInfo,
         module_translation_state: &ModuleTranslationState,
         function_body_inputs: PrimaryMap<LocalFunctionIndex, FunctionBodyData<'_>>,
         progress_callback: Option<&CompilationProgressCallback>,
-    ) -> Result<Compilation, CompileError> {
+    ) -> Result<CompiledModule, CompileError> {
         self.compile_module_internal(
             target,
             compile_info,

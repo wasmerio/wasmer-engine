@@ -46,3 +46,13 @@ pub struct CompileModuleInfo {
     /// Whether compiled code polls the store's host interrupt page.
     pub host_interrupts: bool,
 }
+
+/// The result of compiling a module.
+pub struct CompiledModule {
+    /// The compiled native image.
+    pub image: super::function::Compilation,
+    /// The compilation metadata, as embedded in `image`.
+    pub compile_info: CompileModuleInfo,
+    /// The size of the serialized `compile_info` embedded in `image`.
+    pub compile_info_serialized_size: usize,
+}

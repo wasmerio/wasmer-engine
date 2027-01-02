@@ -3,7 +3,7 @@ use std::path::Path;
 use std::sync::Arc;
 
 use bytes::Bytes;
-use wasmer_compiler::{Artifact, ArtifactCreate};
+use wasmer_compiler::{AllocatedArtifact, Artifact, ArtifactCreate};
 use wasmer_types::{
     CompilationProgressCallback, CompileError, DeserializeError, ExportType, ExportsIterator,
     ImportType, ImportsIterator, ModuleInfo, SerializeError,
@@ -21,16 +21,42 @@ use wasmer_vm::StoreHandle;
 #[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
 /// A WebAssembly `module` in the `sys` runtime.
 pub struct Module {
+    artifact: ModuleArtifact,
+}
+
+/// The artifact of a module, with its code mapped into memory if the engine
+/// targets the host.
+#[derive(Clone)]
+#[cfg_attr(feature = "artifact-size", derive(loupe::MemoryUsage))]
+enum ModuleArtifact {
     // The artifact owns the code of the module. A store that instantiates
     // the module keeps the code alive too (`StoreObjects::keep_alive`), so
     // the code outlives this handle, and the engine that compiled it, for as
     // long as such a store can run it.
-    artifact: Arc<Artifact>,
+    Allocated(Arc<AllocatedArtifact>),
+    /// An artifact cross-compiled for another target.
+    Unallocated(Arc<Artifact>),
+}
+
+impl ModuleArtifact {
+    fn artifact(&self) -> &Artifact {
+        match self {
+            Self::Allocated(allocated) => allocated.artifact(),
+            Self::Unallocated(artifact) => artifact,
+        }
+    }
+
+    fn allocated(&self) -> Option<&AllocatedArtifact> {
+        match self {
+            Self::Allocated(allocated) => Some(allocated),
+            Self::Unallocated(_) => None,
+        }
+    }
 }
 
 impl PartialEq for Module {
     fn eq(&self, other: &Self) -> bool {
-        self.artifact == other.artifact
+        self.artifact.artifact() == other.artifact.artifact()
     }
 }
 
@@ -52,12 +78,10 @@ impl Module {
     ) -> Result<Self, CompileError> {
         Self::validate(engine, binary)?;
 
-        let artifact = engine
-            .as_engine_ref()
-            .engine()
-            .as_sys()
-            .compile_with_progress(binary, Some(callback))?;
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        let artifact = engine.compile_with_progress(binary, Some(callback))?;
+        Self::from_compiled_artifact(engine, artifact)
     }
 
     pub(crate) unsafe fn from_binary_unchecked(
@@ -82,8 +106,10 @@ impl Module {
 
     #[cfg(feature = "compiler")]
     fn compile(engine: &impl AsEngineRef, binary: &[u8]) -> Result<Self, CompileError> {
-        let artifact = engine.as_engine_ref().engine().as_sys().compile(binary)?;
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        let artifact = engine.compile(binary)?;
+        Self::from_compiled_artifact(engine, artifact)
     }
 
     #[cfg(not(feature = "compiler"))]
@@ -94,7 +120,10 @@ impl Module {
     }
 
     pub(crate) fn serialize(&self) -> Result<Bytes, SerializeError> {
-        self.artifact.serialize().map(|bytes| bytes.into())
+        self.artifact
+            .artifact()
+            .serialize()
+            .map(|bytes| bytes.into())
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -102,16 +131,12 @@ impl Module {
         engine: &impl AsEngineRef,
         bytes: impl IntoBytes,
     ) -> Result<Self, DeserializeError> {
-        let bytes = bytes.into_bytes();
-
-        let artifact = unsafe {
-            engine
-                .as_engine_ref()
-                .engine()
-                .as_sys()
-                .deserialize_unchecked(bytes.into())?
-        };
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        unsafe {
+            let artifact = engine.deserialize(bytes.into_bytes().into())?;
+            Self::from_artifact(engine, artifact)
+        }
     }
 
     #[tracing::instrument(level = "debug", skip_all)]
@@ -119,47 +144,67 @@ impl Module {
         engine: &impl AsEngineRef,
         bytes: impl IntoBytes,
     ) -> Result<Self, DeserializeError> {
-        let bytes = bytes.into_bytes();
-        let artifact = unsafe {
-            engine
-                .as_engine_ref()
-                .engine()
-                .as_sys()
-                .deserialize(bytes.into())?
-        };
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        unsafe {
+            let artifact = engine.deserialize(bytes.into_bytes().into())?;
+            Self::from_artifact(engine, artifact)
+        }
     }
 
     pub(crate) unsafe fn deserialize_from_file_unchecked(
         engine: &impl AsEngineRef,
         path: impl AsRef<Path>,
     ) -> Result<Self, DeserializeError> {
-        let artifact = unsafe {
-            engine
-                .as_engine_ref()
-                .engine()
-                .as_sys()
-                .deserialize_from_file_unchecked(path.as_ref())?
-        };
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        unsafe {
+            let artifact = engine.deserialize_from_file(path.as_ref())?;
+            Self::from_artifact(engine, artifact)
+        }
     }
 
     pub(crate) unsafe fn deserialize_from_file(
         engine: &impl AsEngineRef,
         path: impl AsRef<Path>,
     ) -> Result<Self, DeserializeError> {
-        let artifact = unsafe {
-            engine
-                .as_engine_ref()
-                .engine()
-                .as_sys()
-                .deserialize_from_file(path.as_ref())?
-        };
-        Ok(Self::from_artifact(artifact))
+        let engine = engine.as_engine_ref();
+        let engine = engine.engine().as_sys();
+        unsafe {
+            let artifact = engine.deserialize_from_file(path.as_ref())?;
+            Self::from_artifact(engine, artifact)
+        }
     }
 
-    pub(super) fn from_artifact(artifact: Arc<Artifact>) -> Self {
-        Self { artifact }
+    /// Map the code of `artifact` into memory if `engine` targets the host.
+    ///
+    /// # Safety
+    /// See [`AllocatedArtifact::new`].
+    pub(super) unsafe fn from_artifact(
+        engine: &wasmer_compiler::Engine,
+        artifact: Artifact,
+    ) -> Result<Self, DeserializeError> {
+        let artifact = if engine.target().is_native() {
+            ModuleArtifact::Allocated(Arc::new(unsafe {
+                AllocatedArtifact::new(engine, artifact)?
+            }))
+        } else {
+            ModuleArtifact::Unallocated(Arc::new(artifact))
+        };
+        Ok(Self { artifact })
+    }
+
+    /// Like [`Self::from_artifact`], for an artifact that `engine` compiled.
+    fn from_compiled_artifact(
+        engine: &wasmer_compiler::Engine,
+        artifact: Artifact,
+    ) -> Result<Self, CompileError> {
+        // SAFETY: the engine compiled the code itself.
+        unsafe { Self::from_artifact(engine, artifact) }.map_err(|e| match e {
+            DeserializeError::Compiler(e) => e,
+            DeserializeError::Generic(e) => CompileError::Resource(e),
+            e => CompileError::Codegen(e.to_string()),
+        })
     }
 
     #[allow(clippy::result_large_err)]
@@ -168,11 +213,11 @@ impl Module {
         store: &mut impl AsStoreMut,
         imports: &[crate::Extern],
     ) -> Result<StoreHandle<wasmer_vm::VMInstance>, InstantiationError> {
-        if !self.artifact.allocated() {
+        let Some(artifact) = self.artifact.allocated() else {
             // Return an error mentioning that the artifact is compiled for a different
             // platform.
             return Err(InstantiationError::DifferentArchOS);
-        }
+        };
         // Ensure all imports come from the same context.
         for import in imports {
             if !import.is_from_store(store) {
@@ -196,7 +241,7 @@ impl Module {
         }
         let config = engine.tunables().vmconfig();
         unsafe {
-            let instance_handle = self.artifact.instantiate(
+            let instance_handle = artifact.instantiate(
                 engine.tunables(),
                 &imports
                     .iter()
@@ -236,8 +281,7 @@ impl Module {
             //
             // A start function cannot suspend its caller: an async import it
             // calls works if it is ready and traps if it has to wait.
-            self.artifact
-                .finish_instantiation(config, signal_handler, &mut instance)?;
+            artifact.finish_instantiation(config, signal_handler, &mut instance)?;
 
             drop(store_install_guard);
             drop(interrupt_guard);
@@ -266,7 +310,7 @@ impl Module {
     }
 
     pub(crate) fn info(&self) -> &ModuleInfo {
-        self.artifact.module_info()
+        self.artifact.artifact().module_info()
     }
 }
 
@@ -297,16 +341,37 @@ impl crate::Module {
 
     /// Returns the compiled [`Artifact`] backing this module, or `None` if this
     /// is not a `sys`-backend module.
+    pub fn sys_artifact(&self) -> Option<&Artifact> {
+        match self.0 {
+            BackendModule::Sys(ref s) => Some(s.artifact.artifact()),
+            #[allow(unreachable_patterns)]
+            _ => None,
+        }
+    }
+
+    /// Returns an estimate, in bytes, of the heap memory the module's
+    /// metadata needs, based on the size of the serialized compilation
+    /// metadata embedded in its artifact.
+    ///
+    /// Returns `None` if this is not a `sys`-backend module.
+    pub fn heap_allocation_estimate(&self) -> Option<usize> {
+        self.sys_artifact()
+            .map(Artifact::compile_info_serialized_size)
+    }
+
+    /// Returns the [`AllocatedArtifact`] backing this module, with its code
+    /// mapped into memory, or `None` if this is not a `sys`-backend module or
+    /// its engine does not target the host.
     ///
     /// # Security
     ///
     /// The artifact exposes host-process memory addresses (e.g. via
-    /// [`Artifact::finished_function_extents`]). These are not stable across
-    /// runs and must not be forwarded to untrusted parties, as they reveal
-    /// ASLR layout information.
-    pub fn sys_artifact(&self) -> Option<&Artifact> {
+    /// [`AllocatedArtifact::finished_function_extents`]). These are not stable
+    /// across runs and must not be forwarded to untrusted parties, as they
+    /// reveal ASLR layout information.
+    pub fn sys_allocated_artifact(&self) -> Option<&AllocatedArtifact> {
         match self.0 {
-            BackendModule::Sys(ref s) => Some(&s.artifact),
+            BackendModule::Sys(ref s) => s.artifact.allocated(),
             #[allow(unreachable_patterns)]
             _ => None,
         }

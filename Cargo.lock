@@ -4729,7 +4729,6 @@ dependencies = [
  "rkyv",
  "serde",
  "serde_bytes",
- "shared-buffer",
  "smallvec",
  "strum",
  "target-lexicon 0.13.6",

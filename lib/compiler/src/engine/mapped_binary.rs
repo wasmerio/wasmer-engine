@@ -1,10 +1,9 @@
 use std::{
     ffi::c_void,
-    fs::File,
     sync::{Arc, Mutex},
 };
 #[cfg(unix)]
-use std::{os::fd::RawFd, ptr, slice};
+use std::{ptr, slice};
 
 #[cfg(unix)]
 use itertools::Itertools;
@@ -15,9 +14,9 @@ use wasmer_vm::LibCall;
 #[cfg(unix)]
 use wasmer_vm::libcalls::function_pointer;
 
-use crate::GlobalFrameInfoRegistration;
 #[cfg(unix)]
 use crate::engine::unwind::{EXIT_CALLED, UnwindRegistry};
+use crate::{GlobalFrameInfoRegistration, OwnedFile};
 #[cfg(unix)]
 use std::sync::atomic::Ordering;
 
@@ -53,22 +52,20 @@ fn macho_file_only_segment<'data>(segment: &impl ObjectSegment<'data>) -> bool {
 /// `object::File` (or the buffer it was parsed from) used to load it.
 pub type DwarfReader = gimli::EndianArcSlice<gimli::RunTimeEndian>;
 
+/// The native image that the debug info and the trap tables are read from.
+///
+/// It is shared with the artifact: the frame info of the code outlives the
+/// artifact while a store that instantiated the module keeps the code alive.
+pub(crate) type DebugInfoSource = Arc<crate::OwnedFile>;
+
 /// Lazily-loaded DWARF debug info for an ELF-backed artifact.
 ///
 /// Building an `addr2line::Context` parses the DWARF sections eagerly, which
 /// is wasted work for modules that are never symbolicated (e.g. no trap or
 /// backtrace ever occurs). This defers that work until the first lookup.
-#[derive(Clone)]
-pub(crate) enum DebugInfoSource {
-    Bytes(Arc<[u8]>),
-    // CAVEAT: The debug info parsing and trap resolution can happen simultaneously and the opened
-    // files will share e.g. seek position. Thus Mutex is used.
-    File(Arc<Mutex<File>>),
-}
-
 pub(crate) struct DebugInfo {
-    /// The ELF image, kept around (or reopened) so the DWARF sections can be
-    /// loaded on first use. `None` for non-ELF artifacts.
+    /// The ELF image, kept around so the DWARF sections can be loaded on
+    /// first use. `None` for non-ELF artifacts.
     elf_data: Option<DebugInfoSource>,
     /// `None` until first accessed; `Some(None)` once loading was attempted
     /// and failed (or there was no ELF image to load from).
@@ -98,19 +95,7 @@ impl DebugInfo {
     ) -> T {
         let mut context = self.context.lock().unwrap();
         let context = context.get_or_insert_with(|| {
-            let elf_data = match self.elf_data.as_ref()? {
-                DebugInfoSource::Bytes(data) => data.clone(),
-                DebugInfoSource::File(file) => {
-                    let guard = file.lock().unwrap();
-                    let mut file = guard.try_clone().ok()?;
-                    use std::io::{Read as _, Seek as _};
-                    file.rewind().ok()?;
-                    let mut data = Vec::new();
-                    file.read_to_end(&mut data).ok()?;
-                    Arc::from(data)
-                }
-            };
-            let object_file = object::File::parse(&elf_data[..]).ok()?;
+            let object_file = object::File::parse(self.elf_data.as_ref()?.as_slice()).ok()?;
             load_dwarf_context(&object_file).ok()
         });
         f(context.as_ref())
@@ -358,29 +343,13 @@ impl MemoryMappedBinary {
 
 #[cfg(unix)]
 impl MemoryMappedBinary {
-    /// Maps `object_file`'s load segments into a freshly allocated, private
-    /// virtual address range, copying segment bytes out of the in-memory
-    /// `data` buffer (rather than mapping a file directly).
-    pub(crate) fn try_from_bytes<'a, R: ReadRef<'a>>(
+    /// Maps `object_file`'s load segments, read from `file`, into a freshly
+    /// allocated, private virtual address range: see
+    /// [`OwnedFile::mmap_into_memory_mapping`]. On macOS, a file-backed image
+    /// that cannot be made executable is loaded with `MAP_JIT` instead.
+    pub(crate) fn try_from_owned_file<'a, R: ReadRef<'a>>(
         object_file: &object::File<'a, R>,
-        data: &[u8],
-    ) -> Result<Self, String> {
-        Self::try_from_source(object_file, Some(data), None)
-    }
-
-    /// Load an image from an open file, using MAP_JIT on macOS if the
-    /// file-backed mapping cannot be made executable.
-    pub(crate) fn try_from_file<'a, R: ReadRef<'a>>(
-        object_file: &object::File<'a, R>,
-        file: RawFd,
-    ) -> Result<Self, String> {
-        Self::try_from_source(object_file, None, Some(file))
-    }
-
-    fn try_from_source<'a, R: ReadRef<'a>>(
-        object_file: &object::File<'a, R>,
-        data: Option<&[u8]>,
-        file: Option<RawFd>,
+        file: &OwnedFile,
     ) -> Result<Self, String> {
         let page_size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
         if page_size == -1 {
@@ -389,7 +358,7 @@ impl MemoryMappedBinary {
         let page_size = page_size as usize;
 
         match object_file {
-            object::File::Elf64(_) => Self::map_elf(object_file, data, file, page_size),
+            object::File::Elf64(_) => Self::map_elf(object_file, file, page_size),
             #[cfg(target_os = "macos")]
             object::File::MachO64(image) => Self::map_macho(image, file, page_size),
             _ => Err(format!(
@@ -399,12 +368,11 @@ impl MemoryMappedBinary {
         }
     }
 
-    /// Maps the ELF load segments one by one with their own protection, either
-    /// directly from `file` or by copying them out of `data`.
+    /// Maps the ELF load segments of `file` one by one with their own
+    /// protection.
     fn map_elf<'a, R: ReadRef<'a>>(
         object_file: &object::File<'a, R>,
-        data: Option<&[u8]>,
-        file: Option<RawFd>,
+        file: &OwnedFile,
         page_size: usize,
     ) -> Result<Self, String> {
         let segments = object_file
@@ -452,16 +420,8 @@ impl MemoryMappedBinary {
             let file_offset = load_segment.file_address_page_aligned();
             let result = if size == 0 {
                 Ok(())
-            } else if let Some(file) = file {
-                map.map_file(offset, size, protection, file, file_offset)
             } else {
-                map.map_copy(
-                    offset,
-                    size,
-                    protection,
-                    data.expect("byte-backed mapping requires image data"),
-                    file_offset,
-                )
+                map.map_image(offset, size, protection, file, file_offset)
             };
             result.map_err(|error| {
                 format!(
@@ -590,7 +550,7 @@ impl MemoryMappedBinary {
     #[cfg(target_os = "macos")]
     fn map_macho<'a, R: ReadRef<'a>>(
         image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
-        file: Option<RawFd>,
+        file: &OwnedFile,
         page_size: usize,
     ) -> Result<Self, String> {
         // Validate the source and destination ranges once for both paths.
@@ -637,8 +597,8 @@ impl MemoryMappedBinary {
             .ok_or("Invalid Mach-O image size")?;
 
         let mapped = match file {
-            Some(fd) => Self::map_macho_file(image, fd, &segments, size)?,
-            None => None,
+            OwnedFile::Mapped { .. } => Self::map_macho_file(image, file, &segments, size)?,
+            OwnedFile::InMemory(_) => None,
         };
         let (mut map, text_base) = match mapped {
             Some(mapped) => mapped,
@@ -655,7 +615,7 @@ impl MemoryMappedBinary {
     #[cfg(target_os = "macos")]
     fn map_macho_file<'a, R: ReadRef<'a>>(
         image: &object::read::macho::MachOFile64<'a, object::Endianness, R>,
-        file: RawFd,
+        file: &OwnedFile,
         segments: &[(ImageSegment, &[u8])],
         size: usize,
     ) -> Result<Option<(Self, u64)>, String> {
@@ -667,7 +627,7 @@ impl MemoryMappedBinary {
             if segment.file_size == 0 {
                 continue;
             }
-            map.map_file(
+            map.map_image(
                 segment.mem_address,
                 segment.file_size,
                 rw,
@@ -959,81 +919,33 @@ impl MemoryMappedBinary {
         Ok(())
     }
 
-    /// Maps a region at `offset` directly from a file.
-    fn map_file(
+    /// Maps `size` bytes of `file`, from `file_offset`, at `offset` with the
+    /// given protection.
+    fn map_image(
         &self,
         offset: usize,
         size: usize,
         protection: i32,
-        file: RawFd,
+        file: &OwnedFile,
         file_offset: usize,
     ) -> Result<(), String> {
-        if offset + size > self.size {
+        if offset.checked_add(size).is_none_or(|end| end > self.size) {
             return Err("Segment will overwrite allocated range".to_string());
         }
-        let result = unsafe {
-            libc::mmap(
-                self.base.add(offset),
-                size,
-                protection,
-                libc::MAP_PRIVATE | libc::MAP_FIXED,
-                file,
-                file_offset as libc::off_t,
-            )
-        };
-        if result == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(())
-    }
-
-    /// Maps an anonymous region at `offset` and copies `size` bytes from
-    /// `data[file_offset..]` into it, then applies the final protection.
-    fn map_copy(
-        &self,
-        offset: usize,
-        size: usize,
-        protection: i32,
-        data: &[u8],
-        file_offset: usize,
-    ) -> Result<(), String> {
-        if offset + size > self.size {
-            return Err("Segment will overwrite allocated range".to_string());
-        }
-        let dest = unsafe { self.base.add(offset) };
-        let result = unsafe {
-            libc::mmap(
-                dest,
-                size,
-                libc::PROT_READ | libc::PROT_WRITE,
-                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_FIXED,
-                -1,
-                0,
-            )
-        };
-        if result == libc::MAP_FAILED {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-
-        let available = data.len().saturating_sub(file_offset).min(size);
+        // SAFETY: the range lies in this mapping, which owns it, and nothing
+        // points into it before the image is loaded.
         unsafe {
-            ptr::copy_nonoverlapping(data.as_ptr().add(file_offset), dest as *mut u8, available);
+            file.mmap_into_memory_mapping(self.base.add(offset), size, protection, file_offset)
         }
-
-        if protection != (libc::PROT_READ | libc::PROT_WRITE)
-            && unsafe { libc::mprotect(dest, size, protection) } != 0
-        {
-            return Err(std::io::Error::last_os_error().to_string());
-        }
-        Ok(())
+        .map_err(|error| error.to_string())
     }
 }
 
 #[cfg(not(unix))]
 impl MemoryMappedBinary {
-    pub(crate) fn try_from_bytes<'a, R: ReadRef<'a>>(
+    pub(crate) fn try_from_owned_file<'a, R: ReadRef<'a>>(
         _object_file: &object::File<'a, R>,
-        _data: &[u8],
+        _file: &OwnedFile,
     ) -> Result<Self, String> {
         Err("ELF memory mapping is only supported on Unix".to_string())
     }

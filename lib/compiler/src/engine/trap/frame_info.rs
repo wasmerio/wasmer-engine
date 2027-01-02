@@ -161,7 +161,9 @@ pub fn register(
         module,
         finished_functions,
         image_base,
-        elf_data.map(DebugInfoSource::Bytes),
+        elf_data.map(|data| {
+            DebugInfoSource::new(crate::OwnedFile::InMemory(bytes::Bytes::from_owner(data)))
+        }),
     )
 }
 
