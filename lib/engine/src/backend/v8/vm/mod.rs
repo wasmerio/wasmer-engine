@@ -11,7 +11,7 @@ use crate::{
     AsStoreMut, BackendFunction, BackendGlobal, BackendMemory, BackendTable, Extern,
     v8::store::Store,
 };
-use wasmer_types::{MemoryError, RawValue};
+use wasmer_types::{MemoryError, RawValue, TableType};
 
 pub use super::error::Trap;
 
@@ -32,7 +32,8 @@ pub(crate) type VMGlobal = *mut wasm_global_t;
 pub(crate) type VMExternGlobal = *mut wasm_global_t;
 
 pub(crate) type VMTable = *mut wasm_table_t;
-pub(crate) type VMExternTable = *mut wasm_table_t;
+/// With the type the table was made with, which this backend keeps itself.
+pub(crate) type VMExternTable = (*mut wasm_table_t, TableType);
 
 pub(crate) type VMInstance = *mut wasm_instance_t;
 
@@ -67,14 +68,7 @@ impl crate::VMExternToExtern for VMExtern {
                 ))
             }
             wasm_externkind_enum_WASM_EXTERN_TABLE => {
-                let table = unsafe { wasm_extern_as_table(&mut *self) };
-                if table.is_null() {
-                    panic!("V8 reported extern as a table, but is not");
-                }
-                Extern::Table(crate::Table::from_vm_extern(
-                    store,
-                    crate::vm::VMExternTable::V8(table),
-                ))
+                unreachable!("an exported table is made from its type by `Table::from_export`")
             }
             wasm_externkind_enum_WASM_EXTERN_MEMORY => {
                 let memory = unsafe { wasm_extern_as_memory(&mut *self) };

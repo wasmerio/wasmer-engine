@@ -1,12 +1,14 @@
 //! Data types, functions and traits for `v8` runtime's `Function` implementation.
 use std::sync::Arc;
 
+use wasmer_types::ExternType;
+
 use crate::{
     AsStoreMut, AsStoreRef, Exports, Extern, Imports, InstantiationError, Module,
     backend::v8::bindings::*, v8::error::Trap, vm::VMExtern,
 };
 
-use super::check_isolate;
+use super::{check_isolate, table::Table};
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct InstanceHandle(pub(crate) *mut wasm_instance_t);
@@ -50,7 +52,12 @@ impl InstanceHandle {
         Ok(Self(instance))
     }
 
-    fn get_exports(&self, mut store: &mut impl AsStoreMut, module: &Module) -> Exports {
+    fn get_exports(
+        &self,
+        mut store: &mut impl AsStoreMut,
+        module: &Module,
+        imports: &[Extern],
+    ) -> Exports {
         check_isolate(store);
         let mut exports = unsafe {
             let mut vec = Default::default();
@@ -64,6 +71,7 @@ impl InstanceHandle {
             unsafe { std::slice::from_raw_parts(exports.data, exports.size) }
         };
 
+        let imported_tables = Table::types_of(imports);
         let exports_ty = module.exports().collect::<Vec<_>>();
         exports_ty
             .iter()
@@ -71,10 +79,18 @@ impl InstanceHandle {
             .map(|(export_type, wasm_export)| {
                 let name = export_type.name();
                 let mut store = store.as_store_mut();
-                let _extern_type = export_type.ty();
-                // Annotation is here to prevent spurious IDE warnings.
-
-                let extern_ = Extern::from_vm_extern(&mut store, VMExtern::V8(*wasm_export));
+                let vm_extern = VMExtern::V8(*wasm_export);
+                let extern_ = match export_type.ty() {
+                    ExternType::Table(ty) => {
+                        Extern::Table(Table::from_export(
+                            &mut store,
+                            vm_extern,
+                            *ty,
+                            &imported_tables,
+                        ))
+                    }
+                    _ => Extern::from_vm_extern(&mut store, vm_extern),
+                };
                 (name.to_string(), extern_)
             })
             .collect::<Exports>()
@@ -121,7 +137,7 @@ impl Instance {
             return Err(InstantiationError::DifferentStores);
         }
         let store_ref = store.as_store_ref();
-        let externs: Vec<VMExtern> = externs
+        let vm_externs: Vec<VMExtern> = externs
             .iter()
             .map(|extern_| extern_.to_vm_extern())
             .collect::<Vec<_>>();
@@ -131,10 +147,10 @@ impl Instance {
             InstanceHandle::new(
                 raw_store,
                 module.as_v8().handle.v8_shared_module_handle,
-                externs,
+                vm_externs,
             )
         })?;
-        let exports = instance.get_exports(store, module);
+        let exports = instance.get_exports(store, module, externs);
 
         Ok((
             Self {

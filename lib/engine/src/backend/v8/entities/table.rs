@@ -1,12 +1,14 @@
 //! Data types, functions and traits for `v8` runtime's `Table` implementation.
+use std::collections::BTreeMap;
+
 use wasmer_types::{TableType, StoreId};
 
 use crate::{
-    AsStoreMut, AsStoreRef, BackendTable, TableError, TypedFunction, Value, WasmTypeList,
+    AsStoreMut, AsStoreRef, BackendTable, Extern, TableError, TypedFunction, Value, WasmTypeList,
     entities::table::{range_end, typed_element},
     v8::{
         bindings::{self, *},
-        utils::convert::{IntoCApiType, IntoCApiValue, IntoWasmerType, IntoWasmerValue},
+        utils::convert::{IntoCApiType, IntoCApiValue, IntoWasmerValue},
         vm::VMTable,
     },
     vm::{VMExtern, VMExternTable},
@@ -20,6 +22,8 @@ pub struct Table {
     pub(crate) handle: VMTable,
     /// The store it belongs to: V8 does not know.
     pub(crate) store_id: StoreId,
+    /// The type it was made with. Its minimum is not the current size.
+    declared: TableType,
 }
 
 unsafe impl Send for Table {}
@@ -58,6 +62,7 @@ impl Table {
         Ok(Self {
             handle: unsafe { wasm_table_new(v8_store.inner, wasm_tablety, init.of.ref_) },
             store_id: store_mut.inner.objects.id(),
+            declared: ty,
         })
     }
 
@@ -66,21 +71,12 @@ impl Table {
     }
 
     pub fn ty(&self, store: &impl AsStoreRef) -> TableType {
-        check_owner(store, self.store_id);
-
-        let store = store.as_store_ref();
-
-        let table_type: *mut wasm_tabletype_t = unsafe { wasm_table_type(self.handle) };
-        let table_limits = unsafe { wasm_tabletype_limits(table_type) };
-        let table_type = unsafe { wasm_tabletype_element(table_type) };
-
-        TableType::new(table_type.into_wt(), unsafe { (*table_limits).min }, unsafe {
-                if (*table_limits).max == wasm_limits_max_default {
-                    None
-                } else {
-                    Some((*table_limits).max)
-                }
-            })
+        // The minimum of an existing table is its current size.
+        TableType::new(
+            self.declared.ty(),
+            self.size(store),
+            self.declared.maximum(),
+        )
     }
 
     pub fn get(&self, store: &mut impl AsStoreMut, index: u32) -> Option<Value> {
@@ -95,14 +91,14 @@ impl Table {
             let ref_ = wasm_table_get(self.handle, index);
 
             if ref_.is_null() {
-                return match self.ty(store).ty() {
+                return match self.declared.ty() {
                     wasmer_types::Type::ExternRef => Some(Value::ExceptionRef(None)),
                     wasmer_types::Type::FuncRef => Some(Value::FuncRef(None)),
                     ty => panic!("unsupported table type: {ty:?}"),
                 };
             }
 
-            let kind = match self.ty(store).ty() {
+            let kind = match self.declared.ty() {
                 wasmer_types::Type::ExternRef => wasm_valkind_enum_WASM_EXTERNREF,
                 wasmer_types::Type::FuncRef => wasm_valkind_enum_WASM_FUNCREF,
                 ty => panic!("unsupported table type: {ty:?}"),
@@ -234,11 +230,44 @@ impl Table {
     pub(crate) fn from_vm_extern(store: &mut impl AsStoreMut, vm_extern: VMExternTable) -> Self {
         check_isolate(store);
         let store_mut = store.as_store_mut();
+        let (handle, declared) = vm_extern.unwrap_v_8();
 
         Self {
-            handle: vm_extern.unwrap_v_8(),
+            handle,
             store_id: store_mut.inner.objects.id(),
+            declared,
         }
+    }
+
+    /// The distinct tables among `externs`, with their own types.
+    pub(crate) fn types_of(externs: &[Extern]) -> BTreeMap<VMTable, TableType> {
+        externs
+            .iter()
+            .filter_map(|extern_| match extern_ {
+                Extern::Table(table) => Some(table.as_v8()),
+                _ => None,
+            })
+            .map(|table| (table.handle, table.declared))
+            .collect()
+    }
+
+    /// The table of `vm_extern`, which an instance exports as a `declared`
+    /// table. An instance can export a table it imports, whose own type may
+    /// be narrower than the one declared for the import.
+    pub(crate) fn from_export(
+        store: &mut impl AsStoreMut,
+        vm_extern: VMExtern,
+        declared: TableType,
+        imports: &BTreeMap<VMTable, TableType>,
+    ) -> crate::Table {
+        let handle = unsafe { wasm_extern_as_table(vm_extern.unwrap_v_8()) };
+        assert!(!handle.is_null(), "V8 exports something else than a table");
+        let declared = imports
+            .iter()
+            .find(|(import, _)| unsafe { wasm_table_same(**import, handle) })
+            .map_or(declared, |(_, own)| *own);
+
+        crate::Table::from_vm_extern(store, VMExternTable::V8((handle, declared)))
     }
 
     pub fn is_from_store(&self, store: &impl AsStoreRef) -> bool {
