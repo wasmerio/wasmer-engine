@@ -1,5 +1,12 @@
 # Changelog
 
+## [8.0.0-alpha.6](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.5...v8.0.0-alpha.6) (2027-01-02)
+
+
+### Bug Fixes
+
+* **v8:** update V8 to 15.9.111.3 and keep table types in the backend ([#250](https://github.com/wasmerio/wasmer-engine/issues/250)) ([7378d2d](https://github.com/wasmerio/wasmer-engine/commit/7378d2d1b1b9788bc181672b1ac9741db158913a))
+
 ## [8.0.0-alpha.5](https://github.com/wasmerio/wasmer-engine/compare/v8.0.0-alpha.4...v8.0.0-alpha.5) (2027-01-01)
 
 
