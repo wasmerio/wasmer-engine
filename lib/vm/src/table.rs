@@ -146,31 +146,27 @@ impl VMTable {
                 .map_err(|_| "Table minimum is bigger than usize".to_string())?;
             let mut vec = vec![RawTableElement::default(); table_minimum];
             let base = vec.as_mut_ptr();
-            match style {
-                TableStyle::CallerChecksSignature | TableStyle::ReadonlyCallerChecksSignature => {
-                    Ok(Self {
-                        vec,
-                        maximum: table.maximum(),
-                        table: *table,
-                        style: style.clone(),
-                        fixed_funcref_anyfuncs: None,
-                        vm_table_definition: if let Some(table_loc) = vm_table_location {
-                            {
-                                let mut ptr = table_loc;
-                                let td = ptr.as_mut();
-                                td.base = base as _;
-                                td.current_elements = table_minimum as _;
-                            }
-                            MaybeInstanceOwned::Instance(table_loc)
-                        } else {
-                            MaybeInstanceOwned::Host(Box::new(UnsafeCell::new(VMTableDefinition {
-                                base: base as _,
-                                current_elements: table_minimum as _,
-                            })))
-                        },
-                    })
-                }
-            }
+            Ok(Self {
+                vec,
+                maximum: table.maximum(),
+                table: *table,
+                style: *style,
+                fixed_funcref_anyfuncs: None,
+                vm_table_definition: if let Some(table_loc) = vm_table_location {
+                    {
+                        let mut ptr = table_loc;
+                        let td = ptr.as_mut();
+                        td.base = base as _;
+                        td.current_elements = table_minimum as _;
+                    }
+                    MaybeInstanceOwned::Instance(table_loc)
+                } else {
+                    MaybeInstanceOwned::Host(Box::new(UnsafeCell::new(VMTableDefinition {
+                        base: base as _,
+                        current_elements: table_minimum as _,
+                    })))
+                },
+            })
         }
     }
 
@@ -222,7 +218,7 @@ impl VMTable {
     /// Returns `None` if table can't be grown by the specified amount
     /// of elements, otherwise returns the previous size of the table.
     pub fn grow(&mut self, delta: u32, init_value: TableElement) -> Option<u32> {
-        if self.style.is_readonly() {
+        if self.style.readonly_codegen() {
             // Cannot grow a readonly fixed table.
             return None;
         }
@@ -287,7 +283,7 @@ impl VMTable {
         reference: TableElement,
         in_construction: bool,
     ) -> Result<(), Trap> {
-        if !in_construction && self.style.is_readonly() {
+        if !in_construction && self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
         match self.vec.get_mut(index as usize) {
@@ -333,7 +329,7 @@ impl VMTable {
         src_index: u32,
         len: u32,
     ) -> Result<(), Trap> {
-        if self.style.is_readonly() {
+        if self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
 
@@ -385,7 +381,7 @@ impl VMTable {
     /// Returns an error if the range is out of bounds of either the source or
     /// destination tables.
     pub fn copy_within(&mut self, dst_index: u32, src_index: u32, len: u32) -> Result<(), Trap> {
-        if self.style.is_readonly() {
+        if self.style.readonly_codegen() {
             return Err(Trap::lib(TrapCode::ReadonlyTableModified));
         }
 
@@ -428,7 +424,9 @@ mod tests {
     #[test]
     fn readonly_table_rejects_grow() {
         let ty = TableType::new(Type::FuncRef, 0, Some(0));
-        let mut table = VMTable::new(&ty, &TableStyle::ReadonlyCallerChecksSignature).unwrap();
+        let mut style = TableStyle::default();
+        style.set_readonly_codegen(true);
+        let mut table = VMTable::new(&ty, &style).unwrap();
         assert_eq!(table.grow(0, TableElement::FuncRef(None)), None);
     }
 }

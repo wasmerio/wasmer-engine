@@ -87,7 +87,6 @@ impl CraneliftCompiler {
             .map_err(|error| CompileError::Codegen(error.to_string()))?;
         let frontend_config = isa.frontend_config();
         let memory_styles = &compile_info.memory_styles;
-        let table_styles = &compile_info.table_styles;
         let module = &compile_info.module;
         let num_threads = self.config.num_threads.get();
         let pool = rayon::ThreadPoolBuilder::new()
@@ -141,7 +140,6 @@ impl CraneliftCompiler {
                 &signatures,
                 signature_hashes,
                 memory_styles,
-                table_styles,
                 compile_info.host_interrupts,
             )?;
             context.func.name = match get_function_name(&mut context.func, func_index) {
