@@ -7,7 +7,7 @@ fn build_v8() {
         sync::{LazyLock, Mutex},
     };
 
-    const WEE8_RELEASE_VERSION: &str = "15.9.111.2";
+    const WEE8_RELEASE_VERSION: &str = "15.9.111.3";
     const V8_ARTIFACT_DIR: &str = "WASMER_V8_ARTIFACT_DIR";
 
     // `cfg!(target_os)` is the host in a build script, so the target comes
