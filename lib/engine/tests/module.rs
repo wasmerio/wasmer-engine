@@ -664,3 +664,14 @@ fn funcrefs_of_a_module_compiled_by_another_engine() -> Result<(), String> {
     assert_eq!(results.to_vec(), vec![Value::F64(1.5)]);
     Ok(())
 }
+
+/// V8 drops a NUL at the end of a name when it looks up an export.
+#[test]
+#[cfg(all(feature = "v8", any(feature = "v8-default", not(feature = "sys"))))]
+fn v8_refuses_an_export_name_that_ends_with_a_nul() {
+    let store = Store::default();
+    for (name, accepted) in [("f", true), ("f\\00g", true), ("f\\00", false)] {
+        let module = Module::new(&store, format!(r#"(module (func (export "{name}")))"#));
+        assert_eq!(module.is_ok(), accepted, "{name}");
+    }
+}

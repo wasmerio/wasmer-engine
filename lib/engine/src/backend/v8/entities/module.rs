@@ -190,6 +190,12 @@ impl Module {
             .validate_no_exported_externrefs()
             .map_err(CompileError::Validate)?;
         let info = translated.info;
+        // V8 drops a NUL at the end of a name when it looks up an export.
+        if let Some(name) = info.exports.keys().find(|name| name.ends_with('\0')) {
+            return Err(CompileError::Validate(format!(
+                "the export name {name:?} ends with a NUL, which V8 does not support"
+            )));
+        }
         let imports = info.imports().collect();
         let exports = info.exports().collect();
         let custom_sections = get_custom_sections(&binary)?;

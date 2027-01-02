@@ -281,6 +281,93 @@ fn table_get() -> Result<(), String> {
     Ok(())
 }
 
+/// The type of an exported table has the limits the table was made with, and
+/// its elements can be read.
+#[engine_test]
+fn table_type_of_an_export() -> Result<(), String> {
+    let mut store = Store::default();
+    let module = Module::new(
+        &store,
+        r#"(module
+            (table (export "none") 1 funcref)
+            (table (export "small") 2 10 funcref)
+            (table (export "large") 3 0x7fffffff funcref))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let instance =
+        Instance::new(&mut store, &module, &imports! {}).map_err(|e| format!("{e:?}"))?;
+
+    for (name, minimum, maximum) in [
+        ("none", 1, None),
+        ("small", 2, Some(10)),
+        ("large", 3, Some(0x7fff_ffff)),
+    ] {
+        let table = instance.exports.get_table(name).unwrap();
+        assert_eq!(
+            table.ty(&store),
+            TableType::new(Type::FuncRef, minimum, maximum),
+            "{name}"
+        );
+        assert!(matches!(
+            table.get(&mut store, 0),
+            Some(Value::FuncRef(None))
+        ));
+    }
+
+    Ok(())
+}
+
+/// An instance that exports a table it imports exports that table, with its
+/// own limits and not those declared for the import. The JavaScript backend
+/// reports the declared ones.
+#[cfg(not(feature = "js"))]
+#[engine_test]
+fn table_type_of_an_exported_import() -> Result<(), String> {
+    let mut store = Store::default();
+    let table_type = TableType::new(Type::FuncRef, 2, Some(10));
+    let host =
+        Table::new(&mut store, table_type, Value::FuncRef(None)).map_err(|e| format!("{e:?}"))?;
+    let other = Table::new(
+        &mut store,
+        TableType::new(Type::FuncRef, 1, Some(5)),
+        Value::FuncRef(None),
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let module = Module::new(
+        &store,
+        r#"(module
+            (import "host" "other" (table 1 funcref))
+            (import "host" "table" (table $table 1 funcref))
+            (export "table" (table $table))
+            (table (export "own") 1 7 funcref)
+            (func (export "grow") (result i32)
+                (table.grow $table (ref.null func) (i32.const 3))))"#,
+    )
+    .map_err(|e| format!("{e:?}"))?;
+    let imports = imports! { "host" => { "other" => other, "table" => host.clone() } };
+    let instance = Instance::new(&mut store, &module, &imports).map_err(|e| format!("{e:?}"))?;
+
+    let table = instance.exports.get_table("table").unwrap();
+    let own = instance.exports.get_table("own").unwrap();
+    assert_eq!(table.ty(&store), table_type);
+    assert_eq!(own.ty(&store), TableType::new(Type::FuncRef, 1, Some(7)));
+
+    // Every handle sees the table grow, and its maximum stays.
+    let grow = instance.exports.get_function("grow").unwrap();
+    grow.call(&mut store, &[]).map_err(|e| format!("{e:?}"))?;
+    for table in [&host, table] {
+        assert_eq!(table.size(&store), 5);
+        assert_eq!(table.ty(&store).maximum(), Some(10));
+        assert!(matches!(
+            table.get(&mut store, 4),
+            Some(Value::FuncRef(None))
+        ));
+        assert!(table.grow(&mut store, 6, Value::FuncRef(None)).is_err());
+    }
+
+    Ok(())
+}
+
 /// The error `result` is.
 fn table_error<T>(result: Result<T, TableError>) -> TableError {
     result.err().expect("an error")
